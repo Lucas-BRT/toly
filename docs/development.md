@@ -87,9 +87,19 @@ The dashboard is at `/`. Telemetry uses `POST /v1/samples`,
 publishing routes use the existing `TOLY_MIRROR_PUBLIC_URL` and
 `TOLY_MIRROR_TOKEN` settings. `GET /health` is the shared health endpoint.
 
-For Dokploy, build `apps/toly-server/Dockerfile` from the repository root,
-route traffic to port 3000, and mount persistent storage at `/data`. The
-image stores releases in `/data/releases` and quota samples in
+Build and publish the multi-stage image from a workstation or CI runner.
+Run these commands from the repository root after signing in to Docker Hub.
+
+```sh
+image="lucasbrt/toly-server:$(git rev-parse --short=12 HEAD)"
+git archive HEAD | docker build --platform linux/amd64 \
+  --file apps/toly-server/Dockerfile --tag "$image" -
+docker push "$image"
+```
+
+Configure Dokploy's Docker image provider with the pushed image digest.
+Route traffic to port 3000 and mount persistent storage at `/data`. The
+runtime image serves releases from `/data/releases` and quota samples from
 `/data/carcara.db`. Carcara's existing SQLite schema and sample hashes are
 compatible with the server. Use a SQLite backup snapshot when moving an
 existing database so committed WAL contents are included.
