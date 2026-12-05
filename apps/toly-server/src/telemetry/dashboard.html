@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Carcara — Live Subscription Quota Observatory</title>
+  <title>Toly quota dashboard</title>
   <style>
     :root {
       --bg: #0e1219;
@@ -35,17 +35,12 @@
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
 
-    .why {
-      background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent);
-      border-radius: 8px; padding: 1rem 1.2rem; margin-bottom: 1.25rem; font-size: 0.92rem; color: var(--text);
+    .summary {
+      display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0 0 0.75rem;
+      color: var(--muted); font-size: 0.84rem;
     }
-    .why strong { color: #fff; }
-    .why p { margin: 0.35rem 0 0; color: var(--muted); }
-
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem 1rem; }
-    .card .label { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; }
-    .card .val { font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 0.2rem; }
+    .summary div { display: flex; align-items: baseline; gap: 0.3rem; }
+    .summary dd { margin: 0; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 
     .controls {
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
@@ -57,18 +52,20 @@
       background: transparent; border: none; color: var(--muted); padding: 0.35rem 0.75rem;
       border-radius: 4px; font-size: 0.82rem; font-weight: 500; cursor: pointer;
     }
+    .seg button:hover { color: var(--text); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .seg button.active { background: var(--surface-2); color: var(--text); }
     .toggle { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; user-select: none; }
     .toggle input { accent-color: var(--accent); cursor: pointer; }
     .turn-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.45rem; }
     .bar-track { width: 48px; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
     .bar-fill { height: 100%; background: var(--accent); border-radius: 3px; }
-    tr.low-row { opacity: 0.55; }
+    .empty { text-align: center; color: var(--muted); }
 
     .table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.84rem; font-variant-numeric: tabular-nums; }
     th, td { padding: 0.62rem 0.65rem; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
-    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th:first-child, td:first-child, th:nth-child(3), td:nth-child(3) { text-align: left; }
     th { color: var(--muted); font-weight: 500; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
     tr:last-child td { border-bottom: none; }
     tr.group-row td {
@@ -82,7 +79,9 @@
     .badge.low { background: rgba(138,148,166,0.18); color: var(--muted); }
 
     .guide { margin-top: 1.75rem; }
-    .guide h2 { font-size: 1rem; margin: 0 0 0.75rem; color: var(--text); }
+    .guide summary { font-weight: 600; cursor: pointer; }
+    .guide[open] summary { margin-bottom: 0.75rem; }
+    .guide p { color: var(--muted); font-size: 0.9rem; }
     .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; }
     .guide-item { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem 1rem; }
     .guide-item .term { font-weight: 600; font-size: 0.86rem; color: var(--accent); margin-bottom: 0.25rem; }
@@ -96,42 +95,14 @@
   <main>
     <header>
       <div>
-        <h1>Carcara</h1>
-        <div class="tagline">Live subscription-quota observatory for <code>toly</code></div>
+        <h1>Toly quota dashboard</h1>
+        <div class="tagline">Compare subscription quota use by model.</div>
       </div>
-      <div class="status-pill"><span class="dot"></span><span id="updated">Live</span></div>
+      <div class="status-pill"><span class="dot"></span><span id="updated" role="status">Loading</span></div>
     </header>
-
-    <section class="why">
-      <strong>Why this page exists</strong>
-      <p>
-        AI coding subscriptions (Claude, Codex, Gemini/Agy, Copilot) don't tell you how much each token or cached prompt
-        drains your 5-hour or weekly quota — and API dollar prices don't match subscription limits. Carcara collects
-        anonymized numeric quota drops from opt-in <code>toly</code> users (zero prompts, paths, or account IDs) to
-        measure real quota consumption per model and help you compact context only when it actually saves quota.
-      </p>
-    </section>
-
-    <section class="cards">
-      <div class="card"><div class="label">Quota Samples</div><div class="val" id="total-samples">—</div></div>
-      <div class="card"><div class="label">Total Turns</div><div class="val" id="total-turns">—</div></div>
-      <div class="card"><div class="label">Tracked Models</div><div class="val" id="total-models">—</div></div>
-      <div class="card"><div class="label">Providers</div><div class="val" id="total-providers">—</div></div>
-    </section>
 
     <section class="controls">
       <div class="seg-group">
-        <span id="group-label">Group by:</span>
-        <div class="seg" id="group-seg" role="group" aria-labelledby="group-label">
-          <button aria-pressed="true" data-group="model" class="active">Model</button>
-          <button aria-pressed="false" data-group="provider">Provider</button>
-        </div>
-      </div>
-      <div class="seg-group">
-        <label class="toggle">
-          <input type="checkbox" id="hide-low" checked />
-          <span>Hide low-data (&lt;4)</span>
-        </label>
         <span id="win-label">Window:</span>
         <div class="seg" id="win-seg" role="group" aria-labelledby="win-label">
           <button aria-pressed="true" data-win="5h" class="active">5h</button>
@@ -139,31 +110,50 @@
           <button aria-pressed="false" data-win="all">All</button>
         </div>
       </div>
+      <div class="seg-group">
+        <span id="group-label">Group by:</span>
+        <div class="seg" id="group-seg" role="group" aria-labelledby="group-label">
+          <button aria-pressed="true" data-group="model" class="active">Model</button>
+          <button aria-pressed="false" data-group="provider">Provider</button>
+        </div>
+      </div>
+      <label class="seg-group toggle">
+        <input type="checkbox" id="hide-low" />
+        <span>Hide models with fewer than 4 samples</span>
+      </label>
     </section>
 
-    <section class="table-wrap">
+    <dl class="summary" aria-label="Results summary">
+      <div><dt>Models</dt><dd id="total-models">—</dd></div>
+      <div><dt>Providers</dt><dd id="total-providers">—</dd></div>
+      <div><dt>Samples</dt><dd id="total-samples">—</dd></div>
+      <div><dt>Turns</dt><dd id="total-turns">—</dd></div>
+    </dl>
+
+    <section class="table-wrap" tabindex="0" aria-label="Quota by model">
       <table>
         <thead>
           <tr>
             <th>Model</th>
-            <th>Win</th>
+            <th title="Average percentage of the quota window burned per turn">%/Turn</th>
+            <th>Window</th>
             <th>Samples</th>
             <th>Turns</th>
-            <th title="Average percentage of the quota window burned per turn">%/Turn</th>
             <th title="Estimated % of quota burned per 1M uncached input tokens">Uncached</th>
             <th title="Estimated % of quota burned per 1M cached input tokens">Cache Read</th>
             <th title="Estimated % of quota burned per 1M output tokens">Output</th>
             <th title="Relative weight of Uncached : Cache Read : Output">Ratio (u:r:o)</th>
             <th title="Mean Absolute Error of the fitted formula against observed quota drops">Error</th>
-            <th title="Confidence based on sample count">Conf</th>
+            <th title="Confidence based on sample count">Confidence</th>
           </tr>
         </thead>
-        <tbody id="rows"></tbody>
+        <tbody id="rows"><tr><td colspan="11" class="empty">Loading quota samples…</td></tr></tbody>
       </table>
     </section>
 
-    <section class="guide">
-      <h2>How to read these metrics</h2>
+    <details class="guide">
+      <summary>How to read the metrics</summary>
+      <p>Estimates come from opt-in quota samples. Uploads exclude prompts, paths, and account IDs.</p>
       <div class="guide-grid">
         <div class="guide-item">
           <div class="term">%/Turn</div>
@@ -182,7 +172,7 @@
           <p>Average gap between predicted and actual quota drop. Confidence grows from <code>low</code> (&lt;4) → <code>early</code> (4–9) → <code>medium</code> (10–24) → <code>high</code> (25+ samples).</p>
         </div>
       </div>
-    </section>
+    </details>
 
     <footer>
       <div>JSON API: <a href="/v1/report.json">/v1/report.json</a> · <a href="/v1/weights.json">/v1/weights.json</a></div>
@@ -194,7 +184,7 @@
     let latestData = __INITIAL_REPORT__;
     let groupBy = 'model';
     let windowFilter = '5h';
-    let hideLow = true;
+    const hideLow = document.getElementById('hide-low');
 
     function escapeHtml(value) {
       return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -205,14 +195,13 @@
         ? `<span class="prov-tag">${escapeHtml(m.provider)}/</span><strong>${escapeHtml(m.model)}</strong>`
         : `<strong>${escapeHtml(m.model)}</strong>`;
       const barPct = maxTurnPct > 0 ? Math.min(100, (m.avg_quota_per_turn / maxTurnPct) * 100) : 0;
-      const rowCls = m.confidence === 'low' ? ' class="low-row"' : '';
       return `
-        <tr${rowCls}>
+        <tr>
           <td>${name}</td>
+          <td><span class="turn-cell"><span>${m.avg_quota_per_turn.toFixed(3)}%</span><span class="bar-track"><span class="bar-fill" style="width:${barPct.toFixed(0)}%"></span></span></span></td>
           <td>${escapeHtml(m.window_name)}</td>
           <td>${m.samples}</td>
           <td>${m.total_turns.toLocaleString()}</td>
-          <td><span class="turn-cell"><span>${m.avg_quota_per_turn.toFixed(3)}%</span><span class="bar-track"><span class="bar-fill" style="width:${barPct.toFixed(0)}%"></span></span></span></td>
           <td>${m.uncached_pct_per_mtok.toFixed(2)}%</td>
           <td>${m.cache_read_pct_per_mtok.toFixed(2)}%</td>
           <td>${m.output_pct_per_mtok.toFixed(2)}%</td>
@@ -226,8 +215,7 @@
       if (!latestData) return;
       document.getElementById('updated').textContent = 'Updated ' + new Date(latestData.generated_at).toLocaleTimeString();
       const byWin = latestData.models.filter(m => windowFilter === 'all' || m.window_name === windowFilter);
-      const filtered = hideLow ? byWin.filter(m => m.confidence !== 'low') : byWin;
-      const shown = filtered.length ? filtered : byWin;
+      const shown = hideLow.checked ? byWin.filter(m => m.confidence !== 'low') : byWin;
 
       const winSamples = shown.reduce((s, m) => s + m.samples, 0);
       const winTurns = shown.reduce((s, m) => s + m.total_turns, 0);
@@ -239,7 +227,10 @@
 
       const tbody = document.getElementById('rows');
       if (!shown.length) {
-        tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--muted)">No samples for this window yet.</td></tr>';
+        const message = byWin.length
+          ? 'Uncheck the sample filter to see low-data models.'
+          : 'No samples for this window. Select another window to check.';
+        tbody.innerHTML = `<tr><td colspan="11" class="empty">${message}</td></tr>`;
         return;
       }
 
@@ -265,10 +256,7 @@
       }
     }
 
-    document.getElementById('hide-low').addEventListener('change', (e) => {
-      hideLow = e.target.checked;
-      render();
-    });
+    hideLow.addEventListener('change', render);
 
     document.querySelectorAll('#group-seg button').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -294,13 +282,19 @@
     async function refresh() {
       try {
         const res = await fetch('/v1/report.json');
+        if (!res.ok) throw new Error('Report unavailable');
         latestData = await res.json();
         render();
       } catch (err) {
-        document.getElementById('updated').textContent = 'Offline';
+        document.getElementById('updated').textContent = latestData ? 'Refresh failed' : 'Offline';
+        if (!latestData) {
+          document.getElementById('rows').innerHTML =
+            '<tr><td colspan="11" class="empty">Quota report unavailable. Retrying automatically.</td></tr>';
+        }
       }
     }
-    render();
+    if (latestData) render();
+    else refresh();
     setInterval(refresh, 30000);
   </script>
 </body>
