@@ -12,11 +12,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    net::SocketAddr,
     path::{Path, PathBuf},
 };
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
-use tracing::info;
 
 const INSTALL_SH: &str = include_str!("../../../install.sh");
 /// Maximum binary archive upload size (64 MiB).
@@ -38,18 +36,16 @@ struct UploadResponse {
     sha256: String,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "toly_mirror=info,tower_http=info".into()),
-        )
-        .init();
+pub(crate) fn router() -> anyhow::Result<Router> {
+    let data_dir = env::var_os("TOLY_MIRROR_DATA")
+        .map_or_else(|| PathBuf::from("/data/releases"), PathBuf::from);
+    router_with_data(data_dir)
+}
 
-    let data_dir =
-        PathBuf::from(env::var("TOLY_MIRROR_DATA").unwrap_or_else(|_| "/data/releases".to_owned()));
-    fs::create_dir_all(&data_dir)?;
+pub(crate) fn router_with_data(data_dir: PathBuf) -> anyhow::Result<Router> {
+    use anyhow::Context;
+    fs::create_dir_all(&data_dir)
+        .with_context(|| format!("create release directory {}", data_dir.display()))?;
 
     let publish_token = env::var("TOLY_MIRROR_TOKEN")
         .ok()
@@ -57,28 +53,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|t| !t.is_empty());
     let public_url = env::var("TOLY_MIRROR_PUBLIC_URL")
         .unwrap_or_else(|_| "https://toly.lucasbrt.dev".to_owned());
-    let bind = env::var("TOLY_MIRROR_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_owned());
-    let addr: SocketAddr = bind.parse()?;
-
-    let app = build_router(AppState {
+    Ok(build_router(AppState {
         data_dir,
         publish_token,
         public_url,
-    });
-
-    info!("toly-mirror listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+    }))
 }
 
 fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/health", get(|| async { "ok" }))
         .route("/install.sh", get(get_install_sh))
         .route("/releases/{channel}/latest.json", get(get_manifest))
         .route("/releases/{channel}/{asset}", get(get_asset))

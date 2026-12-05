@@ -2304,21 +2304,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "toly-mirror"
-version = "0.7.0"
-dependencies = [
- "axum",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tower-http",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "toly-providers"
 version = "0.7.0"
 dependencies = [
@@ -2333,6 +2318,26 @@ dependencies = [
  "toml",
  "tracing",
  "tungstenite",
+]
+
+[[package]]
+name = "toly-server"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

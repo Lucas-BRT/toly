@@ -71,3 +71,35 @@ commit. The tag must match the workspace version in `Cargo.toml`, and the lockfi
 must be up to date. The tag workflow reruns CI, builds and smoke-tests Linux
 binaries for x86_64 and ARM64, then publishes both archives with their SHA-256
 checksums to GitHub Releases.
+
+## Release and telemetry server
+
+The `toly-server` crate serves the release mirror and the Carcara quota
+dashboard. For a local run, set writable data paths and a loopback bind address.
+
+```sh
+TOLY_SERVER_BIND=127.0.0.1:3000 TOLY_MIRROR_DATA=/tmp/toly-releases \
+  TOLY_TELEMETRY_DB=/tmp/toly-telemetry.db cargo run --locked -p toly-server
+```
+
+The dashboard is at `/`. Telemetry uses `POST /v1/samples`,
+`GET /v1/report.json`, and `GET /v1/weights.json`. The installer and release
+publishing routes use the existing `TOLY_MIRROR_PUBLIC_URL` and
+`TOLY_MIRROR_TOKEN` settings. `GET /health` is the shared health endpoint.
+
+Build and publish the multi-stage image from a workstation or CI runner.
+Run these commands from the repository root after signing in to Docker Hub.
+
+```sh
+image="lucasbrt/toly-server:$(git rev-parse --short=12 HEAD)"
+git archive HEAD | docker build --platform linux/amd64 \
+  --file apps/toly-server/Dockerfile --tag "$image" -
+docker push "$image"
+```
+
+Configure Dokploy's Docker image provider with the pushed image digest.
+Route traffic to port 3000 and mount persistent storage at `/data`. The
+runtime image serves releases from `/data/releases` and quota samples from
+`/data/carcara.db`. Carcara's existing SQLite schema and sample hashes are
+compatible with the server. Use a SQLite backup snapshot when moving an
+existing database so committed WAL contents are included.
