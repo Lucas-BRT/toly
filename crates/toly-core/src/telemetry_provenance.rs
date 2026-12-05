@@ -260,6 +260,19 @@ impl TelemetryProvenance {
     }
 }
 
+/// Model attribution supported by local session counters in a quota interval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaModelAttribution {
+    /// Activity was observed under one identifiable model.
+    Verified,
+    /// Activity was observed under multiple models.
+    Mixed,
+    /// The available counters cannot establish the model.
+    #[default]
+    Unknown,
+}
+
 /// Paired empirical observation linking quota window burn (`Δquota%`) to exact tokens consumed
 /// in the same account and quota window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +284,9 @@ pub struct QuotaBurnSample {
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Whether observed activity supports attributing this interval to its model.
+    #[serde(default)]
+    pub model_attribution: QuotaModelAttribution,
     /// Name of the quota window (e.g. `5h`, `weekly`, `current session`).
     pub window_name: String,
     /// Model bucket associated with this quota window.

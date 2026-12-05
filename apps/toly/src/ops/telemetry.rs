@@ -120,6 +120,89 @@ pub(crate) fn collect_telemetry_for(
     summaries
 }
 
+/// FNV-1a 64-bit offset basis for deterministic opaque sample IDs.
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a 64-bit prime for deterministic opaque sample IDs.
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+/// Computes a retry-safe opaque 16-hex identifier from anonymized interval fields only.
+fn sample_record_id(sample: &QuotaBurnSample) -> String {
+    let mut hash = FNV1A_OFFSET_BASIS;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV1A_PRIME);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    };
+    feed(sample.provider.as_str().as_bytes());
+    feed(sample.model.as_deref().unwrap_or("unknown").as_bytes());
+    feed(sample.window_name.as_bytes());
+    feed(sample.bucket.as_str().as_bytes());
+    feed(&sample.timestamp_start.timestamp().to_le_bytes());
+    feed(&sample.timestamp_end.timestamp().to_le_bytes());
+    feed(&[
+        sample.quota_before_pct,
+        sample.quota_after_pct,
+        sample.quota_delta_pct,
+    ]);
+    feed(&sample.tokens_delta.uncached_input.to_le_bytes());
+    feed(&sample.tokens_delta.cache_read.to_le_bytes());
+    feed(&sample.tokens_delta.cache_write_total().to_le_bytes());
+    feed(&sample.tokens_delta.output.to_le_bytes());
+    feed(&sample.tokens_delta.reasoning_output.to_le_bytes());
+    feed(&sample.turns_delta.to_le_bytes());
+    format!("{hash:016x}")
+}
+
+/// Builds the anonymized JSON payload for Carcara `/v1/samples`.
+fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
+    samples
+        .iter()
+        .rev()
+        .take(MAX_UPLOAD_SAMPLES)
+        .filter(|s| s.quota_delta_pct > 0 && s.turns_delta > 0)
+        .map(|s| {
+            let cache_write = s.tokens_delta.cache_write_total();
+            serde_json::json!({
+                "record_id": sample_record_id(s),
+                "toly_version": s.provenance.toly_version,
+                "harness_version": s.provenance.harness_version,
+                "parser_revision": s.provenance.parser_revision,
+                "provider": s.provider.as_str(),
+                "model": s.model.as_deref().unwrap_or("unknown"),
+                "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
+                "window_name": s.window_name,
+                "bucket": s.bucket,
+                "quota_before_pct": s.quota_before_pct,
+                "quota_after_pct": s.quota_after_pct,
+                "quota_delta_pct": s.quota_delta_pct,
+                "uncached_input": s.tokens_delta.uncached_input,
+                "cache_read": s.tokens_delta.cache_read,
+                "cache_write": cache_write,
+                "cache_write_5m": s.tokens_delta.cache_write_5m,
+                "cache_write_1h": s.tokens_delta.cache_write_1h,
+                "cache_write_unknown": s.tokens_delta.cache_write_unknown,
+                "output_tokens": s.tokens_delta.output,
+                "reasoning_output": s.tokens_delta.reasoning_output,
+                "turns_delta": s.turns_delta,
+                "peak_context_tokens": s.peak_context_tokens,
+                "context_bands": s.context_bands,
+                "cold_miss_turns": s.cold_miss_turns,
+                "spontaneous_eviction_turns": s.spontaneous_eviction_turns,
+                "compactions_in_interval": s.compactions_in_interval,
+                "reported_cost_usd_delta": s.reported_cost_usd_delta,
+                "single_model": s.model_attribution == toly_core::QuotaModelAttribution::Verified,
+                "model_attribution": s.model_attribution,
+                "duration_seconds": (s.timestamp_end - s.timestamp_start).num_seconds().max(0),
+                "window_key": s.window_resets_at.map(|at| at.format("%Y-%m-%dT%H:%M").to_string()),
+                "interval_key": s.timestamp_end.format("%Y-%m-%dT%H:%M").to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Sends anonymized numeric quota-drop samples to Carcara when the user opted in.
 fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample]) {
     if !config.telemetry_share || samples.is_empty() {
@@ -129,39 +212,7 @@ fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample
         "{}/v1/samples",
         config.effective_telemetry_endpoint().trim_end_matches('/')
     );
-    let recent = samples
-        .iter()
-        .rev()
-        .take(MAX_UPLOAD_SAMPLES)
-        .filter(|s| s.quota_delta_pct > 0 && s.turns_delta > 0)
-        .map(|s| {
-            let cache_write = s
-                .tokens_delta
-                .cache_write_5m
-                .saturating_add(s.tokens_delta.cache_write_1h)
-                .saturating_add(s.tokens_delta.cache_write_unknown);
-            serde_json::json!({
-                "toly_version": s.provenance.toly_version,
-                "parser_revision": s.provenance.parser_revision,
-                "provider": s.provider.as_str(),
-                "model": s.model,
-                "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
-                "window_name": s.window_name,
-                "bucket": s.bucket,
-                "quota_delta_pct": s.quota_delta_pct,
-                "uncached_input": s.tokens_delta.uncached_input,
-                "cache_read": s.tokens_delta.cache_read,
-                "cache_write": cache_write,
-                "output_tokens": s.tokens_delta.output,
-                "turns_delta": s.turns_delta,
-                "peak_context_tokens": s.peak_context_tokens,
-                "cold_miss_turns": s.cold_miss_turns,
-                "compactions_in_interval": s.compactions_in_interval,
-                "single_model": true,
-                "interval_key": s.timestamp_end.format("%Y-%m-%dT%H:%M").to_string(),
-            })
-        })
-        .collect::<Vec<_>>();
+    let recent = build_carcara_sample_payload(samples);
     if recent.is_empty() {
         return;
     }
@@ -199,6 +250,8 @@ struct CarcaraWeightRow {
     model: String,
     window_name: String,
     samples: usize,
+    #[serde(default)]
+    weights_ready: bool,
     cache_read_ratio: f64,
     output_ratio: f64,
 }
@@ -229,8 +282,10 @@ pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, Carca
         return BTreeMap::new();
     };
     let mut priors = BTreeMap::new();
+    let mut ambiguous = std::collections::BTreeSet::new();
     for row in parsed.models {
         if row.window_name != "5h"
+            || !row.weights_ready
             || row.samples < MIN_CARCARA_PRIOR_SAMPLES
             || !row.cache_read_ratio.is_finite()
             || !row.output_ratio.is_finite()
@@ -240,25 +295,109 @@ pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, Carca
             continue;
         }
         let key = format!("{}/{}", row.provider, row.model);
-        priors.insert(
-            key,
-            CarcaraWeightPrior {
-                cache_read_ratio: row.cache_read_ratio,
-                output_ratio: row.output_ratio,
-            },
-        );
+        if priors
+            .insert(
+                key.clone(),
+                CarcaraWeightPrior {
+                    cache_read_ratio: row.cache_read_ratio,
+                    output_ratio: row.output_ratio,
+                },
+            )
+            .is_some()
+        {
+            ambiguous.insert(key);
+        }
     }
+    priors.retain(|key, _| !ambiguous.contains(key));
     priors
 }
 
 #[cfg(test)]
 mod tests {
-    use super::collect_telemetry_for;
-    use chrono::Utc;
+    use super::{build_carcara_sample_payload, collect_telemetry_for, sample_record_id};
+    use chrono::{Duration, Utc};
     use std::fs;
     use tempfile::TempDir;
-    use toly_core::{AccountConfig, AccountId, AccountLabel, ProviderKind};
+    use toly_core::{
+        AccountConfig, AccountId, AccountLabel, ContextBandTokens, ModelBucket, PlanKind,
+        ProviderKind, QuotaBurnSample, QuotaModelAttribution, TelemetryProvenance, TokenUsage,
+    };
     use toly_store::{AppConfig, TelemetryLedger, TelemetryStore, XdgPaths};
+
+    #[test]
+    fn carcara_payload_includes_rich_numeric_fields_and_excludes_account_id() {
+        let now = Utc::now();
+        let make_sample = |account: &str, delta_pct: u8| QuotaBurnSample {
+            provenance: TelemetryProvenance {
+                toly_version: "0.9.0".to_owned(),
+                harness_version: Some("claude-code-2.1".to_owned()),
+                parser_revision: 2,
+                plan_kind: PlanKind::Subscription,
+                machine_id: None,
+                captured_at: now,
+            },
+            timestamp_start: now - Duration::minutes(15),
+            timestamp_end: now,
+            account_id: account.parse().expect("account id"),
+            provider: ProviderKind::Claude,
+            model: Some("claude-sonnet-4-6".to_owned()),
+            model_attribution: QuotaModelAttribution::Verified,
+            window_name: "5h".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            window_resets_at: Some(now + Duration::hours(4)),
+            quota_before_pct: 90,
+            quota_after_pct: 90 - delta_pct,
+            quota_delta_pct: delta_pct,
+            tokens_delta: TokenUsage {
+                uncached_input: 1_000,
+                cache_read: 50_000,
+                cache_write_5m: 2_000,
+                cache_write_1h: 500,
+                cache_write_unknown: 100,
+                output: 3_000,
+                reasoning_output: 1_200,
+            },
+            turns_delta: 4,
+            context_bands: ContextBandTokens {
+                under_100k: 20_000,
+                band_100k_200k: 30_000,
+                band_200k_272k: 1_000,
+                band_272k_500k: 0,
+                over_500k: 0,
+            },
+            peak_context_tokens: 210_000,
+            cold_miss_turns: 1,
+            spontaneous_eviction_turns: 2,
+            compactions_in_interval: 1,
+            reported_cost_usd_delta: Some(0.42),
+        };
+
+        let a = make_sample("claude-a", 5);
+        let b = make_sample("claude-b", 5);
+        let zero_drop = make_sample("claude-a", 0);
+
+        assert_eq!(sample_record_id(&a), sample_record_id(&b));
+        assert_eq!(sample_record_id(&a).len(), 16);
+
+        let payload = build_carcara_sample_payload(&[a, zero_drop]);
+        assert_eq!(payload.len(), 1);
+        let row = &payload[0];
+        assert_eq!(row["quota_before_pct"], 90);
+        assert_eq!(row["quota_after_pct"], 85);
+        assert_eq!(row["quota_delta_pct"], 5);
+        assert_eq!(row["cache_write"], 2_600);
+        assert_eq!(row["cache_write_5m"], 2_000);
+        assert_eq!(row["cache_write_1h"], 500);
+        assert_eq!(row["cache_write_unknown"], 100);
+        assert_eq!(row["reasoning_output"], 1_200);
+        assert_eq!(row["spontaneous_eviction_turns"], 2);
+        assert_eq!(row["reported_cost_usd_delta"], 0.42);
+        assert_eq!(row["harness_version"], "claude-code-2.1");
+        assert_eq!(row["context_bands"]["band_200k_272k"], 1_000);
+        assert_eq!(row["single_model"], true);
+        assert_eq!(row["model_attribution"], "verified");
+        assert!(row.get("account_id").is_none());
+    }
 
     #[test]
     fn collect_telemetry_recovers_pending_ledger_after_transient_failure() {
