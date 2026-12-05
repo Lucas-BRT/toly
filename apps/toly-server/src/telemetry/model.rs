@@ -67,6 +67,18 @@ pub fn normalize_window(raw: &str) -> String {
 
 impl QuotaSampleIn {
     pub fn validate(&self) -> Result<(), &'static str> {
+        const MAX_METADATA_BYTES: usize = 128;
+        if [
+            &self.toly_version,
+            &self.plan_kind,
+            &self.bucket,
+            &self.interval_key,
+        ]
+        .iter()
+        .any(|field| field.len() > MAX_METADATA_BYTES)
+        {
+            return Err("telemetry metadata too long");
+        }
         if self.provider.trim().is_empty() || self.provider.len() > 64 {
             return Err("invalid provider");
         }
@@ -131,6 +143,7 @@ pub struct IngestResponse {
     pub accepted: usize,
     pub duplicates: usize,
     pub rejected: usize,
+    pub at_capacity: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

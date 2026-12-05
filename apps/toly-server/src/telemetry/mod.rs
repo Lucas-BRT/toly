@@ -3,9 +3,10 @@ mod model;
 use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
-    response::Html,
+    body::Bytes,
+    extract::{FromRequest, Request, State},
+    http::{StatusCode, header},
+    response::IntoResponse,
     routing::{get, post},
 };
 use chrono::Utc;
@@ -13,16 +14,45 @@ use model::{
     FitRow, IngestBatch, IngestResponse, MAX_BATCH_SIZE, MIN_SAMPLES_FOR_WEIGHTS,
     ModelWeightReport, PublicReport, confidence_label, fit_nnls_weights, normalize_window,
 };
-use rusqlite::{Connection, params};
-use std::{collections::BTreeMap, path::PathBuf};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, Semaphore};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 const MAX_BODY_BYTES: usize = 512 * 1024;
+/// Maximum retained rows before fresh uploads are rejected.
+const MAX_STORED_SAMPLES: i64 = 10_000;
+/// Total number of newest eligible rows used by each report.
+const MAX_REPORT_SAMPLES: i64 = 1_000;
+/// Minimum interval between report fits.
+const REPORT_TTL: Duration = Duration::from_secs(60);
 const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 
-pub(crate) fn router(db: PathBuf) -> anyhow::Result<Router> {
+struct Snapshot {
+    generated: Instant,
+    dashboard: Bytes,
+    report: Bytes,
+    weights: Bytes,
+}
+
+#[derive(Clone)]
+struct Telemetry {
+    db: PathBuf,
+    token_hash: Option<[u8; 32]>,
+    upload: Arc<Semaphore>,
+    snapshot: Arc<Mutex<Option<Snapshot>>>,
+}
+
+pub(crate) fn router(db: PathBuf, token: Option<&str>) -> anyhow::Result<Router> {
     if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create telemetry directory {}", parent.display()))?;
@@ -41,6 +71,20 @@ pub(crate) fn router(db: PathBuf) -> anyhow::Result<Router> {
     transaction
         .execute_batch(NORMALIZE_WINDOWS)
         .context("normalize telemetry windows")?;
+    let has_authenticated = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'authenticated')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .context("check telemetry schema")?;
+    if !has_authenticated {
+        transaction
+            .execute_batch(
+                "ALTER TABLE quota_samples ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0",
+            )
+            .context("record authenticated telemetry provenance")?;
+    }
     transaction.commit().context("commit telemetry schema")?;
 
     Ok(Router::new()
@@ -51,7 +95,15 @@ pub(crate) fn router(db: PathBuf) -> anyhow::Result<Router> {
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
-        .with_state(db))
+        .with_state(Telemetry {
+            db,
+            token_hash: token
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(|token| Sha256::digest(token.as_bytes()).into()),
+            upload: Arc::new(Semaphore::new(1)),
+            snapshot: Arc::new(Mutex::new(None)),
+        }))
 }
 
 async fn database<T: Send + 'static>(
@@ -78,29 +130,86 @@ async fn database<T: Send + 'static>(
     }
 }
 
-async fn dashboard(State(db): State<PathBuf>) -> Html<String> {
-    let initial = database(db, |connection| compute_report(connection))
+impl Telemetry {
+    async fn snapshot(&self, select: fn(&Snapshot) -> &Bytes) -> Result<Bytes, StatusCode> {
+        let mut cache = Arc::clone(&self.snapshot)
+            .try_lock_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some(snapshot) = cache
+            .as_ref()
+            .filter(|value| value.generated.elapsed() < REPORT_TTL)
+        {
+            return Ok(select(snapshot).clone());
+        }
+        database(self.db.clone(), move |connection| {
+            let report = compute_report(connection, false)?;
+            let mut weights = compute_report(connection, true)?;
+            weights
+                .models
+                .retain(|model| model.samples >= MIN_SAMPLES_FOR_WEIGHTS);
+            let report = serde_json::to_string(&report)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            let weights = serde_json::to_vec(&weights)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            let snapshot = cache.insert(Snapshot {
+                generated: Instant::now(),
+                dashboard: DASHBOARD_HTML
+                    .replace("__INITIAL_REPORT__", &report.replace('<', "\\u003c"))
+                    .into(),
+                report: report.into(),
+                weights: weights.into(),
+            });
+            Ok(select(snapshot).clone())
+        })
         .await
-        .ok()
-        .and_then(|report| serde_json::to_string(&report).ok())
-        .map_or_else(|| "null".to_owned(), |json| json.replace('<', "\\u003c"));
-    Html(DASHBOARD_HTML.replace("__INITIAL_REPORT__", &initial))
+    }
+}
+
+async fn dashboard(State(state): State<Telemetry>) -> Result<impl IntoResponse, StatusCode> {
+    let body = state.snapshot(|snapshot| &snapshot.dashboard).await?;
+    Ok(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body))
 }
 
 async fn ingest_samples(
-    State(db): State<PathBuf>,
-    Json(batch): Json<IngestBatch>,
+    State(state): State<Telemetry>,
+    request: Request,
 ) -> Result<Json<IngestResponse>, (StatusCode, String)> {
+    let expected = state
+        .token_hash
+        .ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
+    let authorized = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| {
+            Sha256::digest(token.as_bytes())
+                .as_slice()
+                .ct_eq(&expected)
+                .into()
+        });
+    if !authorized {
+        return Err((StatusCode::UNAUTHORIZED, String::new()));
+    }
+    let permit = Arc::clone(&state.upload)
+        .try_acquire_owned()
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
+    let Json(batch) = Json::<IngestBatch>::from_request(request, &state)
+        .await
+        .map_err(|error| (error.status(), error.body_text()))?;
     if batch.samples.len() > MAX_BATCH_SIZE {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("batch exceeds max {MAX_BATCH_SIZE} samples"),
         ));
     }
-    database(db, move |connection| insert_batch(connection, &batch))
-        .await
-        .map(Json)
-        .map_err(|status| (status, "telemetry database unavailable".to_owned()))
+    database(state.db, move |connection| {
+        let _permit = permit;
+        insert_batch(connection, &batch)
+    })
+    .await
+    .map(Json)
+    .map_err(|status| (status, "telemetry database unavailable".to_owned()))
 }
 
 fn insert_batch(
@@ -112,17 +221,24 @@ fn insert_batch(
     let mut duplicates = 0_usize;
     let mut rejected = 0_usize;
 
-    let transaction = connection.transaction()?;
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut remaining = MAX_STORED_SAMPLES.saturating_sub(transaction.query_row(
+        "SELECT count(*) FROM quota_samples",
+        [],
+        |row| row.get(0),
+    )?);
+    let mut at_capacity = 0;
     {
         let mut insert = transaction.prepare(
             r"
-            INSERT OR IGNORE INTO quota_samples (
+            INSERT INTO quota_samples (
                 sample_hash, received_at, toly_version, parser_revision,
                 provider, model, plan_kind, window_name, bucket,
                 quota_delta_pct, uncached_input, cache_read, cache_write,
                 output_tokens, turns_delta, peak_context_tokens,
-                cold_miss_turns, compactions_in_interval, single_model
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cold_miss_turns, compactions_in_interval, single_model, authenticated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
             ",
         )?;
         for sample in &batch.samples {
@@ -131,7 +247,30 @@ fn insert_batch(
                 continue;
             }
             let hash = sample.dedup_hash();
-            let changed = insert.execute(params![
+            match transaction
+                .query_row(
+                    "SELECT authenticated FROM quota_samples WHERE sample_hash = ?",
+                    [&hash],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+            {
+                Some(true) => {
+                    duplicates += 1;
+                    continue;
+                }
+                Some(false) => {
+                    transaction
+                        .execute("DELETE FROM quota_samples WHERE sample_hash = ?", [&hash])?;
+                    remaining += 1;
+                }
+                None if remaining <= 0 => {
+                    at_capacity += 1;
+                    continue;
+                }
+                None => {}
+            }
+            insert.execute(params![
                 &hash,
                 &now,
                 sample.toly_version.trim(),
@@ -152,11 +291,8 @@ fn insert_batch(
                 sample.compactions_in_interval,
                 i64::from(sample.single_model),
             ])?;
-            if changed > 0 {
-                accepted += 1;
-            } else {
-                duplicates += 1;
-            }
+            remaining -= 1;
+            accepted += 1;
         }
     }
     transaction.commit()?;
@@ -164,21 +300,23 @@ fn insert_batch(
         accepted,
         duplicates,
         rejected,
+        at_capacity,
     })
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn compute_report(connection: &Connection) -> rusqlite::Result<PublicReport> {
+fn compute_report(connection: &Connection, trusted_only: bool) -> rusqlite::Result<PublicReport> {
     type FitGroup = Vec<(FitRow, i64, i64)>;
 
     let mut query = connection.prepare(
         "SELECT provider, model, window_name, quota_delta_pct,
                uncached_input, cache_read, output_tokens, turns_delta
          FROM quota_samples
-         WHERE single_model = 1",
+         WHERE single_model = 1 AND (NOT ? OR authenticated = 1)
+         ORDER BY rowid DESC LIMIT ?",
     )?;
     let rows = query
-        .query_map([], |row| {
+        .query_map(params![trusted_only, MAX_REPORT_SAMPLES], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -266,18 +404,14 @@ fn compute_report(connection: &Connection) -> rusqlite::Result<PublicReport> {
     })
 }
 
-async fn get_report(State(db): State<PathBuf>) -> Result<Json<PublicReport>, StatusCode> {
-    database(db, |connection| compute_report(connection))
-        .await
-        .map(Json)
+async fn get_report(State(state): State<Telemetry>) -> Result<impl IntoResponse, StatusCode> {
+    let body = state.snapshot(|snapshot| &snapshot.report).await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], body))
 }
 
-async fn get_weights(State(db): State<PathBuf>) -> Result<Json<PublicReport>, StatusCode> {
-    let Json(mut report) = get_report(State(db)).await?;
-    report
-        .models
-        .retain(|model| model.samples >= MIN_SAMPLES_FOR_WEIGHTS);
-    Ok(Json(report))
+async fn get_weights(State(state): State<Telemetry>) -> Result<impl IntoResponse, StatusCode> {
+    let body = state.snapshot(|snapshot| &snapshot.weights).await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], body))
 }
 
 #[cfg(test)]
@@ -286,6 +420,31 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    async fn json_response(app: &Router, request: Request<Body>) -> serde_json::Value {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn get_json(app: &Router, path: &str) -> serde_json::Value {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        json_response(app, request).await
+    }
+
+    async fn post_samples(app: &Router, payload: &serde_json::Value) -> serde_json::Value {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/samples")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        json_response(app, request).await
+    }
 
     #[test]
     fn startup_preserves_existing_carcara_samples() {
@@ -303,10 +462,11 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        let _router = router(db.clone()).unwrap();
+        let _router = router(db.clone(), None).unwrap();
         let connection = Connection::open(db).unwrap();
-        let report = compute_report(&connection).unwrap();
+        let report = compute_report(&connection, false).unwrap();
         assert_eq!(report.total_samples, 1);
+        assert_eq!(compute_report(&connection, true).unwrap().total_samples, 0);
         assert_eq!(report.models[0].window_name, "5h");
         let hash: String = connection
             .query_row("SELECT sample_hash FROM quota_samples", [], |row| {
@@ -321,7 +481,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = crate::mirror::router_with_data(dir.path().join("releases"))
             .unwrap()
-            .merge(router(dir.path().join("carcara.db")).unwrap());
+            .merge(router(dir.path().join("carcara.db"), Some("test-token")).unwrap());
 
         let payload = serde_json::json!({
             "samples": [
@@ -340,36 +500,49 @@ mod tests {
             ]
         });
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header("content-type", "application/json")
-            .body(Body::from(payload.to_string()))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        for token in [None, Some("Bearer wrong-token")] {
+            let mut request = Request::builder().method("POST").uri("/v1/samples");
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, token);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
 
-        // Second identical post is deduplicated
-        let req2 = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header("content-type", "application/json")
-            .body(Body::from(payload.to_string()))
-            .unwrap();
-        let resp2 = app.clone().oneshot(req2).await.unwrap();
-        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
+        assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
 
-        let report_req = Request::builder()
-            .uri("/v1/report.json")
-            .body(Body::empty())
-            .unwrap();
-        let report_resp = app.clone().oneshot(report_req).await.unwrap();
-        assert_eq!(report_resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(report_resp.into_body(), MAX_BODY_BYTES)
-            .await
-            .unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let report = get_json(&app, "/v1/report.json").await;
         assert_eq!(report["total_samples"], 1);
+        assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 1);
+        let connection = Connection::open(dir.path().join("carcara.db")).unwrap();
+        connection
+            .execute(
+                "INSERT INTO quota_samples
+             SELECT 'fixture-' || value, received_at, toly_version, parser_revision,
+                    provider, model, plan_kind, window_name, bucket, quota_delta_pct,
+                    uncached_input, cache_read, cache_write, output_tokens, turns_delta,
+                    peak_context_tokens, cold_miss_turns, compactions_in_interval,
+                    single_model, authenticated
+             FROM quota_samples CROSS JOIN (
+                 WITH RECURSIVE sequence(value) AS (
+                     SELECT 1 UNION ALL SELECT value + 1 FROM sequence WHERE value < ?1
+                 ) SELECT value FROM sequence
+             )",
+                [MAX_STORED_SAMPLES - 1],
+            )
+            .unwrap();
+        assert_eq!(get_json(&app, "/v1/report.json").await, report);
+
+        let mut fresh_payload = payload;
+        fresh_payload["samples"][0]["interval_key"] = serde_json::json!("2026-12-05T08:00");
+        let at_capacity = post_samples(&app, &fresh_payload).await;
+        assert_eq!(at_capacity["at_capacity"], 1);
+        assert_eq!(at_capacity["accepted"], 0);
         let mirror_request = Request::builder()
             .uri("/install.sh")
             .body(Body::empty())

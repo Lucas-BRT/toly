@@ -21,8 +21,9 @@ async fn main() -> anyhow::Result<()> {
     let addr: SocketAddr = bind.parse().context("parse TOLY_SERVER_BIND")?;
     let db = env::var_os("TOLY_TELEMETRY_DB")
         .map_or_else(|| PathBuf::from("/data/carcara.db"), PathBuf::from);
+    let upload_token = env::var("TOLY_TELEMETRY_UPLOAD_TOKEN").ok();
     let app = mirror::router()?
-        .merge(telemetry::router(db)?)
+        .merge(telemetry::router(db, upload_token.as_deref())?)
         .route("/health", get(|| async { "ok" }));
 
     let listener = tokio::net::TcpListener::bind(addr)

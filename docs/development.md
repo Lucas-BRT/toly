@@ -103,3 +103,14 @@ runtime image serves releases from `/data/releases` and quota samples from
 `/data/carcara.db`. Carcara's existing SQLite schema and sample hashes are
 compatible with the server. Use a SQLite backup snapshot when moving an
 existing database so committed WAL contents are included.
+
+Set `TOLY_TELEMETRY_UPLOAD_TOKEN` on the server to a randomly generated secret
+and give authorized clients the matching token file described in
+[Configuration](configuration.md#top-level-keys). Without the secret, uploads
+are disabled. Historical samples remain visible on the dashboard. Only samples
+submitted with the token contribute to downloadable weights.
+
+The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
+samples per report. Uploads cannot grow the database past 10,000 sample rows.
+At capacity, new rows are counted in the upload response's `at_capacity` field.
+Existing rows remain available for review or archiving.

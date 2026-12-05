@@ -97,7 +97,7 @@ pub(crate) fn collect_telemetry_for(
             }
         }) {
             Ok((store, ())) => {
-                share_quota_samples_if_enabled(config, &store.quota_burn_samples);
+                share_quota_samples_if_enabled(config, paths, &store.quota_burn_samples);
             }
             Err(err) => {
                 debug!(%err, path = %paths.telemetry_file.display(), "failed to persist telemetry history");
@@ -204,7 +204,11 @@ fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::
 }
 
 /// Sends anonymized numeric quota-drop samples to Carcara when the user opted in.
-fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample]) {
+fn share_quota_samples_if_enabled(
+    config: &AppConfig,
+    paths: &XdgPaths,
+    samples: &[QuotaBurnSample],
+) {
     if !config.telemetry_share || samples.is_empty() {
         return;
     }
@@ -212,6 +216,28 @@ fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample
         "{}/v1/samples",
         config.effective_telemetry_endpoint().trim_end_matches('/')
     );
+    if !endpoint
+        .parse::<ureq::http::Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https"))
+    {
+        debug!("telemetry uploads require HTTPS");
+        return;
+    }
+    let Some(config_dir) = paths.config_file.parent() else {
+        return;
+    };
+    let Ok(token) = std::fs::read_to_string(config_dir.join("telemetry-upload-token")) else {
+        return;
+    };
+    let token = token.trim();
+    if token.is_empty() {
+        return;
+    }
+    let Ok(mut authorization) = ureq::http::HeaderValue::from_str(&format!("Bearer {token}"))
+    else {
+        return;
+    };
+    authorization.set_sensitive(true);
     let recent = build_carcara_sample_payload(samples);
     if recent.is_empty() {
         return;
@@ -219,9 +245,14 @@ fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample
     let body = serde_json::json!({ "samples": recent });
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(TELEMETRY_UPLOAD_TIMEOUT))
+        .max_redirects(0)
         .build()
         .new_agent();
-    if let Err(err) = agent.post(&endpoint).send_json(&body) {
+    if let Err(err) = agent
+        .post(&endpoint)
+        .header(ureq::http::header::AUTHORIZATION, authorization)
+        .send_json(&body)
+    {
         debug!(%err, %endpoint, "opt-in telemetry upload failed");
     }
 }
