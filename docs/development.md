@@ -74,7 +74,7 @@ checksums to GitHub Releases.
 
 ## Release and telemetry server
 
-The `toly-server` crate serves the release mirror and the Carcara quota
+The `toly-server` crate serves the release mirror and the Toly quota
 dashboard. For a local run, set writable data paths and a loopback bind address.
 
 ```sh
