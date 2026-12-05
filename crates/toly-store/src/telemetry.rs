@@ -1824,6 +1824,10 @@ mod tests {
         assert_eq!(sample.quota_after_pct, 84);
         assert_eq!(sample.quota_delta_pct, 6);
         assert_eq!(sample.turns_delta, 4);
+        assert_eq!(
+            sample.model_attribution,
+            super::QuotaModelAttribution::Verified
+        );
         assert_eq!(sample.tokens_delta.cache_read, 400_000);
         assert_eq!(sample.context_bands.band_100k_200k, 402_000);
         assert_eq!(sample.provenance.toly_version, "0.7.0");

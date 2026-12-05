@@ -49,6 +49,8 @@ sharing = "allowlist"
 | --- | --- | --- |
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
+| `telemetry_share` | `false` | Share quota and token-usage samples with Carcara and fetch community quota weights. |
+| `telemetry_endpoint` | `"https://carcara.lucasbrt.dev"` | Base URL for Carcara uploads and weight requests when sharing is enabled. |
 | `animations` | `"auto"` | `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
 | `statusline_bridge` | `false` | Legacy shorthand for `[statusline] enabled = true` ([status bar](everyday-use.md#quota-from-claude-code-sessions)). |
@@ -57,6 +59,11 @@ sharing = "allowlist"
 | `mouse` | `false` | Let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
 | `model_equivalents` | none | [Names of one model in each CLI](#model-names-on-other-providers). |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
+
+Carcara samples include provider, model attribution, CLI versions, quota and
+timing, token counts, context bands, compaction counts, and reported cost when
+available. Uploads exclude account IDs, session IDs, prompts, and credentials.
+Carcara can identify intervals attributed to a single model from the upload.
 
 ### refresh
 

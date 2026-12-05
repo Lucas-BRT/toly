@@ -251,7 +251,7 @@ struct CarcaraWeightRow {
     window_name: String,
     samples: usize,
     #[serde(default)]
-    weights_ready: bool,
+    weights_ready: Option<bool>,
     cache_read_ratio: f64,
     output_ratio: f64,
 }
@@ -281,40 +281,49 @@ pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, Carca
         debug!(%endpoint, "carcara weights response parse failed");
         return BTreeMap::new();
     };
-    let mut priors = BTreeMap::new();
-    let mut ambiguous = std::collections::BTreeSet::new();
-    for row in parsed.models {
-        if row.window_name != "5h"
-            || !row.weights_ready
-            || row.samples < MIN_CARCARA_PRIOR_SAMPLES
-            || !row.cache_read_ratio.is_finite()
-            || !row.output_ratio.is_finite()
-            || row.cache_read_ratio <= 0.0
-            || row.output_ratio <= 0.0
-        {
-            continue;
+    parsed.into_priors()
+}
+
+impl CarcaraWeightsResponse {
+    fn into_priors(self) -> BTreeMap<String, CarcaraWeightPrior> {
+        let mut priors = BTreeMap::new();
+        let mut ambiguous = std::collections::BTreeSet::new();
+        for row in self.models {
+            if row.window_name != "5h"
+                || row.weights_ready == Some(false)
+                || row.samples < MIN_CARCARA_PRIOR_SAMPLES
+                || !row.cache_read_ratio.is_finite()
+                || !row.output_ratio.is_finite()
+                || row.cache_read_ratio <= 0.0
+                || row.output_ratio <= 0.0
+            {
+                continue;
+            }
+            let key = format!("{}/{}", row.provider, row.model);
+            if priors
+                .insert(
+                    key.clone(),
+                    CarcaraWeightPrior {
+                        cache_read_ratio: row.cache_read_ratio,
+                        output_ratio: row.output_ratio,
+                    },
+                )
+                .is_some()
+            {
+                ambiguous.insert(key);
+            }
         }
-        let key = format!("{}/{}", row.provider, row.model);
-        if priors
-            .insert(
-                key.clone(),
-                CarcaraWeightPrior {
-                    cache_read_ratio: row.cache_read_ratio,
-                    output_ratio: row.output_ratio,
-                },
-            )
-            .is_some()
-        {
-            ambiguous.insert(key);
-        }
+        priors.retain(|key, _| !ambiguous.contains(key));
+        priors
     }
-    priors.retain(|key, _| !ambiguous.contains(key));
-    priors
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build_carcara_sample_payload, collect_telemetry_for, sample_record_id};
+    use super::{
+        CarcaraWeightsResponse, MIN_CARCARA_PRIOR_SAMPLES, build_carcara_sample_payload,
+        collect_telemetry_for, sample_record_id,
+    };
     use chrono::{Duration, Utc};
     use std::fs;
     use tempfile::TempDir;
@@ -323,6 +332,35 @@ mod tests {
         ProviderKind, QuotaBurnSample, QuotaModelAttribution, TelemetryProvenance, TokenUsage,
     };
     use toly_store::{AppConfig, TelemetryLedger, TelemetryStore, XdgPaths};
+
+    #[test]
+    fn carcara_priors_accept_legacy_rows_and_respect_explicit_readiness() {
+        let legacy = serde_json::json!({
+            "provider": "claude",
+            "model": "legacy",
+            "window_name": "5h",
+            "samples": MIN_CARCARA_PRIOR_SAMPLES,
+            "cache_read_ratio": 0.5,
+            "output_ratio": 2.0,
+        });
+        let mut ready = legacy.clone();
+        ready["model"] = serde_json::json!("ready");
+        ready["weights_ready"] = serde_json::json!(true);
+        let mut unready = legacy.clone();
+        unready["model"] = serde_json::json!("unready");
+        unready["weights_ready"] = serde_json::json!(false);
+        let mut duplicate = ready.clone();
+        duplicate["model"] = serde_json::json!("duplicate");
+        let parsed: CarcaraWeightsResponse = serde_json::from_value(serde_json::json!({
+            "models": [legacy, ready, unready, duplicate.clone(), duplicate],
+        }))
+        .expect("Carcara response");
+        let priors = parsed.into_priors();
+        assert_eq!(
+            priors.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["claude/legacy", "claude/ready"]
+        );
+    }
 
     #[test]
     fn carcara_payload_includes_rich_numeric_fields_and_excludes_account_id() {
