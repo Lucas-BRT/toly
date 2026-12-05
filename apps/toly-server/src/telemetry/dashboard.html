@@ -121,10 +121,10 @@
 
     <section class="controls">
       <div class="seg-group">
-        <span>Group by:</span>
-        <div class="seg" id="group-seg">
-          <button data-group="model" class="active">Model</button>
-          <button data-group="provider">Provider</button>
+        <span id="group-label">Group by:</span>
+        <div class="seg" id="group-seg" role="group" aria-labelledby="group-label">
+          <button aria-pressed="true" data-group="model" class="active">Model</button>
+          <button aria-pressed="false" data-group="provider">Provider</button>
         </div>
       </div>
       <div class="seg-group">
@@ -132,11 +132,11 @@
           <input type="checkbox" id="hide-low" checked />
           <span>Hide low-data (&lt;4)</span>
         </label>
-        <span>Window:</span>
-        <div class="seg" id="win-seg">
-          <button data-win="5h" class="active">5h</button>
-          <button data-win="weekly">Weekly</button>
-          <button data-win="all">All</button>
+        <span id="win-label">Window:</span>
+        <div class="seg" id="win-seg" role="group" aria-labelledby="win-label">
+          <button aria-pressed="true" data-win="5h" class="active">5h</button>
+          <button aria-pressed="false" data-win="weekly">Weekly</button>
+          <button aria-pressed="false" data-win="all">All</button>
         </div>
       </div>
     </section>
@@ -186,7 +186,7 @@
 
     <footer>
       <div>JSON API: <a href="/v1/report.json">/v1/report.json</a> · <a href="/v1/weights.json">/v1/weights.json</a></div>
-      <div>Opt in via <code>toly config set telemetry-share on</code> · Auto-refreshes every 30s</div>
+      <div>Uploads require a token · Auto-refreshes every 30s</div>
     </footer>
   </main>
 
@@ -273,14 +273,20 @@
     document.querySelectorAll('#group-seg button').forEach(btn => {
       btn.addEventListener('click', () => {
         groupBy = btn.dataset.group;
-        document.querySelectorAll('#group-seg button').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('#group-seg button').forEach(b => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
         render();
       });
     });
     document.querySelectorAll('#win-seg button').forEach(btn => {
       btn.addEventListener('click', () => {
         windowFilter = btn.dataset.win;
-        document.querySelectorAll('#win-seg button').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('#win-seg button').forEach(b => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
         render();
       });
     });
