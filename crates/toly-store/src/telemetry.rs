@@ -12,9 +12,9 @@ use std::path::Path;
 use std::str::FromStr;
 use toly_core::{
     AccountId, AccountStatus, AccountTelemetrySummary, AutocompactMode, ContextBandTokens,
-    DynamicContextAttribution, PlanKind, ProviderKind, QuotaBurnSample, SessionTelemetrySummary,
-    StaticContextOverhead, TelemetryProvenance, TokenUsage, default_model_profile,
-    model_profile_key,
+    DynamicContextAttribution, PlanKind, ProviderKind, QuotaBurnSample, QuotaModelAttribution,
+    SessionTelemetrySummary, StaticContextOverhead, TelemetryProvenance, TokenUsage,
+    default_model_profile, model_profile_key,
 };
 
 /// Current schema version written to `telemetry.json`.
@@ -69,6 +69,15 @@ pub struct AccountQuotaCheckpoint {
     pub account_context_bands: ContextBandTokens,
     #[serde(default)]
     pub account_reported_cost_usd: f64,
+    #[serde(default)]
+    session_counters: Option<BTreeMap<String, QuotaSessionCounter>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct QuotaSessionCounter {
+    model: Option<String>,
+    turns: u64,
+    tokens: u64,
 }
 
 const fn default_schema_version() -> u32 {
@@ -649,6 +658,7 @@ impl TelemetryStore {
                 account_spontaneous_evictions: totals.spontaneous_evictions,
                 account_context_bands: totals.context_bands,
                 account_reported_cost_usd: totals.reported_cost_usd,
+                session_counters: Some(totals.sessions),
             };
 
             let Some(prev) = self.quota_checkpoints.get(&cp_key).cloned() else {
@@ -672,6 +682,7 @@ impl TelemetryStore {
             let turns_delta = totals.turns.saturating_sub(prev.account_turns);
             if tokens_delta.total_tokens() > 0 {
                 let cost_delta = totals.reported_cost_usd - prev.account_reported_cost_usd;
+                let (model_attribution, attributed_model) = prev.model_attribution(&next_cp);
                 let sample = QuotaBurnSample {
                     provenance: TelemetryProvenance {
                         toly_version: capture.toly_version.clone(),
@@ -685,7 +696,8 @@ impl TelemetryStore {
                     timestamp_end: now,
                     account_id: account.account_id.clone(),
                     provider: account.provider,
-                    model: latest_model.clone(),
+                    model: attributed_model.or_else(|| latest_model.clone()),
+                    model_attribution,
                     window_name: window.window_name.clone(),
                     bucket: window.bucket.clone(),
                     window_resets_at: window.resets_at,
@@ -722,12 +734,20 @@ impl TelemetryStore {
         bucket: &str,
     ) -> AccountCumulativeTotals {
         let mut out = AccountCumulativeTotals::default();
-        for ses in self.sessions.values() {
+        for (key, ses) in &self.sessions {
             if &ses.account_id != account_id
                 || !session_matches_bucket(ses.model.as_deref(), bucket)
             {
                 continue;
             }
+            out.sessions.insert(
+                key.clone(),
+                QuotaSessionCounter {
+                    model: ses.model.clone(),
+                    turns: ses.turns,
+                    tokens: ses.usage.total_tokens(),
+                },
+            );
             out.usage.add_assign(&ses.usage);
             out.turns = out.turns.saturating_add(ses.turns);
             out.compactions = out.compactions.saturating_add(ses.compaction_count);
@@ -1166,6 +1186,7 @@ impl RecordedSessionTelemetry {
 
 #[derive(Default)]
 struct AccountCumulativeTotals {
+    sessions: BTreeMap<String, QuotaSessionCounter>,
     usage: TokenUsage,
     turns: u64,
     compactions: u64,
@@ -1174,6 +1195,55 @@ struct AccountCumulativeTotals {
     context_bands: ContextBandTokens,
     peak_context_tokens: u64,
     reported_cost_usd: f64,
+}
+
+impl AccountQuotaCheckpoint {
+    fn model_attribution(&self, next: &Self) -> (QuotaModelAttribution, Option<String>) {
+        use QuotaModelAttribution::{Mixed, Unknown, Verified};
+
+        let (Some(before), Some(after)) = (&self.session_counters, &next.session_counters) else {
+            return (Unknown, None);
+        };
+        if before.keys().any(|key| !after.contains_key(key)) {
+            return (Unknown, None);
+        }
+
+        let mut models = std::collections::BTreeSet::new();
+        let mut uncertain = false;
+        for (key, current) in after {
+            let previous = before.get(key);
+            if previous.is_some_and(|previous| previous == current) {
+                continue;
+            }
+            if let Some(previous) = previous
+                && (current.tokens < previous.tokens
+                    || current.turns < previous.turns
+                    || current.model != previous.model)
+            {
+                uncertain = true;
+                continue;
+            }
+            if current.tokens == 0 {
+                continue;
+            }
+            match current.model.as_deref() {
+                Some(model) => {
+                    models.insert(model);
+                }
+                None => uncertain = true,
+            }
+        }
+
+        if models.len() > 1 {
+            (Mixed, None)
+        } else if uncertain {
+            (Unknown, None)
+        } else if let Some(model) = models.first() {
+            (Verified, Some((*model).to_owned()))
+        } else {
+            (Unknown, None)
+        }
+    }
 }
 
 fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
@@ -1754,6 +1824,10 @@ mod tests {
         assert_eq!(sample.quota_after_pct, 84);
         assert_eq!(sample.quota_delta_pct, 6);
         assert_eq!(sample.turns_delta, 4);
+        assert_eq!(
+            sample.model_attribution,
+            super::QuotaModelAttribution::Verified
+        );
         assert_eq!(sample.tokens_delta.cache_read, 400_000);
         assert_eq!(sample.context_bands.band_100k_200k, 402_000);
         assert_eq!(sample.provenance.toly_version, "0.7.0");

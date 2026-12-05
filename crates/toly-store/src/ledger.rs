@@ -249,6 +249,7 @@ mod tests {
                 account_id: account.clone(),
                 provider: ProviderKind::Claude,
                 model: Some("claude-sonnet-5-5".to_owned()),
+                model_attribution: toly_core::QuotaModelAttribution::default(),
                 window_name: "5h".to_owned(),
                 bucket: ModelBucket::default_bucket(),
                 window_resets_at: None,
