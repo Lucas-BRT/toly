@@ -50,7 +50,7 @@ sharing = "allowlist"
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
 | `telemetry_share` | `false` | Share quota and token-usage samples with Carcara and fetch community quota weights. |
-| `telemetry_endpoint` | `"https://carcara.lucasbrt.dev"` | Base URL for Carcara uploads and weight requests when sharing is enabled. |
+| `telemetry_endpoint` | `"https://toly.lucasbrt.dev"` | Base URL for Carcara uploads and weight requests when sharing is enabled. |
 | `animations` | `"auto"` | `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
 | `statusline_bridge` | `false` | Legacy shorthand for `[statusline] enabled = true` ([status bar](everyday-use.md#quota-from-claude-code-sessions)). |

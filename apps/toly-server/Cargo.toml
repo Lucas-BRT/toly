@@ -1,23 +1,30 @@
 [package]
-name = "toly-mirror"
+name = "toly-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Self-hosted release mirror and install.sh server for toly"
+description = "Release mirror and quota telemetry server for toly"
 
 [dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
 axum = "0.8.4"
 hex = "0.4.3"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread", "signal"] }
-tower-http = { version = "0.6.4", features = ["limit", "trace"] }
+tower-http = { version = "0.6.4", features = ["cors", "limit", "trace"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { version = "=0.5.3", features = ["util"] }
 
 [lints]
 workspace = true
