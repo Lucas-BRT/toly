@@ -21,8 +21,8 @@ use std::{
 const TELEMETRY_DB_FILE: &str = "toly-metrics.db";
 const LEGACY_TELEMETRY_DB_FILE: &str = "carcara.db";
 
-/// Maximum retained rows before fresh uploads are rejected.
-pub(crate) const MAX_STORED_SAMPLES: usize = 10_000;
+/// Rows kept: past this many, each ingest deletes the oldest, so new samples always fit.
+pub(crate) const MAX_STORED_SAMPLES: usize = 50_000;
 /// Total number of newest eligible rows used by each report.
 const MAX_REPORT_SAMPLES: usize = 1_000;
 /// Threshold below which uncached weight is treated as zero for ratio calculation.
@@ -74,7 +74,6 @@ impl TelemetryStore {
         let mut accepted = 0_usize;
         let mut duplicates = 0_usize;
         let mut rejected = 0_usize;
-        let mut at_capacity = 0_usize;
         let mut over_daily_limit = 0_usize;
 
         let mut tx = self
@@ -82,13 +81,6 @@ impl TelemetryStore {
             .begin()
             .await
             .context("begin telemetry ingest transaction")?;
-        let existing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quota_samples")
-            .fetch_one(&mut *tx)
-            .await
-            .context("count stored quota samples")?;
-        let existing_count = usize::try_from(existing_count).unwrap_or(0);
-        let mut remaining = MAX_STORED_SAMPLES.saturating_sub(existing_count);
-
         for sample in &batch.samples {
             if sample.validate().is_err() {
                 rejected += 1;
@@ -120,20 +112,25 @@ impl TelemetryStore {
                         .execute(&mut *tx)
                         .await
                         .context("replace unauthenticated quota sample")?;
-                    remaining += 1;
-                }
-                None if remaining == 0 => {
-                    at_capacity += 1;
-                    continue;
                 }
                 None => {}
             }
 
             insert_sample(&mut tx, &hash, &now, sample, authenticated).await?;
 
-            remaining = remaining.saturating_sub(1);
             budget -= 1;
             accepted += 1;
+        }
+
+        if accepted > 0 {
+            sqlx::query(
+                "DELETE FROM quota_samples WHERE rowid <=
+                 (SELECT rowid FROM quota_samples ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
+            )
+            .bind(i64::try_from(MAX_STORED_SAMPLES).unwrap_or(i64::MAX))
+            .execute(&mut *tx)
+            .await
+            .context("rotate out the oldest quota samples")?;
         }
 
         tx.commit()
@@ -144,7 +141,7 @@ impl TelemetryStore {
             accepted,
             duplicates,
             rejected,
-            at_capacity,
+            at_capacity: 0,
             over_daily_limit,
         })
     }

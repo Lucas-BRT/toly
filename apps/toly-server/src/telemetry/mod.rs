@@ -273,7 +273,7 @@ mod tests {
             .await;
         assert_eq!(install_res.status(), StatusCode::OK);
 
-        // Fill to MAX_STORED_SAMPLES and verify at_capacity behavior
+        // Fill the store to its limit: a new sample still gets in and the oldest goes.
         let mut connection =
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
                 .await
@@ -292,7 +292,7 @@ mod tests {
                  ) SELECT value FROM sequence
              )",
         )
-        .bind(i64::try_from(MAX_STORED_SAMPLES - 2).unwrap())
+        .bind(i64::try_from(MAX_STORED_SAMPLES).unwrap())
         .execute(&mut connection)
         .await
         .unwrap();
@@ -303,9 +303,24 @@ mod tests {
 
         let mut fresh_payload = payload;
         fresh_payload["samples"][0]["interval_key"] = serde_json::json!("2026-12-05T08:00");
-        let at_capacity = post_samples(&app, &fresh_payload).await;
-        assert_eq!(at_capacity["at_capacity"], 1);
-        assert_eq!(at_capacity["accepted"], 0);
+        let full = post_samples(&app, &fresh_payload).await;
+        assert_eq!(full["accepted"], 1);
+        assert_eq!(full["at_capacity"], 0);
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .unwrap();
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quota_samples")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(stored, i64::try_from(MAX_STORED_SAMPLES).unwrap());
+        let newest: String =
+            sqlx::query_scalar("SELECT sample_hash FROM quota_samples ORDER BY rowid DESC LIMIT 1")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert!(!newest.starts_with("fixture-"), "{newest}");
     }
 
     #[tokio::test]

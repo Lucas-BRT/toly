@@ -222,6 +222,8 @@ pub struct IngestResponse {
     pub accepted: usize,
     pub duplicates: usize,
     pub rejected: usize,
+    /// Always 0: the store rotates out its oldest rows instead of refusing new ones. Kept so
+    /// that older clients reading the field still parse the response.
     pub at_capacity: usize,
     /// New samples refused because this client used its daily budget; the client sends
     /// them again with a later upload.
