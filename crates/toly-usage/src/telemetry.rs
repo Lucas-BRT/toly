@@ -742,6 +742,13 @@ pub fn parse_agy_transcript_bytes(
             })
         };
         summary.record_turn_with_kind(ts, turn_usage, context, is_checkpoint);
+        if let Some(point) = summary.turn_history.last_mut() {
+            point.detail = TurnDetail {
+                effort: summary.model.as_deref().and_then(agy_effort),
+                model: summary.model.clone(),
+                ..TurnDetail::default()
+            };
+        }
     }
 
     summary.harness_version = cli_version;
@@ -794,7 +801,8 @@ pub fn parse_copilot_events_bytes(
             let Some(record) = data.get("usage").and_then(Value::as_object) else {
                 continue;
             };
-            let turn = parse_copilot_usage_record(record);
+            let turn =
+                parse_copilot_usage_record(record, obj.get("timestamp").and_then(parse_timestamp));
             if turn.model.is_some() {
                 summary.model = turn.model;
             }
@@ -806,6 +814,9 @@ pub fn parse_copilot_events_bytes(
             }
             ttft.add(turn.ttft_ms);
             record_copilot_call(&mut summary, &obj, turn.usage, current_window);
+            if let Some(point) = summary.turn_history.last_mut() {
+                point.detail = turn.detail;
+            }
             continue;
         }
         // Older Copilot CLI builds: `model.turn_started` + `model.model_call_success`.
@@ -960,6 +971,7 @@ struct CopilotUsageRecord {
     effort: Option<String>,
     prompt_limit: Option<u64>,
     ttft_ms: Option<u64>,
+    detail: TurnDetail,
 }
 
 fn non_negative_ms(value: &Value) -> Option<u64> {
@@ -970,7 +982,10 @@ fn non_negative_ms(value: &Value) -> Option<u64> {
 
 /// `inputTokens` is the whole prompt (uncached + cache read + cache write); the
 /// billed `copilotUsage.tokenDetails` split is preferred when present.
-fn parse_copilot_usage_record(record: &serde_json::Map<String, Value>) -> CopilotUsageRecord {
+fn parse_copilot_usage_record(
+    record: &serde_json::Map<String, Value>,
+    at: Option<DateTime<Utc>>,
+) -> CopilotUsageRecord {
     let count = |key: &str| record.get(key).and_then(Value::as_u64).unwrap_or(0);
     let mut usage = TokenUsage {
         cache_read: count("cacheReadTokens"),
@@ -1010,12 +1025,60 @@ fn parse_copilot_usage_record(record: &serde_json::Map<String, Value>) -> Copilo
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
+    let model = text("model").map(str::to_owned);
+    let effort = text("reasoningEffort").map(str::to_ascii_lowercase);
+    let cache_ttl = record
+        .get("cacheExpiresAt")
+        .and_then(instant)
+        .zip(at)
+        .map(|(expires, at)| (expires - at).num_seconds())
+        .filter(|secs| *secs > 0)
+        .map(ttl_label);
     CopilotUsageRecord {
         usage,
-        model: text("model").map(str::to_owned),
-        effort: text("reasoningEffort").map(str::to_ascii_lowercase),
+        detail: TurnDetail {
+            model: model.clone(),
+            effort: effort.clone(),
+            cache_ttl,
+            request_id: text("serviceRequestId").map(str::to_owned),
+            cost_nano_aiu: record
+                .get("copilotUsage")
+                .and_then(|c| c.get("totalNanoAiu"))
+                .and_then(Value::as_u64),
+            initiator: text("initiator").map(str::to_owned),
+            ..TurnDetail::default()
+        },
+        model,
+        effort,
         prompt_limit: record.get("maxPromptTokens").and_then(Value::as_u64),
         ttft_ms: record.get("timeToFirstTokenMs").and_then(non_negative_ms),
+    }
+}
+
+/// An RFC 3339 string, or Unix seconds or milliseconds.
+fn instant(value: &Value) -> Option<DateTime<Utc>> {
+    parse_timestamp(value).or_else(|| {
+        let n = value.as_i64()?;
+        if n > 100_000_000_000 {
+            DateTime::from_timestamp_millis(n)
+        } else {
+            DateTime::from_timestamp(n, 0)
+        }
+    })
+}
+
+/// Seconds as `1h`, `5m` or `90s`, matching Claude's `promptCacheRequested`.
+fn ttl_label(secs: i64) -> String {
+    // Logged expiry and event time can differ by a moment; snap to whole minutes when close.
+    let minutes = (secs + 30) / 60;
+    if minutes > 0 && (secs - minutes * 60).abs() <= 5 {
+        if minutes % 60 == 0 {
+            format!("{}h", minutes / 60)
+        } else {
+            format!("{minutes}m")
+        }
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -1107,6 +1170,12 @@ fn claude_context_window(model: Option<&str>, context_tokens: u64) -> Option<u64
         return Some(CLAUDE_STANDARD_CONTEXT_WINDOW);
     }
     None
+}
+
+/// agy names effort in the model id (`gemini-4-neon-low`).
+fn agy_effort(model: &str) -> Option<String> {
+    let (_, level) = model.rsplit_once('-')?;
+    matches!(level, "minimal" | "low" | "medium" | "high" | "xhigh").then(|| level.to_owned())
 }
 
 fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
@@ -1438,6 +1507,9 @@ mod tests {
         assert_eq!(parsed_oc.usage.reasoning_output, 955);
         assert_eq!(parsed_oc.avg_ttft_ms, Some(2200));
         assert_eq!(parsed_oc.reported_cost_usd, Some(0.015));
+        let turn = &parsed_oc.turn_history[0].detail;
+        assert_eq!(turn.cost_micro_usd, Some(15_000));
+        assert_eq!(turn.model.as_deref(), Some("claude-sonnet"));
     }
 
     #[test]
@@ -1452,7 +1524,8 @@ mod tests {
             r#"{"tokenCount":35042,"tokenType":"input"},{"tokenCount":1536,"tokenType":"cache_read"},"#,
             r#"{"tokenCount":0,"tokenType":"cache_write"},{"tokenCount":5,"tokenType":"output"}],"totalNanoAiu":352206000},"#,
             r#""inputTokens":36578,"outputTokens":5,"cacheReadTokens":1536,"cacheWriteTokens":0,"reasoningTokens":0,"#,
-            r#""timeToFirstTokenMs":5708.79,"reasoningEffort":"medium","maxPromptTokens":922000}},"timestamp":"2026-12-06T17:56:23.092Z"}"#,
+            r#""timeToFirstTokenMs":5708.79,"reasoningEffort":"medium","maxPromptTokens":922000,"initiator":"user","#,
+            r#""serviceRequestId":"req-1","cacheExpiresAt":"2026-12-06T18:01:23.500Z"}},"timestamp":"2026-12-06T17:56:23.092Z"}"#,
             "\n",
             r#"{"type":"session.usage_record","data":{"usage":{"model":"mai-code-2-flash","inputTokens":40000,"outputTokens":20,"#,
             r#""cacheReadTokens":36000,"cacheWriteTokens":1000,"reasoningTokens":7,"timeToFirstTokenMs":1000}},"timestamp":"2026-12-06T17:56:30.000Z"}"#,
@@ -1470,6 +1543,25 @@ mod tests {
         assert_eq!(parsed.usage.output, 25);
         assert_eq!(parsed.usage.reasoning_output, 7);
         assert_eq!(parsed.avg_ttft_ms, Some(3_354));
+        let first = &parsed.turn_history[0].detail;
+        assert_eq!(first.cost_nano_aiu, Some(352_206_000));
+        assert_eq!(first.cache_ttl.as_deref(), Some("5m"));
+        assert_eq!(first.initiator.as_deref(), Some("user"));
+        assert_eq!(first.request_id.as_deref(), Some("req-1"));
+        assert_eq!(first.effort.as_deref(), Some("medium"));
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(second.cost_nano_aiu, None);
+        assert_eq!(second.model.as_deref(), Some("mai-code-2-flash"));
+    }
+
+    #[test]
+    fn cache_lifetimes_read_like_claude_labels() {
+        assert_eq!(ttl_label(300), "5m");
+        assert_eq!(ttl_label(3_598), "1h");
+        assert_eq!(ttl_label(90), "90s");
+        let at = DateTime::from_timestamp(1_800_000_000, 0);
+        assert_eq!(instant(&serde_json::json!(1_800_000_000_000_i64)), at);
+        assert_eq!(instant(&serde_json::json!(1_800_000_000)), at);
     }
 
     #[test]
@@ -1575,6 +1667,10 @@ mod tests {
         );
         let parsed =
             parse_agy_transcript_bytes("agy-ckpt", agy_after_compact.as_bytes()).expect("ckpt");
+        let first = &parsed.turn_history[0].detail;
+        assert_eq!(first.model.as_deref(), Some("gemini-4-neon-low"));
+        assert_eq!(first.effort.as_deref(), Some("low"));
+        assert_eq!(agy_effort("gemini-4-neon"), None);
         assert_eq!(
             parsed.latest_context.map(|ctx| ctx.context_tokens),
             Some(3_000)

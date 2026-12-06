@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use toly_core::{
     CURRENT_PARSER_REVISION, ContextOccupancy, DynamicContextAttribution, SessionTelemetrySummary,
-    TokenUsage, ToolCategory, estimate_tokens_from_bytes, extract_skill_name_from_path,
+    TokenUsage, ToolCategory, TurnDetail, estimate_tokens_from_bytes, extract_skill_name_from_path,
 };
 
 /// Busy timeout when reading a live WAL-mode `opencode.db`.
@@ -64,7 +64,11 @@ impl OpencodeAccumulator {
             output,
             reasoning_output: reasoning,
         };
-        if let Some(cost) = msg.get("cost").and_then(Value::as_f64) {
+        let cost = msg
+            .get("cost")
+            .and_then(Value::as_f64)
+            .filter(|c| c.is_finite() && *c >= 0.0);
+        if let Some(cost) = cost {
             self.cost_sum += cost;
             self.has_cost = true;
         }
@@ -108,6 +112,18 @@ impl OpencodeAccumulator {
             }),
             is_summary_turn,
         );
+        if let Some(point) = self.summary.turn_history.last_mut() {
+            point.detail = TurnDetail {
+                model: self.summary.model.clone(),
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "finite, non-negative"
+                )]
+                cost_micro_usd: cost.map(|usd| (usd * 1e6).round() as u64),
+                ..TurnDetail::default()
+            };
+        }
     }
 
     pub(crate) fn finish(mut self) -> Option<SessionTelemetrySummary> {

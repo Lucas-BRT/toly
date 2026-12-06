@@ -314,6 +314,15 @@ pub struct TurnDetail {
     pub cache_ttl: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Billed cost in nano AI units (Copilot `totalNanoAiu`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_nano_aiu: Option<u64>,
+    /// Cost the harness reported for the call, in millionths of a US dollar (`OpenCode` `cost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+    /// Who started the call (Copilot `initiator`: `user` or `agent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<String>,
     /// Quota meters the provider reported alongside this call (Codex logs them on every turn).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota: Vec<TurnQuota>,
@@ -354,6 +363,9 @@ impl TurnDetail {
         fill(&mut self.service_tier, &other.service_tier);
         fill(&mut self.cache_ttl, &other.cache_ttl);
         fill(&mut self.request_id, &other.request_id);
+        fill(&mut self.initiator, &other.initiator);
+        self.cost_nano_aiu = self.cost_nano_aiu.or(other.cost_nano_aiu);
+        self.cost_micro_usd = self.cost_micro_usd.or(other.cost_micro_usd);
         if self.quota.is_empty() {
             self.quota.clone_from(&other.quota);
         }
