@@ -32,6 +32,8 @@ const TOKENS_PER_MILLION: f64 = 1e6;
 
 const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
+const PRECISE_QUOTA_AND_DAY_ONLY: &str =
+    include_str!("../../migrations/0003_precise_quota_and_day_only.sql");
 
 type ReportRow = (String, String, String, String, i64, i64, i64, i64, i64);
 
@@ -67,7 +69,8 @@ impl TelemetryStore {
         authenticated: bool,
         mut budget: u32,
     ) -> anyhow::Result<IngestResponse> {
-        let now = Utc::now().to_rfc3339();
+        // The day only: an exact arrival time would show when people work.
+        let now = Utc::now().format("%Y-%m-%d").to_string();
         let mut accepted = 0_usize;
         let mut duplicates = 0_usize;
         let mut rejected = 0_usize;
@@ -152,10 +155,10 @@ impl TelemetryStore {
     pub(crate) async fn compute_report(&self) -> anyhow::Result<PublicReport> {
         type FitGroup = Vec<(FitRow, i64, i64)>;
 
-        let sql = "SELECT provider, model, effort, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
+        let sql = "SELECT provider, model, effort, window_name, quota_delta_hundredths, uncached_input, cache_read, output_tokens, turns_delta
              FROM quota_samples
              WHERE single_model = 1
-             ORDER BY received_at DESC
+             ORDER BY rowid DESC
              LIMIT ?1";
 
         let limit = i64::try_from(MAX_REPORT_SAMPLES).unwrap_or(i64::MAX);
@@ -173,7 +176,7 @@ impl TelemetryStore {
             model,
             effort,
             window_name,
-            quota_delta_pct,
+            quota_delta_hundredths,
             uncached_input,
             cache_read,
             output_tokens,
@@ -186,13 +189,13 @@ impl TelemetryStore {
                 .or_default()
                 .push((
                     FitRow {
-                        quota_pct: quota_delta_pct as f64,
+                        quota_pct: quota_delta_hundredths as f64 / 100.0,
                         uncached_mtok: uncached_input as f64 / TOKENS_PER_MILLION,
                         cache_read_mtok: cache_read as f64 / TOKENS_PER_MILLION,
                         output_mtok: output_tokens as f64 / TOKENS_PER_MILLION,
                     },
                     turns_delta,
-                    quota_delta_pct,
+                    quota_delta_hundredths,
                 ));
         }
 
@@ -202,9 +205,10 @@ impl TelemetryStore {
             let turns = entries
                 .iter()
                 .fold(0_i64, |sum, (_, count, _)| sum.saturating_add(*count));
-            let quota = entries
-                .iter()
-                .fold(0_i64, |sum, (_, _, pct)| sum.saturating_add(*pct));
+            let quota = entries.iter().fold(0_i64, |sum, (_, _, hundredths)| {
+                sum.saturating_add(*hundredths)
+            }) as f64
+                / 100.0;
             let fit_rows: Vec<FitRow> = entries.iter().map(|(row, _, _)| *row).collect();
             let (weights, mae) = fit_nnls_weights(&fit_rows);
             let cache_read_ratio = if weights[0] > RATIO_EPSILON {
@@ -225,11 +229,7 @@ impl TelemetryStore {
                 samples,
                 total_turns: turns,
                 total_quota_pct: quota,
-                avg_quota_per_turn: if turns > 0 {
-                    quota as f64 / turns as f64
-                } else {
-                    0.0
-                },
+                avg_quota_per_turn: if turns > 0 { quota / turns as f64 } else { 0.0 },
                 uncached_pct_per_mtok: weights[0],
                 cache_read_pct_per_mtok: weights[1],
                 output_pct_per_mtok: weights[2],
@@ -284,6 +284,18 @@ async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await
             .context("add telemetry effort column")?;
+    }
+    let has_hundredths: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'quota_delta_hundredths')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry precise quota column")?;
+    if !has_hundredths {
+        sqlx::raw_sql(PRECISE_QUOTA_AND_DAY_ONLY)
+            .execute(&mut *tx)
+            .await
+            .context("add precise quota, reasoning and tier; keep only arrival days")?;
     }
     tx.commit().await.context("commit telemetry schema")?;
     Ok(())
@@ -347,10 +359,11 @@ async fn insert_sample(
             provider, model, plan_kind, window_name, bucket,
             quota_delta_pct, uncached_input, cache_read, cache_write,
             output_tokens, turns_delta, peak_context_tokens,
-            cold_miss_turns, compactions_in_interval, single_model, authenticated, effort
+            cold_miss_turns, compactions_in_interval, single_model, authenticated, effort,
+            quota_delta_hundredths, reasoning_output, plan_tier
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
         )",
     )
     .bind(hash)
@@ -374,6 +387,9 @@ async fn insert_sample(
     .bind(i64::from(sample.single_model))
     .bind(i64::from(authenticated))
     .bind(sample.effort.trim())
+    .bind(sample.quota_hundredths())
+    .bind(sample.reasoning_output)
+    .bind(sample.plan_tier.trim())
     .execute(&mut **tx)
     .await
     .context("insert quota sample")?;

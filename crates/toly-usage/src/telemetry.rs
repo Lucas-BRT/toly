@@ -357,7 +357,15 @@ impl ClaudeTranscriptAccumulator {
             ..SessionTelemetrySummary::default()
         };
         let mut native = NativeCompactions::default();
-        for entry in self.entries {
+        // The log never names the window. A session that ever went past 200k ran with the
+        // 1M window from its start, so every turn uses it, also those after a compaction.
+        let extended = self.entries.iter().any(|entry| {
+            entry.context.and_then(|c| c.context_window) == Some(CLAUDE_EXTENDED_CONTEXT_WINDOW)
+        });
+        for mut entry in self.entries {
+            if extended && let Some(context) = entry.context.as_mut() {
+                context.context_window = Some(CLAUDE_EXTENDED_CONTEXT_WINDOW);
+            }
             if entry.after_compact_boundary {
                 native.pending = true;
             }
@@ -593,6 +601,14 @@ pub fn parse_codex_rollout_bytes(
             context,
         );
         summary.record_turn(ts, turn_usage, Some(context));
+        if let Some(tier) = payload
+            .get("rate_limits")
+            .and_then(|limits| limits.get("plan_type"))
+            .and_then(Value::as_str)
+            .filter(|tier| !tier.is_empty())
+        {
+            summary.plan_tier = Some(tier.to_ascii_lowercase());
+        }
         if let Some(point) = summary.turn_history.last_mut() {
             point.detail = TurnDetail {
                 model,
@@ -1423,6 +1439,26 @@ mod tests {
         let parsed = parse_codex_rollout_bytes("s2", no_effort.as_bytes()).expect("parsed");
         assert_eq!(parsed.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(parsed.effort, None);
+    }
+
+    #[test]
+    fn a_claude_session_that_passed_200k_keeps_the_1m_window_after_compacting() {
+        use serde_json::json;
+
+        let turn = |id: &str, input: u64| {
+            json!({"type":"assistant","timestamp":"2026-12-06T10:00:00Z","message":{
+                "id":id,"model":"claude-opus-5-5","role":"assistant",
+                "usage":{"input_tokens":input,"output_tokens":10}}})
+            .to_string()
+        };
+        let transcript = [turn("a", 150_000), turn("b", 300_000), turn("c", 40_000)].join("\n");
+        let parsed = parse_claude_transcript_bytes("s", transcript.as_bytes()).expect("parsed");
+        let windows: Vec<_> = parsed
+            .turn_history
+            .iter()
+            .map(|point| point.context.and_then(|c| c.context_window))
+            .collect();
+        assert_eq!(windows, [Some(1_000_000); 3]);
     }
 
     #[test]

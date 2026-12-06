@@ -42,6 +42,16 @@ pub struct QuotaSampleIn {
     #[serde(default)]
     pub bucket: String,
     pub quota_delta_pct: i64,
+    /// Quota burned in hundredths of a percent: exact for providers that report fractions,
+    /// otherwise `quota_delta_pct * 100`. Zero from clients that predate it.
+    #[serde(default)]
+    pub quota_delta_hundredths: i64,
+    /// Reasoning output tokens, when the provider reports them apart from output.
+    #[serde(default)]
+    pub reasoning_output: i64,
+    /// Subscription tier (`pro`, `max`, `plus`, ...); empty when the provider doesn't say.
+    #[serde(default)]
+    pub plan_tier: String,
     pub uncached_input: i64,
     pub cache_read: i64,
     #[serde(default)]
@@ -130,8 +140,21 @@ impl QuotaSampleIn {
         if self.window_name.trim().is_empty() || self.window_name.len() > MAX_WINDOW_BYTES {
             return Err("invalid window_name");
         }
-        if self.quota_delta_pct <= 0 || self.quota_delta_pct > MAX_QUOTA_DELTA_PCT {
-            return Err("quota_delta_pct must be in 1..=100");
+        if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_delta_pct)
+            || !(1..=MAX_QUOTA_DELTA_PCT * 100).contains(&self.quota_hundredths())
+        {
+            return Err("quota delta must be above 0 and at most 100%");
+        }
+        if self.plan_tier.len() > MAX_EFFORT_BYTES
+            || !self
+                .plan_tier
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err("invalid plan_tier");
+        }
+        if self.reasoning_output < 0 {
+            return Err("token/turn counts must be non-negative (turns > 0)");
         }
         if self.uncached_input < 0
             || self.cache_read < 0
@@ -151,6 +174,15 @@ impl QuotaSampleIn {
             return Err("zero total tokens");
         }
         Ok(())
+    }
+
+    /// Quota burned in hundredths of a percent, from whichever field the client sent.
+    pub fn quota_hundredths(&self) -> i64 {
+        if self.quota_delta_hundredths > 0 {
+            self.quota_delta_hundredths
+        } else {
+            self.quota_delta_pct.saturating_mul(100)
+        }
     }
 
     /// Deterministic deduplication hash without storing any client identity.
@@ -206,7 +238,8 @@ pub struct ModelWeightReport {
     pub window_name: String,
     pub samples: usize,
     pub total_turns: i64,
-    pub total_quota_pct: i64,
+    /// Sum of the quota drops, in percent (fractional when clients sent hundredths).
+    pub total_quota_pct: f64,
     pub avg_quota_per_turn: f64,
     pub uncached_pct_per_mtok: f64,
     pub cache_read_pct_per_mtok: f64,
@@ -324,6 +357,9 @@ mod proptests {
                     window_name,
                     bucket: "default".to_owned(),
                     quota_delta_pct,
+                    quota_delta_hundredths: 0,
+                    reasoning_output: 0,
+                    plan_tier: String::new(),
                     uncached_input,
                     cache_read,
                     cache_write,

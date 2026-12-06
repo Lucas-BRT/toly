@@ -302,6 +302,9 @@ pub struct QuotaBurnSample {
     pub quota_after_pct: u8,
     /// Positive percentage points burned (`quota_before_pct - quota_after_pct`).
     pub quota_delta_pct: u8,
+    /// Subscription tier (`pro`, `max`, `plus`, ...) when the provider reveals it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tier: Option<String>,
     /// Remaining quota in hundredths of a percent at the start and end of the interval,
     /// set only when both readings carried a fraction (Claude's `utilization_precise`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

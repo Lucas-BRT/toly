@@ -1,6 +1,5 @@
 //! Persisted session telemetry, observed per-provider/per-model stats, and compaction history.
 
-use crate::atomic::{Persistable, StorageFormat};
 use crate::config::AutocompactSettings;
 use crate::error::StoreError;
 use crate::ledger::{LedgerEntry, TelemetryLedger};
@@ -20,10 +19,7 @@ use toly_core::{
 /// Current schema version written to `telemetry.json`.
 pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
 
-/// Lock filename sibling to `telemetry.json` guarding concurrent read-modify-write updates.
-const TELEMETRY_LOCK_FILE_NAME: &str = "telemetry.lock";
-
-/// Maximum compaction evaluation events retained in `telemetry.json`.
+/// Maximum compaction evaluation events retained in the store.
 const MAX_COMPACTION_EVENTS: usize = 500;
 
 /// Maximum paired quota-burn samples retained in `telemetry.json` (untruncated history lives in the ledger).
@@ -171,11 +167,6 @@ impl Default for TelemetryStore {
             pending_ledger_entries: Vec::new(),
         }
     }
-}
-
-impl Persistable for TelemetryStore {
-    const FORMAT: StorageFormat = StorageFormat::Json;
-    const LOCK_FILE_NAME: &'static str = TELEMETRY_LOCK_FILE_NAME;
 }
 
 /// Persisted summary of one provider session.
@@ -466,23 +457,26 @@ pub struct TelemetryAggregateReport {
 }
 
 impl TelemetryStore {
-    /// Loads `telemetry.json` from `path`, returning an empty store if missing.
+    /// Loads the store from `telemetry.db` beside `path` (the configured `telemetry.json`
+    /// location), creating the database and importing the old JSON files on first use.
     ///
     /// # Errors
-    /// Returns [`StoreError::Io`] or [`StoreError::StateParse`] on read/parse failures.
+    /// Returns [`StoreError::Sqlite`] or [`StoreError::Io`] when the database can't be opened.
     pub fn load(path: &Path) -> Result<Self, StoreError> {
-        Self::load_file(path)
+        Ok(crate::db::open(path)?.load()?.0)
     }
 
-    /// Acquires `telemetry.lock`, reloads `telemetry.json`, applies `mutate`, and saves atomically.
+    /// Reloads, applies `mutate` and saves in one write transaction. Pending ledger entries
+    /// are written to the ledger in the same transaction.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if locking, loading, or saving fails.
+    /// Returns [`StoreError`] if the database can't be opened or written, or
+    /// [`StoreError::NewerTelemetrySchema`] when a newer toly owns it.
     pub fn update_locked<T, F>(path: &Path, mutate: F) -> Result<(Self, T), StoreError>
     where
         F: FnOnce(&mut Self) -> T,
     {
-        Self::update_file_locked(path, mutate)
+        crate::db::open(path)?.update(mutate)
     }
 
     /// Upserts all sessions from `summaries` and refreshes [`Self::models`].
@@ -680,54 +674,30 @@ impl TelemetryStore {
         }
     }
 
-    /// Flushes [`Self::pending_ledger_entries`] month-by-month into `ledger`.
-    ///
-    /// Months that succeed are cleared from [`Self::pending_ledger_entries`]; failed months remain
-    /// queued so subsequent runs can retry without duplicating already-flushed months.
+    /// Kept for callers: pending entries are written to the ledger by the transaction of
+    /// [`Self::update_locked`] that this store is saved in, so there is nothing to do here.
     ///
     /// # Errors
-    /// Returns the first [`StoreError`] encountered while appending any failed month.
-    pub fn flush_pending_ledger(&mut self, ledger: &TelemetryLedger) -> Result<(), StoreError> {
-        if self.pending_ledger_entries.is_empty() {
-            return Ok(());
-        }
-        let mut grouped: BTreeMap<String, Vec<LedgerEntry>> = BTreeMap::new();
-        for entry in self.pending_ledger_entries.drain(..) {
-            let month = entry.timestamp().format("%Y-%m").to_string();
-            grouped.entry(month).or_default().push(entry);
-        }
-        let mut remaining = Vec::new();
-        let mut first_error = None;
-        for (_month, entries) in grouped {
-            if let Err(err) = ledger.append_entries(&entries) {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-                remaining.extend(entries);
-            }
-        }
-        self.pending_ledger_entries = remaining;
-        match first_error {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+    /// Never fails.
+    pub const fn flush_pending_ledger(
+        &mut self,
+        _ledger: &TelemetryLedger,
+    ) -> Result<(), StoreError> {
+        Ok(())
     }
 
-    /// Queues `entries` and immediately attempts to flush all pending entries into `ledger`.
+    /// Queues `entries`; [`Self::update_locked`] writes them to the ledger in the same
+    /// transaction as the rest of the store.
     ///
     /// # Errors
-    /// Returns any [`StoreError`] from flushing while retaining un-appended entries in
-    /// [`Self::pending_ledger_entries`].
+    /// Never fails.
     pub fn record_and_flush_ledger(
         &mut self,
-        ledger: &TelemetryLedger,
+        _ledger: &TelemetryLedger,
         entries: Vec<LedgerEntry>,
     ) -> Result<(), StoreError> {
-        // Cap only what could not be written, so a large first backfill reaches the ledger.
         self.pending_ledger_entries.extend(entries);
-        let flushed = self.flush_pending_ledger(ledger);
-        self.cap_pending_ledger();
-        flushed
+        Ok(())
     }
 
     fn push_quota_burn_sample(&mut self, sample: QuotaBurnSample) {
@@ -758,6 +728,9 @@ impl TelemetryStore {
             let latest_matching = latest_session_for_bucket(account, bucket_str);
             let latest_identity = latest_matching.map(|s| (s.model.clone(), s.effort.clone()));
             let latest_harness = latest_matching.and_then(|s| s.harness_version.clone());
+            let plan_tier = latest_matching
+                .and_then(|s| s.plan_tier.clone())
+                .or_else(|| claude_auth_tier(status));
             let latest_parser_rev = latest_matching.map_or(0, |s| s.parser_revision);
             let cur_pct = remaining.value();
             let cp_key = format!(
@@ -821,6 +794,7 @@ impl TelemetryStore {
                     quota_before_pct: prev.remaining_pct,
                     quota_after_pct: cur_pct,
                     quota_delta_pct: prev.remaining_pct.saturating_sub(cur_pct),
+                    plan_tier: plan_tier.clone(),
                     quota_before_hundredths,
                     quota_after_hundredths,
                     tokens_delta,
@@ -1377,6 +1351,16 @@ impl AccountQuotaCheckpoint {
 }
 
 /// Newest session whose model fits the bucket, else the newest session overall.
+/// The tier `claude auth status` reported, kept as the window name `auth:<tier>`.
+fn claude_auth_tier(status: &AccountStatus) -> Option<String> {
+    status
+        .windows
+        .iter()
+        .find_map(|w| w.window_name.strip_prefix("auth:"))
+        .filter(|tier| !tier.is_empty())
+        .map(str::to_owned)
+}
+
 fn latest_session_for_bucket<'a>(
     account: &'a AccountTelemetrySummary,
     bucket: &str,
@@ -1473,7 +1457,6 @@ fn median_u64(values: &mut [u64]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeDelta, TimeZone};
     use std::fs;
     use tempfile::TempDir;
     use toly_core::ContextOccupancy;
@@ -2059,19 +2042,29 @@ mod tests {
     #[test]
     fn turns_are_not_written_twice_when_an_older_toly_drops_the_counter() {
         let dir = TempDir::new().expect("tempdir");
-        let ledger = TelemetryLedger::for_telemetry_file(&dir.path().join("telemetry.json"));
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
         let account_id: AccountId = "claude-pro".parse().expect("account");
         let t0 = Utc::now();
-        let record = |store: &mut TelemetryStore, turns| {
-            let (_, entries) = store.record_accounts_with_quotas(
-                &[quota_fixture_account(&account_id, t0, turns, 1_000)],
-                &BTreeMap::new(),
-                &TelemetryCaptureContext::default(),
-                t0,
-            );
-            store
-                .record_and_flush_ledger(&ledger, entries)
-                .expect("flushed");
+        let record = |turns, forget_counter: bool| {
+            TelemetryStore::update_locked(&file, |store| {
+                if forget_counter {
+                    // An older toly saved the store without the per-session counter.
+                    for session in store.sessions.values_mut() {
+                        session.ledger_turns = 0;
+                    }
+                }
+                let (_, entries) = store.record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, turns, 1_000)],
+                    &BTreeMap::new(),
+                    &TelemetryCaptureContext::default(),
+                    t0,
+                );
+                store
+                    .record_and_flush_ledger(&ledger, entries)
+                    .expect("queued");
+            })
+            .expect("saved");
         };
         let written = || {
             ledger
@@ -2082,21 +2075,10 @@ mod tests {
                 .count()
         };
 
-        let mut store = TelemetryStore::default();
-        record(&mut store, 3);
-        // An older toly saved `telemetry.json` without the per-session counter.
-        for session in store.sessions.values_mut() {
-            session.ledger_turns = 0;
-        }
-        record(&mut store, 4);
+        record(3, false);
+        record(4, true);
         assert_eq!(written(), 4);
-
-        // Without the index file either, the ledger itself says what was written.
-        fs::remove_file(ledger.dir().join("turns.json")).expect("index");
-        for session in store.sessions.values_mut() {
-            session.ledger_turns = 0;
-        }
-        record(&mut store, 5);
+        record(5, true);
         assert_eq!(written(), 5);
     }
 
@@ -2118,26 +2100,29 @@ mod tests {
     #[test]
     fn a_backfill_larger_than_the_pending_cap_is_written_in_full() {
         let dir = TempDir::new().expect("tempdir");
-        let ledger = TelemetryLedger::for_telemetry_file(&dir.path().join("telemetry.json"));
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
         let account_id: AccountId = "claude-pro".parse().expect("account");
         let t0 = Utc::now();
-        let mut store = TelemetryStore::default();
-        let (_, entries) = store.record_accounts_with_quotas(
-            &[quota_fixture_account(&account_id, t0, 2_500, 1_000)],
-            &BTreeMap::new(),
-            &TelemetryCaptureContext::default(),
-            t0,
-        );
-        store
-            .record_and_flush_ledger(&ledger, entries)
-            .expect("flushed");
-        let written = ledger.read_all().expect("ledger");
-        let turns = written
+        TelemetryStore::update_locked(&file, |store| {
+            let (_, entries) = store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, 2_500, 1_000)],
+                &BTreeMap::new(),
+                &TelemetryCaptureContext::default(),
+                t0,
+            );
+            store
+                .record_and_flush_ledger(&ledger, entries)
+                .expect("queued");
+        })
+        .expect("saved");
+        let turns = ledger
+            .read_all()
+            .expect("ledger")
             .iter()
             .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
             .count();
         assert_eq!(turns, 2_500);
-        assert_eq!(store.pending_ledger_entries.len(), 0);
     }
 
     #[test]
@@ -2283,227 +2268,107 @@ mod tests {
     }
 
     #[test]
-    fn ledger_write_failure_queues_entries_and_recovers_on_next_flush() {
+    fn ledger_entries_are_saved_with_the_store_and_a_newer_schema_is_never_written() {
         let dir = TempDir::new().expect("tempdir");
-        let telemetry_file = dir.path().join("telemetry.json");
-        let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-        let account_id: AccountId = "claude-main".parse().expect("account");
-        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
-        let resets_at = t0 + TimeDelta::hours(5);
-        let capture = TelemetryCaptureContext {
-            toly_version: "0.7.0".to_owned(),
-            machine_id: None,
-        };
-
-        // Block ledger directory creation with a regular file at `telemetry-ledger`.
-        fs::write(ledger.dir(), b"blocker").expect("write ledger blocker");
-
-        let (updated, flush_res) = TelemetryStore::update_locked(&telemetry_file, |store| {
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        TelemetryStore::update_locked(&file, |store| {
             let (_, entries) = store.record_accounts_with_quotas(
-                &[quota_fixture_account(&account_id, t0, 2, 100_000)],
-                &quota_fixture_status(&account_id, 90, resets_at),
-                &capture,
+                &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+                &BTreeMap::new(),
+                &TelemetryCaptureContext::default(),
                 t0,
             );
-            store.record_and_flush_ledger(&ledger, entries)
+            store
+                .record_and_flush_ledger(&ledger, entries)
+                .expect("queued");
         })
-        .expect("telemetry.json persisted");
-        assert!(flush_res.is_err());
-        // A session snapshot and its two turns.
-        assert_eq!(updated.pending_ledger_entries.len(), 3);
+        .expect("saved");
+        let reloaded = TelemetryStore::load(&file).expect("load");
+        assert_eq!(reloaded.pending_ledger_entries.len(), 0);
+        assert_eq!(reloaded.sessions.len(), 1);
+        let turns = ledger
+            .read_all()
+            .expect("ledger")
+            .into_iter()
+            .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+            .count();
+        assert_eq!(turns, 3);
 
-        // Emit a second batch while still blocked: checkpoints advance, entries accumulate.
-        let (updated2, flush_res2) = TelemetryStore::update_locked(&telemetry_file, |store| {
-            let (_, entries) = store.record_accounts_with_quotas(
-                &[quota_fixture_account(&account_id, t0, 6, 100_000)],
-                &quota_fixture_status(&account_id, 84, resets_at),
-                &capture,
-                t0 + TimeDelta::minutes(5),
-            );
-            store.record_and_flush_ledger(&ledger, entries)
-        })
-        .expect("second telemetry.json persisted");
-        assert!(flush_res2.is_err());
-        // Plus a snapshot, a burn sample and the four new turns.
-        assert_eq!(updated2.pending_ledger_entries.len(), 9);
-
-        // Remove the blocker and flush with zero new entries: all 9 queued entries recover.
-        fs::remove_file(ledger.dir()).expect("remove blocker");
-        let (recovered, flush_res3) = TelemetryStore::update_locked(&telemetry_file, |store| {
-            store.flush_pending_ledger(&ledger)
-        })
-        .expect("recovered telemetry.json persisted");
-        flush_res3.expect("flush succeeds once ledger is writable");
-        assert_eq!(recovered.pending_ledger_entries.len(), 0);
-        assert_eq!(ledger.read_all().expect("read ledger").len(), 9);
+        // A newer toly bumped the schema: this one still reads, but refuses to write.
+        let conn = rusqlite::Connection::open(crate::db::db_path(&file)).expect("open");
+        conn.pragma_update(None, "user_version", 99).expect("bump");
+        drop(conn);
+        assert_eq!(
+            TelemetryStore::load(&file)
+                .expect("still reads")
+                .sessions
+                .len(),
+            1
+        );
+        let refused = TelemetryStore::update_locked(&file, |store| store.sessions.clear());
+        assert!(matches!(
+            refused,
+            Err(StoreError::NewerTelemetrySchema { found: 99, .. })
+        ));
     }
 
     #[test]
-    fn ledger_recovery_handles_partial_month_failure_without_duplicating_flushed_months() {
+    fn the_first_open_imports_the_json_files_once_and_fixes_claude_windows() {
         let dir = TempDir::new().expect("tempdir");
-        let telemetry_file = dir.path().join("telemetry.json");
-        let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-        let account_id: AccountId = "claude-main".parse().expect("account");
-        let nov = Utc.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap();
-        let dec = Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
-        let capture = TelemetryCaptureContext {
-            toly_version: "0.7.0".to_owned(),
-            machine_id: None,
-        };
-
-        // Create `2026-12.jsonl` as a directory so appending to 2026-12 fails while 2026-11 succeeds.
-        fs::create_dir_all(ledger.month_file("2026-12")).expect("create blocking dir");
-
-        let make_event = |ts: DateTime<Utc>, ses: &str| LedgerEntry::CompactionEvent {
-            provenance: TelemetryProvenance {
-                toly_version: capture.toly_version.clone(),
-                harness_version: None,
-                parser_revision: 1,
-                machine_id: None,
-                plan_kind: PlanKind::Subscription,
-                captured_at: ts,
-            },
-            event: CompactionEventRecord {
-                timestamp: ts,
-                account_id: account_id.clone(),
-                provider: ProviderKind::Claude,
-                model: Some("claude-sonnet-4-6".to_owned()),
-                session_id: ses.to_owned(),
-                mode: AutocompactMode::Observe,
-                context_tokens: 100_000,
-                context_window: Some(200_000),
-                decision: "compact".to_owned(),
-                expected_delta_units: 1_000.0,
-                estimated_savings_usd: None,
-                break_even_turns: Some(3.0),
-                cache_cold: false,
-                external_triggered: false,
-            },
-        };
-
-        let mut store = TelemetryStore::default();
-        let err = store
-            .record_and_flush_ledger(
-                &ledger,
-                vec![make_event(nov, "ses-nov"), make_event(dec, "ses-dec")],
-            )
-            .expect_err("2026-12 should fail");
-        assert!(matches!(err, StoreError::Io { .. }));
-        assert_eq!(ledger.read_month("2026-11").expect("nov").len(), 1);
-        assert_eq!(store.pending_ledger_entries.len(), 1);
-        assert_eq!(store.pending_ledger_entries[0].timestamp(), dec);
-
-        // Fix 2026-12 and flush again: 2026-11 must not be duplicated.
-        fs::remove_dir(ledger.month_file("2026-12")).expect("remove blocking dir");
-        store.flush_pending_ledger(&ledger).expect("recover dec");
-        assert_eq!(store.pending_ledger_entries.len(), 0);
-        assert_eq!(ledger.read_month("2026-11").expect("nov").len(), 1);
-        assert_eq!(ledger.read_month("2026-12").expect("dec").len(), 1);
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-
-        #[test]
-        fn prop_ledger_recovery_preserves_every_entry_without_duplication(
-            steps in proptest::collection::vec((0u8..3, 0u8..4, proptest::bool::ANY), 1..20),
-        ) {
-            #[cfg(unix)]
-            use std::os::unix::fs::PermissionsExt;
-
-            let dir = TempDir::new().expect("tempdir");
-            let telemetry_file = dir.path().join("telemetry.json");
-            let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-            let account_id: AccountId = "claude-main".parse().expect("account");
-            let base = Utc.with_ymd_and_hms(2026, 9, 15, 12, 0, 0).unwrap();
-            let mut expected_count = 0usize;
-
-            let set_blocked = |blocked: bool| {
-                #[cfg(unix)]
-                {
-                    let mode_dir = if blocked { 0o500 } else { 0o700 };
-                    let mode_file = if blocked { 0o400 } else { 0o600 };
-                    if ledger.dir().is_dir() {
-                        fs::set_permissions(ledger.dir(), fs::Permissions::from_mode(0o700))
-                            .expect("chmod 700 ledger dir");
-                        if let Ok(entries) = fs::read_dir(ledger.dir()) {
-                            for entry in entries.flatten() {
-                                if entry.path().is_file() {
-                                    fs::set_permissions(
-                                        entry.path(),
-                                        fs::Permissions::from_mode(mode_file),
-                                    )
-                                    .expect("chmod ledger file");
-                                }
-                            }
-                        }
-                        fs::set_permissions(ledger.dir(), fs::Permissions::from_mode(mode_dir))
-                            .expect("chmod ledger dir");
-                    } else if blocked {
-                        fs::write(ledger.dir(), b"blocked").expect("block ledger dir");
-                    } else if ledger.dir().is_file() {
-                        fs::remove_file(ledger.dir()).expect("unblock ledger dir");
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    if blocked && !ledger.dir().exists() {
-                        fs::write(ledger.dir(), b"blocked").expect("block ledger dir");
-                    } else if !blocked && ledger.dir().is_file() {
-                        fs::remove_file(ledger.dir()).expect("unblock ledger dir");
-                    }
-                }
-            };
-
-            for (idx, (month_offset, batch_len, blocked)) in steps.into_iter().enumerate() {
-                set_blocked(blocked);
-
-                let ts = base + TimeDelta::days(i64::from(month_offset) * 32)
-                    + TimeDelta::minutes(i64::try_from(idx).expect("idx"));
-                let batch: Vec<LedgerEntry> = (0..batch_len)
-                    .map(|item| LedgerEntry::CompactionEvent {
-                        provenance: TelemetryProvenance {
-                            toly_version: "0.7.0".to_owned(),
-                            harness_version: None,
-                            parser_revision: 1,
-                            machine_id: None,
-                            plan_kind: PlanKind::Subscription,
-                            captured_at: ts,
-                        },
-                        event: CompactionEventRecord {
-                            timestamp: ts,
-                            account_id: account_id.clone(),
-                            provider: ProviderKind::Claude,
-                            model: Some("claude-sonnet-4-6".to_owned()),
-                            session_id: format!("ses-{idx}-{item}"),
-                            mode: AutocompactMode::Observe,
-                            context_tokens: 90_000,
-                            context_window: Some(200_000),
-                            decision: "compact".to_owned(),
-                            expected_delta_units: 500.0,
-                            estimated_savings_usd: None,
-                            break_even_turns: Some(2.0),
-                            cache_cold: false,
-                            external_triggered: false,
-                        },
-                    })
-                    .collect();
-                expected_count += batch.len();
-
-                let _ = TelemetryStore::update_locked(&telemetry_file, |store| {
-                    let _ = store.record_and_flush_ledger(&ledger, batch);
-                })
-                .expect("update telemetry store");
-            }
-
-            set_blocked(false);
-            let (final_store, final_flush) = TelemetryStore::update_locked(&telemetry_file, |store| {
-                store.flush_pending_ledger(&ledger)
+        let file = dir.path().join("telemetry.json");
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let mut legacy = TelemetryStore::default();
+        let (_, entries) = legacy.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 2, 1_000)],
+            &BTreeMap::new(),
+            &TelemetryCaptureContext::default(),
+            t0,
+        );
+        fs::write(&file, serde_json::to_vec(&legacy).expect("json")).expect("legacy store");
+        let mut turns: Vec<LedgerTurn> = entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                LedgerEntry::Turn(turn) => Some(turn),
+                _ => None,
             })
-            .expect("final flush update");
-            final_flush.expect("final flush ok");
-            proptest::prop_assert_eq!(final_store.pending_ledger_entries.len(), 0);
-            proptest::prop_assert_eq!(ledger.read_all().expect("read ledger").len(), expected_count);
+            .collect();
+        assert_eq!(turns.len(), 2);
+        // A session that went past 200k, recorded with the old per-turn guess.
+        turns[0].context_tokens = Some(150_000);
+        turns[0].context_window = Some(200_000);
+        turns[1].context_tokens = Some(300_000);
+        turns[1].context_window = Some(1_000_000);
+        let ledger_dir = dir.path().join(crate::ledger::TELEMETRY_LEDGER_DIR_NAME);
+        fs::create_dir_all(&ledger_dir).expect("ledger dir");
+        let mut jsonl = String::new();
+        for turn in turns.iter().chain(turns.iter()) {
+            // Written twice, as the old duplicate bug did, plus a truncated line.
+            jsonl.push_str(&serde_json::to_string(&LedgerEntry::Turn(turn.clone())).expect("row"));
+            jsonl.push('\n');
         }
+        jsonl.push_str("{\"kind\":\"turn\",\"broken\":\n");
+        fs::write(ledger_dir.join("2026-12.jsonl"), jsonl).expect("ledger file");
+
+        let store = TelemetryStore::load(&file).expect("load");
+        assert_eq!(store.sessions.len(), 1);
+        let imported: Vec<LedgerTurn> = TelemetryLedger::for_telemetry_file(&file)
+            .read_all()
+            .expect("ledger")
+            .into_iter()
+            .filter_map(|entry| match entry {
+                LedgerEntry::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().all(|t| t.context_window == Some(1_000_000)));
+
+        // Later opens don't import again, even if the old files change.
+        fs::write(&file, b"{}").expect("old toly rewrote it");
+        assert_eq!(TelemetryStore::load(&file).expect("load").sessions.len(), 1);
     }
 }

@@ -2,6 +2,7 @@
 
 mod atomic;
 pub mod config;
+mod db;
 pub mod error;
 pub mod ledger;
 pub mod logs;
@@ -22,6 +23,7 @@ pub use config::{
     TelemetryMetric, ThemeSetting, UpdateChannel, resolve_autocompact_mode,
     resolve_autocompact_mode_for_model,
 };
+pub use db::{TELEMETRY_DB_FILE_NAME, db_path as telemetry_db_path};
 pub use error::StoreError;
 pub use ledger::{LedgerEntry, TELEMETRY_LEDGER_DIR_NAME, TelemetryLedger};
 pub use logs::{ExternalizedLog, externalize_sanitized_log};

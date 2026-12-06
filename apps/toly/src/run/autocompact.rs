@@ -332,7 +332,7 @@ fn record_autocompact_event(
         if let Err(ledger_err) = store.record_and_flush_ledger(&ledger, vec![ledger_entry]) {
             tracing::warn!(
                 err = %ledger_err,
-                dir = %ledger.dir().display(),
+                db = %ledger.path().display(),
                 pending = store.pending_ledger_entries.len(),
                 "failed to append compaction event to ledger; queued for retry"
             );

@@ -284,7 +284,8 @@ mod tests {
                     provider, model, plan_kind, window_name, bucket, quota_delta_pct,
                     uncached_input, cache_read, cache_write, output_tokens, turns_delta,
                     peak_context_tokens, cold_miss_turns, compactions_in_interval,
-                    single_model, authenticated, effort
+                    single_model, authenticated, effort,
+                    quota_delta_hundredths, reasoning_output, plan_tier
              FROM (SELECT * FROM quota_samples LIMIT 1) CROSS JOIN (
                  WITH RECURSIVE sequence(value) AS (
                      SELECT 1 UNION ALL SELECT value + 1 FROM sequence WHERE value < ?1
@@ -338,6 +339,41 @@ mod tests {
             )
             .await;
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn a_precise_sub_percent_drop_is_kept_with_tier_and_only_the_arrival_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("toly-metrics.db");
+        let service = init_service(db_path.clone(), Some("test-token"), None)
+            .await
+            .unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 1_000));
+        let payload = serde_json::json!({"samples": [{
+            "toly_version": "0.7.0", "provider": "claude", "model": "claude-opus-5-5",
+            "plan_kind": "subscription", "plan_tier": "max", "window_name": "5h",
+            "quota_delta_pct": 0, "quota_delta_hundredths": 37,
+            "uncached_input": 1_000, "cache_read": 90_000, "output_tokens": 800,
+            "reasoning_output": 120, "turns_delta": 3, "interval_key": "9f1c2e7a5b3d4c11"
+        }]});
+        assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
+
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .unwrap();
+        let (hundredths, reasoning, tier, received): (i64, i64, String, String) = sqlx::query_as(
+            "SELECT quota_delta_hundredths, reasoning_output, plan_tier, received_at FROM quota_samples",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!((hundredths, reasoning, tier.as_str()), (37, 120, "max"));
+        assert_eq!(received.len(), "2026-12-06".len(), "{received}");
+
+        let report = get_json(&app, "/v1/report.json").await;
+        assert!((report["models"][0]["total_quota_pct"].as_f64().unwrap() - 0.37).abs() < 1e-9);
     }
 
     #[tokio::test]

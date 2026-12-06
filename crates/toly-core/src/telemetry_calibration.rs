@@ -1307,6 +1307,7 @@ mod tests {
                 quota_before_pct: 90,
                 quota_after_pct: 84,
                 quota_delta_pct: 6,
+                plan_tier: None,
                 tokens_delta: TokenUsage {
                     cache_read: 4_000_000 + (i as u64) * 100_000,
                     cache_write_1h: 100_000,

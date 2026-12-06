@@ -90,7 +90,7 @@ pub(crate) fn collect_telemetry_for(
             {
                 warn!(
                     err = %ledger_err,
-                    dir = %ledger.dir().display(),
+                    db = %ledger.path().display(),
                     pending = store.pending_ledger_entries.len(),
                     "failed to append telemetry ledger; queued for retry"
                 );
@@ -110,7 +110,7 @@ pub(crate) fn collect_telemetry_for(
             if let Err(ledger_err) = store.flush_pending_ledger(&ledger) {
                 warn!(
                     err = %ledger_err,
-                    dir = %ledger.dir().display(),
+                    db = %ledger.path().display(),
                     pending = store.pending_ledger_entries.len(),
                     "failed to flush pending telemetry ledger entries"
                 );
@@ -156,17 +156,30 @@ fn sample_record_id(sample: &QuotaBurnSample) -> String {
     format!("{hash:016x}")
 }
 
+/// Quota burned in hundredths of a percent: exact when both readings had a fraction
+/// (Claude's `utilization_precise`), otherwise whole points × 100.
+fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
+    match (
+        sample.quota_before_hundredths,
+        sample.quota_after_hundredths,
+    ) {
+        (Some(before), Some(after)) => u32::from(before.saturating_sub(after)),
+        _ => u32::from(sample.quota_delta_pct) * 100,
+    }
+}
+
 /// Builds the anonymized JSON payload for Carcara `/v1/samples`.
 fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
     samples
         .iter()
         .rev()
         .take(MAX_UPLOAD_SAMPLES)
-        .filter(|s| s.quota_delta_pct > 0 && s.turns_delta > 0)
+        .filter(|s| quota_delta_hundredths(s) > 0 && s.turns_delta > 0)
         .map(|s| {
             let cache_write = s.tokens_delta.cache_write_total();
+            let record_id = sample_record_id(s);
             serde_json::json!({
-                "record_id": sample_record_id(s),
+                "record_id": record_id,
                 "toly_version": s.provenance.toly_version,
                 "harness_version": s.provenance.harness_version,
                 "parser_revision": s.provenance.parser_revision,
@@ -174,11 +187,13 @@ fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::
                 "model": s.model.as_deref().unwrap_or("unknown"),
                 "effort": s.effort.as_deref().unwrap_or_default(),
                 "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
+                "plan_tier": s.plan_tier.as_deref().unwrap_or_default(),
                 "window_name": s.window_name,
                 "bucket": s.bucket,
                 "quota_before_pct": s.quota_before_pct,
                 "quota_after_pct": s.quota_after_pct,
                 "quota_delta_pct": s.quota_delta_pct,
+                "quota_delta_hundredths": quota_delta_hundredths(s),
                 "uncached_input": s.tokens_delta.uncached_input,
                 "cache_read": s.tokens_delta.cache_read,
                 "cache_write": cache_write,
@@ -197,8 +212,8 @@ fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::
                 "single_model": s.model_attribution == toly_core::QuotaModelAttribution::Verified,
                 "model_attribution": s.model_attribution,
                 "duration_seconds": (s.timestamp_end - s.timestamp_start).num_seconds().max(0),
-                "window_key": s.window_resets_at.map(|at| at.format("%Y-%m-%dT%H:%M").to_string()),
-                "interval_key": s.timestamp_end.format("%Y-%m-%dT%H:%M").to_string(),
+                // The server deduplicates on this; an opaque hash, so it carries no clock time.
+                "interval_key": record_id,
             })
         })
         .collect()
@@ -423,6 +438,7 @@ mod tests {
             quota_before_pct: 90,
             quota_after_pct: 90 - delta_pct,
             quota_delta_pct: delta_pct,
+            plan_tier: None,
             tokens_delta: TokenUsage {
                 uncached_input: 1_000,
                 cache_read: 50_000,
@@ -474,10 +490,24 @@ mod tests {
         assert_eq!(row["single_model"], true);
         assert_eq!(row["model_attribution"], "verified");
         assert!(row.get("account_id").is_none());
+        // No clock time leaves the machine: the dedup key is the opaque record hash.
+        assert!(row.get("window_key").is_none());
+        assert_eq!(row["interval_key"], row["record_id"]);
+        assert_eq!(row["quota_delta_hundredths"], 500);
+
+        // A precise drop under one whole point is still sent, with the tier.
+        let mut precise = make_sample("claude-a", 0);
+        precise.quota_before_hundredths = Some(5_000);
+        precise.quota_after_hundredths = Some(4_963);
+        precise.plan_tier = Some("max".to_owned());
+        let payload = build_carcara_sample_payload(&[precise]);
+        assert_eq!(payload.len(), 1);
+        assert_eq!(payload[0]["quota_delta_hundredths"], 37);
+        assert_eq!(payload[0]["plan_tier"], "max");
     }
 
     #[test]
-    fn collect_telemetry_recovers_pending_ledger_after_transient_failure() {
+    fn collect_telemetry_writes_each_turn_to_the_ledger_once() {
         let dir = TempDir::new().expect("tempdir");
         let paths = XdgPaths::under(dir.path());
         let id: AccountId = "claude-rec".parse().expect("account id");
@@ -497,21 +527,24 @@ mod tests {
         fs::write(session_dir.join("ses-rec.jsonl"), format!("{line}\n"))
             .expect("write transcript");
 
-        // Block `telemetry-ledger/` so the initial telemetry collection queues the entry.
         let ledger = TelemetryLedger::for_telemetry_file(&paths.telemetry_file);
-        fs::create_dir_all(paths.telemetry_file.parent().expect("state dir")).expect("state dir");
-        fs::write(ledger.dir(), b"blocked").expect("block ledger");
+        let turns = || {
+            ledger
+                .read_all()
+                .expect("read ledger")
+                .into_iter()
+                .filter(|entry| matches!(entry, toly_store::LedgerEntry::Turn(_)))
+                .count()
+        };
 
         let summaries = collect_telemetry_for(&config, &paths, None, 10);
         assert_eq!(summaries.len(), 1);
-        let queued = TelemetryStore::load(&paths.telemetry_file).expect("load telemetry");
-        assert_ne!(queued.pending_ledger_entries.len(), 0);
+        let stored = TelemetryStore::load(&paths.telemetry_file).expect("load telemetry");
+        assert_eq!(stored.pending_ledger_entries.len(), 0);
+        assert_eq!(turns(), 1);
 
-        // Remove blocker and re-run collection with unchanged transcript: pending entries flush.
-        fs::remove_file(ledger.dir()).expect("remove blocker");
+        // Collecting the unchanged transcript again records nothing twice.
         let _ = collect_telemetry_for(&config, &paths, None, 10);
-        let recovered = TelemetryStore::load(&paths.telemetry_file).expect("reload telemetry");
-        assert_eq!(recovered.pending_ledger_entries.len(), 0);
-        assert_ne!(ledger.read_all().expect("read ledger").len(), 0);
+        assert_eq!(turns(), 1);
     }
 }

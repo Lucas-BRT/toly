@@ -461,6 +461,9 @@ pub struct SessionTelemetrySummary {
     /// Reasoning effort the provider reports separately from the model id (e.g. Codex `low`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Subscription tier the provider's log names (Codex `rate_limits.plan_type`, e.g. `plus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_version: Option<String>,
     #[serde(default)]
