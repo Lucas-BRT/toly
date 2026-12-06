@@ -187,13 +187,13 @@ fn cli_telemetry_group_by_auto_scans_missing_store_from_profile_logs() {
         1_000,
     );
 
-    let telemetry_file = env.dir.path().join("state/toly/telemetry.json");
-    assert!(!telemetry_file.exists());
+    let telemetry_db = env.dir.path().join("state/toly/telemetry.db");
+    assert!(!telemetry_db.exists());
 
     let out = env.run_ok(&["telemetry", "--group-by", "model"]);
     assert!(out.contains("claude/claude-sonnet-5-5"), "{out}");
     assert!(out.contains("TOTAL"), "{out}");
-    assert!(telemetry_file.exists());
+    assert!(telemetry_db.exists());
 }
 
 use std::fmt::Write as _;
@@ -505,7 +505,7 @@ impl PtyDashHarness {
         };
 
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_toly"));
-        cmd.arg("dash");
+
         cmd.cwd(env.dir.path());
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.env("HOME", env.dir.path().join("home"));
@@ -527,7 +527,7 @@ impl PtyDashHarness {
 
         let mut reader = pair.master.try_clone_reader().expect("pty reader");
         let writer = pair.master.take_writer().expect("pty writer");
-        let child = pair.slave.spawn_command(cmd).expect("spawn toly dash");
+        let child = pair.slave.spawn_command(cmd).expect("spawn toly");
         drop(pair.slave);
 
         let (tx, rx) = mpsc::channel();
@@ -615,7 +615,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"/telemetry\r");
     tui.wait_all(&["Telemetry", "v captured"]);
     tui.send(b"v");
-    tui.wait_all(&["CAPTURED", "[provider]", "Daily spend", "v live"]);
+    tui.wait_all(&["CAPTURED", "[provider]", "Daily use", "v: live"]);
 
     // 2. Cycle group dimensions (g -> account, Tab x2 -> day).
     tui.send(b"g");
@@ -626,7 +626,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     // 3. Resize PTY + vt100 parser to split-pane width (128x38) and wait for wide split render.
     tui.resize(128, 38);
     tui.send(b"r");
-    tui.wait_all(&["[2026-11-30]", "Daily spend", "est. saved$"]);
+    tui.wait_all(&["[2026-11-30]", "Daily use", "saved:"]);
 
     // 4. Return to Home, open Settings -> autocompact tab -> edit mode, then quit via `/quit`.
     tui.send(b"\x1b");
@@ -646,7 +646,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"/quit\r");
 
     let status = tui.finish();
-    assert!(status.success(), "toly dash exited with {status:?}");
+    assert!(status.success(), "toly exited with {status:?}");
     assert_eq!(load_config(&env).autocompact.mode, AutocompactMode::Observe);
 }
 
@@ -711,7 +711,7 @@ fn cli_telemetry_calibrate_preserves_manual_overrides_on_low_data() {
         .insert("claude/claude-opus-4-6".to_owned(), manual.clone());
     write_config(&env, &cfg);
 
-    let out = env.run_ok(&["telemetry", "--calibrate", "--apply"]);
+    let out = env.run_ok(&["telemetry", "calibrate", "--apply"]);
     assert!(out.contains("native (low data)"), "{out}");
 
     let reloaded = load_config(&env);
@@ -722,7 +722,7 @@ fn cli_telemetry_calibrate_preserves_manual_overrides_on_low_data() {
 }
 
 #[test]
-fn cli_telemetry_recovers_queued_ledger_entries_after_transient_failure() {
+fn cli_telemetry_records_each_turn_once_across_runs() {
     let env = TestEnv::new();
     let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
     env.run_ok(&[
@@ -742,26 +742,24 @@ fn cli_telemetry_recovers_queued_ledger_entries_after_transient_failure() {
         1_000,
     );
 
-    let state_dir = env.dir.path().join("state/toly");
-    fs::create_dir_all(&state_dir).expect("state dir");
-    let ledger_dir = state_dir.join("telemetry-ledger");
-    fs::write(&ledger_dir, b"blocker").expect("block ledger dir");
-
-    // 1. First telemetry collection fails to write ledger and queues the entry in `telemetry.json`.
-    let _ = env.run_ok(&["telemetry"]);
-    let telemetry_file = state_dir.join("telemetry.json");
-    let store_queued = TelemetryStore::load(&telemetry_file).expect("load telemetry.json");
-    assert_ne!(store_queued.pending_ledger_entries.len(), 0);
-
-    // 2. Doctor flags the queued recovery backlog as a warning.
-    let doctor = env.run_ok(&["doctor"]);
-    assert!(doctor.contains("awaiting recovery flush"), "{doctor}");
-
-    // 3. Remove blocker and run telemetry again: queued entries flush to `telemetry-ledger/`.
-    fs::remove_file(&ledger_dir).expect("remove blocker");
-    let _ = env.run_ok(&["telemetry"]);
-    let store_recovered = TelemetryStore::load(&telemetry_file).expect("reload telemetry.json");
-    assert_eq!(store_recovered.pending_ledger_entries.len(), 0);
+    let telemetry_file = env.dir.path().join("state/toly/telemetry.json");
     let ledger = toly_store::TelemetryLedger::for_telemetry_file(&telemetry_file);
-    assert_ne!(ledger.read_all().expect("read ledger").len(), 0);
+    let turns = || {
+        ledger
+            .read_all()
+            .expect("read ledger")
+            .into_iter()
+            .filter(|entry| matches!(entry, toly_store::LedgerEntry::Turn(_)))
+            .count()
+    };
+
+    let _ = env.run_ok(&["telemetry"]);
+    let store = TelemetryStore::load(&telemetry_file).expect("load telemetry");
+    assert_eq!(store.pending_ledger_entries.len(), 0);
+    let first = turns();
+    assert_ne!(first, 0);
+
+    // A second run over the same transcript adds nothing.
+    let _ = env.run_ok(&["telemetry"]);
+    assert_eq!(turns(), first);
 }

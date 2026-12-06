@@ -850,10 +850,10 @@ impl Setting {
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
             Self::Mascot => "Use text only where the drawing does not render well.",
             Self::AutoRefresh => {
-                "Auto-probe while toly dash is open (dashboard only). For background probes when closed, use /setup."
+                "Auto-probe while the dashboard is open (dashboard only). For background probes when closed, use /setup."
             }
             Self::Interval(_) => {
-                "Dashboard-only cadence while toly dash is open (not the systemd timer). Too frequent may rate-limit."
+                "Dashboard-only cadence while the dashboard is open (not the systemd timer). Too frequent may rate-limit."
             }
             Self::StatuslineBridge => {
                 "Shows account and quota in launched sessions; records quota without extra polling."

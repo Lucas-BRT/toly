@@ -17,7 +17,7 @@ use std::io::Write;
 use toly_store::ProjectConfig;
 
 /// Open the interactive terminal interface.
-#[derive(Debug, clap::Args)]
+#[derive(Debug)]
 pub struct Dash;
 
 impl Execute for Dash {

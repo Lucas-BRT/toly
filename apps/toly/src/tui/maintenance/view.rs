@@ -233,7 +233,7 @@ impl MaintenanceFrame<'_> {
                 self.theme.heading(),
             ),
             Line::styled(
-                "Systemd timer probes quotas while toly dash is closed (Settings > quota is dashboard-only).",
+                "Systemd timer probes quotas while the dashboard is closed (Settings > quota is dashboard-only).",
                 self.theme.muted(),
             ),
             Line::raw(""),
@@ -268,7 +268,7 @@ impl MaintenanceFrame<'_> {
         let mut lines = vec![
             Line::styled("Background probe timer interval", self.theme.heading()),
             Line::styled(
-                "How often systemd --user runs `toly probe --notify` while toly dash is closed.",
+                "How often systemd --user runs `toly probe --notify` while the dashboard is closed.",
                 self.theme.muted(),
             ),
             Line::raw(""),

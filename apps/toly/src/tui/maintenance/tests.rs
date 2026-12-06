@@ -156,7 +156,7 @@ fn setup_subview_configures_background_timer_interval_and_shell_integrations() {
 
     let shown = screen(&state);
     assert!(
-        shown.contains("Systemd timer probes quotas while toly dash is closed"),
+        shown.contains("Systemd timer probes quotas while the dashboard is closed"),
         "{shown}"
     );
     assert!(

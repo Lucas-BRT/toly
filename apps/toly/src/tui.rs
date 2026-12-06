@@ -1,4 +1,4 @@
-//! The `toly dash` terminal interface.
+//! The terminal interface `toly` opens at a terminal.
 
 mod accounts;
 mod doctor;

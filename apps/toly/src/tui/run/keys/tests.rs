@@ -177,7 +177,7 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
         ),
         (
             "/uninstall",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::UninstallPreview)),
+            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
             Screen::Maintenance,
         ),
     ];
@@ -316,11 +316,14 @@ fn the_setup_hands_its_answers_to_the_loop() {
     let world = World::new();
     let mut interface = on(Screen::Welcome);
     interface.welcome = WelcomeState::start();
+    interface.welcome.found(Vec::new());
 
+    // Nothing to import: enter moves on to the sharing question.
+    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
     assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
-        Step::Manage(Manage::Welcome(WelcomeEffect::Choose { text_only: true }))
+        Step::Manage(Manage::Welcome(WelcomeEffect::Share { share: false }))
     );
     assert_eq!(
         world.press(&mut interface, KeyCode::Esc),
