@@ -170,6 +170,10 @@ impl MaintenanceState {
         };
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.help || matches!(self.mode, Mode::ConfirmTolyUpdate { .. })
+    }
+
     /// Starts the screen over on the main menu, keeping what a search found.
     #[cfg(test)]
     pub(super) fn open(&mut self) {

@@ -244,6 +244,10 @@ impl OptionsState {
         self.notice = Some(notice.into());
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.help || matches!(self.focus, Field::Arguments)
+    }
+
     /// The raw argument string being edited.
     #[cfg(test)]
     pub(super) fn arguments(&self) -> &str {

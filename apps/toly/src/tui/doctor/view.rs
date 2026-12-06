@@ -4,7 +4,8 @@ use super::{DoctorFocus, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    choice_line, panel, render_footer, render_keys, truncate_end, wrapped_line_count,
+    MainTab, choice_line, panel, render_footer, render_keys, render_tab_bar, truncate_end,
+    wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -24,7 +25,7 @@ const KEYS: &[(&str, &str)] = &[
     ("j k, arrows", "select finding (or scroll focused detail)"),
     ("J K, PgUp/Dn", "scroll detail pane"),
     ("tab", "switch focus between findings and detail"),
-    ("Home End", "first or last finding / top or bottom detail"),
+    ("Home End", "first or last finding / top or bottom"),
     ("r", "check again"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
@@ -63,7 +64,7 @@ fn summary(findings: &[CheckItem]) -> String {
 impl DoctorFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let block = panel(" Doctor ".to_owned(), true, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Doctor, self.theme);
         frame.render_widget(block, area);
         let [head, _, list, detail, bottom] = Layout::vertical([
             Constraint::Length(1),
@@ -98,7 +99,7 @@ impl DoctorFrame<'_> {
         }
         let keys: &[(&str, &str)] = match self.state.focus {
             DoctorFocus::List => &[
-                ("j/k", "select"),
+                ("↑↓", "select"),
                 ("J/K", "scroll detail"),
                 ("tab", "pane"),
                 ("r", "check"),
@@ -106,7 +107,7 @@ impl DoctorFrame<'_> {
                 ("esc", "back"),
             ],
             DoctorFocus::Detail => &[
-                ("j/k", "scroll detail"),
+                ("↑↓", "scroll detail"),
                 ("tab", "list"),
                 ("r", "check"),
                 ("?", "help"),

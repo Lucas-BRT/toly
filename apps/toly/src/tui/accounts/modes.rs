@@ -35,6 +35,20 @@ impl AccountState {
             Self::Disabled => 7,
         }
     }
+
+    /// Plain-language state label shown in Accounts list and details.
+    pub(in crate::tui::accounts) const fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::AuthRequired => "login needed",
+            Self::ProbeError => "probe error",
+            Self::Cooling(_) => "cooling down",
+            Self::Exhausted => "out of quota",
+            Self::Partial => "partial",
+            Self::Unknown => "not measured",
+            Self::Ready => "ready",
+        }
+    }
 }
 
 /// Ordering applied to the list.

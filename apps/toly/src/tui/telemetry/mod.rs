@@ -58,6 +58,10 @@ pub(in crate::tui) struct TelemetryState {
 }
 
 impl TelemetryState {
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.help
+    }
+
     /// Updates live session activity states from the background session scanner.
     pub(in crate::tui) fn set_session_states(&mut self, sessions: &[ListedSession]) {
         self.session_states.clear();

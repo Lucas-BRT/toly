@@ -21,11 +21,13 @@ use toly_core::{
 const VISIBLE_ROWS: u16 = 8;
 
 /// Width of the account column.
-const NAME_WIDTH: usize = 17;
-/// Width of the state column.
-const STATE_WIDTH: usize = 11;
-/// Width of a quota left column.
-const LEFT_WIDTH: usize = 10;
+const NAME_WIDTH: usize = 16;
+/// Width of the state column (fits "login needed" and "not measured").
+const STATE_WIDTH: usize = 14;
+/// Width of a 5h left column.
+const FIVE_LEFT_WIDTH: usize = 9;
+/// Width of a weekly left column.
+const WEEK_LEFT_WIDTH: usize = 10;
 /// Width of a reset column.
 const RESET_WIDTH: usize = 8;
 
@@ -81,12 +83,11 @@ fn quota_cells(
 
 impl AccountsFrame<'_> {
     pub(super) fn render_list(&self, frame: &mut Frame<'_>, area: Rect) {
-        let [counts, view, groups, heading, rows, _, strip] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+        let [counts, heading, rows, controls, _, strip] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(VISIBLE_ROWS),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(0),
         ])
@@ -95,36 +96,9 @@ impl AccountsFrame<'_> {
         let visible = self.state.visible(self.data);
         let selected = self.state.selected_row(&visible);
         let skipped = (selected + 1).saturating_sub(usize::from(VISIBLE_ROWS));
-        let mut choices = format!(
-            " sort: {}   filter: {}   provider: {}   (s/f/p · space on/off)",
-            self.state.sort.label(),
-            self.state.filter.label(),
-            self.state
-                .provider_filter
-                .map_or("all", |kind| kind.as_str()),
-        );
-        if visible.len() > usize::from(VISIBLE_ROWS) {
-            let end = (skipped + usize::from(VISIBLE_ROWS)).min(visible.len());
-            let _ = write!(choices, "  {}-{end}/{}", skipped + 1, visible.len());
-        }
-        frame.render_widget(
-            Paragraph::new(Line::styled(choices, self.theme.muted())),
-            view,
-        );
-        let blank = "";
-        let five_hours = format!(
-            "{blank:<pad$}{:<group$}WEEK",
-            "5H",
-            pad = NAME_WIDTH + STATE_WIDTH + 3,
-            group = LEFT_WIDTH + RESET_WIDTH,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::styled(five_hours, self.theme.heading())),
-            groups,
-        );
         let titles = format!(
-            "   {:<NAME_WIDTH$}{:<STATE_WIDTH$}{:<LEFT_WIDTH$}{:<RESET_WIDTH$}{:<LEFT_WIDTH$}{:<RESET_WIDTH$}CHECKED",
-            "ACCOUNT", "STATE", "LEFT", "RESET", "LEFT", "RESET"
+            "   {:<NAME_WIDTH$}{:<STATE_WIDTH$}{:<FIVE_LEFT_WIDTH$}{:<RESET_WIDTH$}{:<WEEK_LEFT_WIDTH$}{:<RESET_WIDTH$}CHECKED",
+            "ACCOUNT", "STATE", "5H LEFT", "RESETS", "WEEK LEFT", "RESETS"
         );
         frame.render_widget(
             Paragraph::new(Line::styled(titles, self.theme.heading())),
@@ -139,6 +113,33 @@ impl AccountsFrame<'_> {
             .map(|(row, account)| self.row(account, row == selected))
             .collect();
         frame.render_widget(Paragraph::new(lines), rows);
+        let mut control_spans = vec![
+            Span::styled(" sort ", self.theme.muted()),
+            Span::styled(format!("‹ {} ›", self.state.sort.label()), self.theme.ink()),
+            Span::styled("   show ", self.theme.muted()),
+            Span::styled(
+                format!("‹ {} ›", self.state.filter.label()),
+                self.theme.ink(),
+            ),
+            Span::styled("   provider ", self.theme.muted()),
+            Span::styled(
+                format!(
+                    "‹ {} ›",
+                    self.state
+                        .provider_filter
+                        .map_or("all", |kind| kind.as_str())
+                ),
+                self.theme.ink(),
+            ),
+        ];
+        if visible.len() > usize::from(VISIBLE_ROWS) {
+            let end = (skipped + usize::from(VISIBLE_ROWS)).min(visible.len());
+            control_spans.push(Span::styled(
+                format!("   {}-{end}/{}", skipped + 1, visible.len()),
+                self.theme.muted(),
+            ));
+        }
+        frame.render_widget(Paragraph::new(Line::from(control_spans)), controls);
         if let Some(account) = visible.get(selected) {
             self.render_strip(frame, strip, account);
         } else {
@@ -166,7 +167,7 @@ impl AccountsFrame<'_> {
             }
         }
         let mut counts = format!(
-            " {ready} ready | {partial} partial | {unknown} unknown | {unavailable} unavailable | {failed} failed"
+            " {ready} ready | {partial} partial | {unknown} not measured | {unavailable} unavailable | {failed} failed"
         );
         if disabled > 0 {
             let _ = write!(counts, " | {disabled} off");
@@ -188,23 +189,14 @@ impl AccountsFrame<'_> {
         }
         status.and_then(|s| s.last_probed_at).map_or_else(
             || "-".to_owned(),
-            |at| span(self.data.now.signed_duration_since(at)),
+            |at| format!("{} ago", span(self.data.now.signed_duration_since(at))),
         )
     }
 
     fn row(&self, account: &AccountConfig, selected: bool) -> Line<'static> {
         let status = self.data.status(account);
         let state = self.data.state_of(account);
-        let badge = match state {
-            AccountState::Disabled => "DISABLED",
-            AccountState::AuthRequired => "AUTH",
-            AccountState::ProbeError => "ERROR",
-            AccountState::Cooling(_) => "COOLDOWN",
-            AccountState::Exhausted => "EXHAUSTED",
-            AccountState::Partial => "PARTIAL",
-            AccountState::Unknown => "UNKNOWN",
-            AccountState::Ready => "READY",
-        };
+        let badge = state.label();
         let (five_left, five_reset) = quota_cells(status, WindowPeriod::FiveHours, self.data.now);
         let (week_left, week_reset) = quota_cells(status, WindowPeriod::Week, self.data.now);
         let name: String = account.id.as_str().chars().take(NAME_WIDTH - 1).collect();
@@ -216,7 +208,7 @@ impl AccountsFrame<'_> {
                 state_style(state, self.theme),
             ),
             Span::raw(format!(
-                "{five_left:<LEFT_WIDTH$}{five_reset:<RESET_WIDTH$}{week_left:<LEFT_WIDTH$}{week_reset:<RESET_WIDTH$}{}",
+                "{five_left:<FIVE_LEFT_WIDTH$}{five_reset:<RESET_WIDTH$}{week_left:<WEEK_LEFT_WIDTH$}{week_reset:<RESET_WIDTH$}{}",
                 self.checked(account)
             )),
         ]);

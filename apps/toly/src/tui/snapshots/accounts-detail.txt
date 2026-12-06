@@ -1,5 +1,5 @@
 ╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
-│  claude, READY, priority 50, "Work", 0 sessions                              │
+│  claude, ready, priority 50, "Work", 0 sessions                              │
 │  profile  ~/.local/share/toly/profiles/claude/claude-work                    │
 │  sharing  isolated login: provider login is separate; other tools shared     │
 │                                                                              │
