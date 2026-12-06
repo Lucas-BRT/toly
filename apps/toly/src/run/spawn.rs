@@ -345,8 +345,8 @@ fn collect_output_until_exit<W: Write + Send>(
             .wait()
             .with_context(|| format!("failed waiting on '{}'", executable.display()));
         let captured_stderr = stderr_handle.join().unwrap_or_default();
-        let captured_stdout = stdout_handle
-            .map_or_default(|handle| handle.join().unwrap_or_default());
+        let captured_stdout =
+            stdout_handle.map_or_default(|handle| handle.join().unwrap_or_default());
         (status, captured_stdout, captured_stderr)
     });
     let status = status?;

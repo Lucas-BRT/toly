@@ -89,8 +89,8 @@ pub(crate) fn collect_telemetry_for(
     });
     let ledger = TelemetryLedger::for_telemetry_file(&paths.telemetry_file);
     if !summaries.is_empty() {
-        let statuses: BTreeMap<_, _> = RuntimeState::load(&paths.state_file)
-            .map_or_default(|state| {
+        let statuses: BTreeMap<_, _> =
+            RuntimeState::load(&paths.state_file).map_or_default(|state| {
                 state
                     .statuses
                     .into_iter()
