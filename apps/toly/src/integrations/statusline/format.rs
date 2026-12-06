@@ -232,15 +232,10 @@ impl StatusLineModel {
         let mut segments = vec![StyledSegment::new(account.as_str(), account_tone)];
         let mut sidebar_lines = vec![vec![StyledSegment::new(account.as_str(), account_tone)]];
 
-        let group_sep = if settings.style == StatuslineStyle::Blocks {
-            "│"
+        let (group_sep, item_sep) = if settings.style == StatuslineStyle::Blocks {
+            ("│", "·")
         } else {
-            "|"
-        };
-        let item_sep = if settings.style == StatuslineStyle::Blocks {
-            "·"
-        } else {
-            "|"
+            ("|", "|")
         };
 
         let mut lowest: Option<(u8, String, Severity)> = None;
@@ -278,17 +273,13 @@ impl StatusLineModel {
             ));
         }
 
+        let mut model = Self {
+            segments,
+            compact_segments,
+            sidebar_lines,
+        };
         if let Some(notice) = limit {
-            push_limit_notice(
-                notice,
-                settings.color,
-                group_sep,
-                sep_tone,
-                now,
-                &mut segments,
-                &mut compact_segments,
-                &mut sidebar_lines,
-            );
+            model.push_limit_notice(notice, settings.color, group_sep, sep_tone, now);
         }
 
         let effective_metrics = settings.effective_telemetry_metrics();
@@ -301,16 +292,18 @@ impl StatusLineModel {
                 Self::telemetry_segments(session, profile, settings, effective_metrics, coat);
             if !telemetry_segs.is_empty() {
                 if let Some(first) = telemetry_segs.first() {
-                    compact_segments.push(StyledSegment::new("·", sep_tone));
-                    compact_segments.push(first.clone());
+                    model
+                        .compact_segments
+                        .push(StyledSegment::new("·", sep_tone));
+                    model.compact_segments.push(first.clone());
                 }
                 for (idx, seg) in telemetry_segs.into_iter().enumerate() {
-                    segments.push(StyledSegment::new(
+                    model.segments.push(StyledSegment::new(
                         if idx == 0 { group_sep } else { item_sep },
                         sep_tone,
                     ));
-                    segments.push(seg.clone());
-                    sidebar_lines.push(vec![seg]);
+                    model.segments.push(seg.clone());
+                    model.sidebar_lines.push(vec![seg]);
                 }
             }
         }
@@ -325,18 +318,39 @@ impl StatusLineModel {
                 now,
             )
         {
-            compact_segments.push(StyledSegment::new("·", sep_tone));
-            compact_segments.push(compact_warn_seg);
-            segments.push(StyledSegment::new(group_sep, sep_tone));
-            segments.push(warn_seg.clone());
-            sidebar_lines.push(vec![warn_seg]);
+            model
+                .compact_segments
+                .push(StyledSegment::new("·", sep_tone));
+            model.compact_segments.push(compact_warn_seg);
+            model.segments.push(StyledSegment::new(group_sep, sep_tone));
+            model.segments.push(warn_seg.clone());
+            model.sidebar_lines.push(vec![warn_seg]);
         }
 
-        Self {
-            segments,
-            compact_segments,
-            sidebar_lines,
-        }
+        model
+    }
+
+    fn push_limit_notice(
+        &mut self,
+        notice: &LimitNotice,
+        color: StatuslineColor,
+        group_sep: &str,
+        sep_tone: SegmentTone,
+        now: DateTime<Utc>,
+    ) {
+        let tone = if color == StatuslineColor::None {
+            SegmentTone::Plain
+        } else {
+            SegmentTone::Critical
+        };
+        let text = notice.format_text(now);
+        self.segments.push(StyledSegment::new(group_sep, sep_tone));
+        self.segments.push(StyledSegment::new(text.clone(), tone));
+        self.compact_segments
+            .push(StyledSegment::new("·", sep_tone));
+        self.compact_segments
+            .push(StyledSegment::new(text.clone(), tone));
+        self.sidebar_lines.push(vec![StyledSegment::new(text, tone)]);
     }
 
     /// Emits conservative plain compaction advice (or opted-in diagnostics/details).
@@ -742,30 +756,6 @@ fn direction_label(direction: StatuslineDirection) -> &'static str {
         StatuslineDirection::Remaining => "left",
         StatuslineDirection::Used => "used",
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_limit_notice(
-    notice: &LimitNotice,
-    color: StatuslineColor,
-    group_sep: &str,
-    sep_tone: SegmentTone,
-    now: DateTime<Utc>,
-    segments: &mut Vec<StyledSegment>,
-    compact_segments: &mut Vec<StyledSegment>,
-    sidebar_lines: &mut Vec<Vec<StyledSegment>>,
-) {
-    let tone = if color == StatuslineColor::None {
-        SegmentTone::Plain
-    } else {
-        SegmentTone::Critical
-    };
-    let text = notice.format_text(now);
-    segments.push(StyledSegment::new(group_sep, sep_tone));
-    segments.push(StyledSegment::new(text.clone(), tone));
-    compact_segments.push(StyledSegment::new("·", sep_tone));
-    compact_segments.push(StyledSegment::new(text.clone(), tone));
-    sidebar_lines.push(vec![StyledSegment::new(text, tone)]);
 }
 
 fn format_limit_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {

@@ -266,16 +266,16 @@ impl Statusline {
             writeln!(
                 out,
                 "{}",
-                own_line(
-                    &paths,
-                    &config,
+                own_line(&OwnLineContext {
+                    paths: &paths,
+                    config: &config,
                     account,
-                    &report.windows,
+                    windows: &report.windows,
                     notice_windows,
-                    report.scope(session_started_at_from_env()),
-                    state.as_ref(),
+                    scope: report.scope(session_started_at_from_env()),
+                    state: state.as_ref(),
                     now,
-                )
+                })
             )?;
             0
         };
@@ -635,18 +635,30 @@ pub(super) fn limit_notice(
     })
 }
 
-/// What is shown when the user has no status line of their own.
-#[allow(clippy::too_many_arguments)]
-fn own_line(
-    paths: &XdgPaths,
-    config: &AppConfig,
-    account: &AccountConfig,
-    windows: &[QuotaWindow],
-    notice_windows: &[QuotaWindow],
-    scope: SessionScope<'_>,
-    state: Option<&RuntimeState>,
+/// Inputs needed to render toly's own status line for one account.
+struct OwnLineContext<'a> {
+    paths: &'a XdgPaths,
+    config: &'a AppConfig,
+    account: &'a AccountConfig,
+    windows: &'a [QuotaWindow],
+    notice_windows: &'a [QuotaWindow],
+    scope: SessionScope<'a>,
+    state: Option<&'a RuntimeState>,
     now: DateTime<Utc>,
-) -> String {
+}
+
+/// What is shown when the user has no status line of their own.
+fn own_line(ctx: &OwnLineContext<'_>) -> String {
+    let OwnLineContext {
+        paths,
+        config,
+        account,
+        windows,
+        notice_windows,
+        scope,
+        state,
+        now,
+    } = *ctx;
     let mut settings = effective_statusline_for_account(config, &account.id, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
     let telemetry = scoped_session_telemetry(paths, account, settings, scope);
@@ -736,7 +748,8 @@ pub(super) fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        Report, SessionScope, effective_statusline_for, own_line, record, scoped_session_telemetry,
+        OwnLineContext, Report, SessionScope, effective_statusline_for, own_line, record,
+        scoped_session_telemetry,
     };
     use chrono::{DateTime, Local, TimeDelta};
     use std::os::unix::fs::MetadataExt;
@@ -835,16 +848,16 @@ mod tests {
             Report::read(&paths, &account, input.to_string().as_bytes()).expect("copilot report");
         assert!(report.users_command.is_none());
         assert_eq!(report.session_id.as_deref(), Some("sess-1"));
-        let line = own_line(
-            &paths,
-            &config,
-            &account,
-            &report.windows,
-            &report.windows,
-            report.scope(None),
-            None,
-            chrono::Utc::now(),
-        );
+        let line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &config,
+            account: &account,
+            windows: &report.windows,
+            notice_windows: &report.windows,
+            scope: report.scope(None),
+            state: None,
+            now: chrono::Utc::now(),
+        });
         assert!(line.contains("copilot-work"), "{line}");
         assert!(line.contains("82% left"), "{line}");
 
@@ -914,16 +927,16 @@ mod tests {
         let started_at = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
             .expect("ts")
             .to_utc();
-        let line = own_line(
-            &paths,
-            &config,
-            &account,
-            &report.windows,
-            &report.windows,
-            report.scope(Some(started_at)),
-            None,
-            started_at,
-        );
+        let line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &config,
+            account: &account,
+            windows: &report.windows,
+            notice_windows: &report.windows,
+            scope: report.scope(Some(started_at)),
+            state: None,
+            now: started_at,
+        });
         assert!(!line.contains("181k"), "{line}");
         assert!(!line.contains("t=1"), "{line}");
 
@@ -943,16 +956,16 @@ mod tests {
         let resumed_input = serde_json::json!({ "session_id": "old-session" });
         let resumed_report = Report::read(&paths, &account, resumed_input.to_string().as_bytes())
             .expect("resumed report");
-        let resumed_line = own_line(
-            &paths,
-            &config,
-            &account,
-            &resumed_report.windows,
-            &resumed_report.windows,
-            resumed_report.scope(Some(started_at)),
-            None,
-            started_at,
-        );
+        let resumed_line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &config,
+            account: &account,
+            windows: &resumed_report.windows,
+            notice_windows: &resumed_report.windows,
+            scope: resumed_report.scope(Some(started_at)),
+            state: None,
+            now: started_at,
+        });
         assert!(resumed_line.contains("181k"), "{resumed_line}");
     }
 
@@ -1008,16 +1021,16 @@ mod tests {
 
         let recorded_windows = &first.state.status_for(&primary.id).expect("status").windows;
         let expected_reset = format!("resets {}", resets_at.with_timezone(&Local).format("%H:%M"));
-        let line = own_line(
-            &paths,
-            &config,
-            &primary,
-            &report.windows,
-            recorded_windows,
-            SessionScope::default(),
-            Some(&first.state),
+        let line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &config,
+            account: &primary,
+            windows: &report.windows,
+            notice_windows: recorded_windows,
+            scope: SessionScope::default(),
+            state: Some(&first.state),
             now,
-        );
+        });
         assert!(
             line.contains(&format!(
                 "limit reached · {expected_reset} · next run: claude-alt"
@@ -1030,16 +1043,16 @@ mod tests {
             statusline_bridge: true,
             ..AppConfig::default()
         };
-        let solo_line = own_line(
-            &paths,
-            &solo_config,
-            &primary,
-            &report.windows,
-            recorded_windows,
-            SessionScope::default(),
-            Some(&first.state),
+        let solo_line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &solo_config,
+            account: &primary,
+            windows: &report.windows,
+            notice_windows: recorded_windows,
+            scope: SessionScope::default(),
+            state: Some(&first.state),
             now,
-        );
+        });
         assert!(
             solo_line.contains(&format!("limit reached · {expected_reset}")),
             "{solo_line}"
@@ -1146,20 +1159,20 @@ mod tests {
         assert_eq!(cooldown.bucket, claude_bucket);
         assert_eq!(cooldown.reason, "detected-rate-limit:agy");
 
-        let line = own_line(
-            &paths,
-            &config,
-            &primary,
-            &report.windows,
-            &outcome
+        let line = own_line(&OwnLineContext {
+            paths: &paths,
+            config: &config,
+            account: &primary,
+            windows: &report.windows,
+            notice_windows: &outcome
                 .state
                 .status_for(&primary.id)
                 .expect("status")
                 .windows,
-            SessionScope::default(),
-            Some(&outcome.state),
+            scope: SessionScope::default(),
+            state: Some(&outcome.state),
             now,
-        );
+        });
         assert!(line.contains("claude limit reached"), "{line}");
         assert!(line.contains("next run: agy-alt"), "{line}");
     }
