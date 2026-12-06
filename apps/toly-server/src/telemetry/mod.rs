@@ -279,7 +279,14 @@ mod tests {
                 .await
                 .unwrap();
         sqlx::query(
-            "INSERT INTO quota_samples
+            "INSERT INTO quota_samples (
+                    sample_hash, received_at, toly_version, parser_revision,
+                    provider, model, plan_kind, window_name, bucket, quota_delta_pct,
+                    uncached_input, cache_read, cache_write, output_tokens, turns_delta,
+                    peak_context_tokens, cold_miss_turns, compactions_in_interval,
+                    single_model, authenticated, effort,
+                    quota_delta_hundredths, reasoning_output, plan_tier
+             )
              SELECT 'fixture-' || value, received_at, toly_version, parser_revision,
                     provider, model, plan_kind, window_name, bucket, quota_delta_pct,
                     uncached_input, cache_read, cache_write, output_tokens, turns_delta,
@@ -439,5 +446,94 @@ mod tests {
         assert_eq!(other["duplicates"], 1);
         assert_eq!(other["accepted"], 1);
         assert_eq!(get_json(&app, "/v1/report.json").await["total_samples"], 3);
+    }
+
+    #[tokio::test]
+    async fn shared_account_merges_same_drop_and_excludes_overlapping_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("toly-metrics.db");
+        let service = init_service(db.clone(), Some("test-token"), None)
+            .await
+            .unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
+
+        let acct_a = "a".repeat(64);
+        let acct_b = "b".repeat(64);
+        let row = |acct: &str, before: i64, after: i64, uncached: i64, turns: i64, key: &str| {
+            serde_json::json!({
+                "toly_version": "0.9.0",
+                "provider": "claude",
+                "model": "claude-sonnet-4-6",
+                "effort": "",
+                "plan_kind": "subscription",
+                "window_name": "5h",
+                "bucket": "default",
+                "quota_before_hundredths": before,
+                "quota_after_hundredths": after,
+                "quota_delta_pct": (before - after) / 100,
+                "quota_delta_hundredths": before - after,
+                "uncached_input": uncached,
+                "cache_read": 10_000,
+                "cache_write": 0,
+                "output_tokens": 500,
+                "turns_delta": turns,
+                "single_model": true,
+                "interval_key": key,
+                "account_hash": acct,
+            })
+        };
+
+        // Two machines see the exact same drop (9000 -> 8500) on acct_a: merged into one row.
+        let machine_a = row(&acct_a, 9_000, 8_500, 1_000, 3, "m1-drop1");
+        let machine_b = row(&acct_a, 9_000, 8_500, 2_000, 4, "m2-drop1");
+        // Adjacent non-overlapping drop on acct_a (8500 -> 8000): kept cleanly.
+        let adjacent = row(&acct_a, 8_500, 8_000, 1_500, 2, "m1-drop2");
+        // Overlapping but different ranges on acct_a (7000 -> 6500 and 6800 -> 6200): both excluded.
+        let overlap_1 = row(&acct_a, 7_000, 6_500, 1_000, 3, "m1-ov1");
+        let overlap_2 = row(&acct_a, 6_800, 6_200, 1_200, 3, "m2-ov2");
+        // Different account with identical range to acct_a's first drop: independent row.
+        let other_acct = row(&acct_b, 9_000, 8_500, 900, 2, "other-drop1");
+
+        let resp = post_samples(
+            &app,
+            &serde_json::json!({
+                "samples": [machine_a, machine_b.clone(), adjacent, overlap_1, overlap_2, other_acct]
+            }),
+        )
+        .await;
+        assert_eq!(resp["accepted"], 6);
+
+        // Retrying machine_b must be detected as a duplicate and not merged a second time.
+        let retry = post_samples(&app, &serde_json::json!({ "samples": [machine_b] })).await;
+        assert_eq!(retry["duplicates"], 1);
+        assert_eq!(retry["accepted"], 0);
+
+        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap();
+        let (uncached, turns, excluded): (i64, i64, i64) = sqlx::query_as(
+            "SELECT uncached_input, turns_delta, overlap_excluded
+             FROM quota_samples
+             WHERE account_hash = ?1 AND quota_before_hundredths = 9000 AND quota_after_hundredths = 8500",
+        )
+        .bind(&acct_a)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!((uncached, turns, excluded), (3_000, 7, 0));
+
+        let excluded_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM quota_samples WHERE overlap_excluded = 1")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(excluded_count, 2);
+
+        // Report includes merged acct_a drop (7 turns), adjacent acct_a drop (2 turns),
+        // and acct_b drop (2 turns) = 3 samples, 11 turns. The two overlapping rows are excluded.
+        let report = get_json(&app, "/v1/report.json").await;
+        assert_eq!(report["total_samples"], 3);
+        assert_eq!(report["total_turns"], 11);
     }
 }

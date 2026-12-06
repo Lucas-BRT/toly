@@ -18,6 +18,9 @@ const MAX_WINDOW_BYTES: usize = 32;
 /// Longest accepted reasoning-effort label (`minimal`, `xhigh`, ...).
 const MAX_EFFORT_BYTES: usize = 16;
 const MAX_QUOTA_DELTA_PCT: i64 = 100;
+const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
+/// Length of a lowercase hex-encoded SHA-256 provider account hash.
+const ACCOUNT_HASH_HEX_LEN: usize = 64;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
@@ -69,6 +72,17 @@ pub struct QuotaSampleIn {
     /// Optional client-side timestamp bucket (minute precision) for deduplication.
     #[serde(default)]
     pub interval_key: String,
+    /// Opaque lowercase hex SHA-256 of `("toly-account-v1" | provider | provider account id)`.
+    #[serde(default)]
+    pub account_hash: String,
+    #[serde(default)]
+    pub quota_before_pct: i64,
+    #[serde(default)]
+    pub quota_after_pct: i64,
+    #[serde(default)]
+    pub quota_before_hundredths: i64,
+    #[serde(default)]
+    pub quota_after_hundredths: i64,
 }
 
 fn default_parser_revision() -> i64 {
@@ -141,9 +155,30 @@ impl QuotaSampleIn {
             return Err("invalid window_name");
         }
         if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_delta_pct)
-            || !(1..=MAX_QUOTA_DELTA_PCT * 100).contains(&self.quota_hundredths())
+            || !(1..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_hundredths())
         {
             return Err("quota delta must be above 0 and at most 100%");
+        }
+        if !self.account_hash.is_empty()
+            && (self.account_hash.len() != ACCOUNT_HASH_HEX_LEN
+                || !self
+                    .account_hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        {
+            return Err("invalid account_hash");
+        }
+        if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_before_pct)
+            || !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_after_pct)
+            || !(0..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_before_hundredths)
+            || !(0..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_after_hundredths)
+        {
+            return Err("quota bounds out of range");
+        }
+        if (self.quota_before_hundredths > 0 || self.quota_after_hundredths > 0)
+            && self.quota_after_hundredths >= self.quota_before_hundredths
+        {
+            return Err("invalid quota_before_hundredths/quota_after_hundredths range");
         }
         if self.plan_tier.len() > MAX_EFFORT_BYTES
             || !self
@@ -183,6 +218,22 @@ impl QuotaSampleIn {
         } else {
             self.quota_delta_pct.saturating_mul(100)
         }
+    }
+
+    /// Remaining quota `(before, after)` in hundredths when the sample reports bounds.
+    pub fn quota_range_hundredths(&self) -> Option<(i64, i64)> {
+        let (before, after) = if self.quota_before_hundredths > 0 || self.quota_after_hundredths > 0
+        {
+            (self.quota_before_hundredths, self.quota_after_hundredths)
+        } else if self.quota_before_pct > 0 || self.quota_after_pct > 0 {
+            (
+                self.quota_before_pct.saturating_mul(100),
+                self.quota_after_pct.saturating_mul(100),
+            )
+        } else {
+            return None;
+        };
+        (after >= 0 && before > after && before <= MAX_QUOTA_HUNDREDTHS).then_some((before, after))
     }
 
     /// Deterministic deduplication hash without storing any client identity.
@@ -372,6 +423,11 @@ mod proptests {
                     compactions_in_interval: 0,
                     single_model: true,
                     interval_key,
+                    account_hash: String::new(),
+                    quota_before_pct: 0,
+                    quota_after_pct: 0,
+                    quota_before_hundredths: 0,
+                    quota_after_hundredths: 0,
                 },
             )
     }

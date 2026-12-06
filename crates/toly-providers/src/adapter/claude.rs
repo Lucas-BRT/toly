@@ -221,9 +221,24 @@ impl LaunchRules for ClaudeAdapter {
     }
 }
 
+/// Profile-relative JSON file holding Claude Code's OAuth account metadata.
+const CLAUDE_STATE_JSON: &str = ".claude.json";
+
 impl ProviderAdapter for ClaudeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CLAUDE_SPEC
+    }
+
+    fn stable_account_id(&self, profile: &crate::isolation::ProfileEnvironment) -> Option<String> {
+        let raw = std::fs::read_to_string(profile.state_root().join(CLAUDE_STATE_JSON)).ok()?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        parsed
+            .get("oauthAccount")?
+            .get("accountUuid")?
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
 }
 

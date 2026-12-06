@@ -2,10 +2,14 @@
 
 use crate::app::App;
 use chrono::Utc;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::time::Duration;
-use toly_core::{AccountId, AccountTelemetrySummary, QuotaBurnSample, TelemetryProvenance};
+use toly_core::{
+    AccountId, AccountTelemetrySummary, ProviderKind, QuotaBurnSample, TelemetryProvenance,
+};
 use toly_providers::AdapterRegistry;
 use toly_store::{
     AppConfig, RuntimeState, TelemetryCaptureContext, TelemetryLedger, TelemetryStore, XdgPaths,
@@ -27,6 +31,8 @@ const SECONDS_PER_HOUR: i64 = 3_600;
 const SECONDS_PER_DAY: i64 = 86_400;
 /// Length of a 5-hour rolling quota window in seconds.
 const FIVE_HOUR_WINDOW_SECS: i64 = 5 * SECONDS_PER_HOUR;
+/// Domain prefix for provider account SHA-256 hashes sent with quota samples.
+const ACCOUNT_HASH_DOMAIN: &str = "toly-account-v1";
 /// Length of a 7-day weekly quota window in seconds.
 const WEEKLY_WINDOW_SECS: i64 = 7 * SECONDS_PER_DAY;
 
@@ -166,6 +172,21 @@ fn sample_record_id(sample: &QuotaBurnSample) -> String {
     format!("{hash:016x}")
 }
 
+/// Quota before/after readings in hundredths of a percent: exact when both readings had
+/// fractions (Claude's `utilization_precise`), otherwise whole points × 100.
+fn quota_bounds_hundredths(sample: &QuotaBurnSample) -> (u32, u32) {
+    match (
+        sample.quota_before_hundredths,
+        sample.quota_after_hundredths,
+    ) {
+        (Some(before), Some(after)) => (u32::from(before), u32::from(after)),
+        _ => (
+            u32::from(sample.quota_before_pct) * 100,
+            u32::from(sample.quota_after_pct) * 100,
+        ),
+    }
+}
+
 /// Quota burned in hundredths of a percent: exact when both readings had a fraction
 /// (Claude's `utilization_precise`), otherwise whole points × 100.
 fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
@@ -176,6 +197,39 @@ fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
         (Some(before), Some(after)) => u32::from(before.saturating_sub(after)),
         _ => u32::from(sample.quota_delta_pct) * 100,
     }
+}
+
+/// Computes the hex SHA-256 hash of `("toly-account-v1" | provider | provider_account_id)`.
+fn provider_account_hash(provider: ProviderKind, provider_account_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(ACCOUNT_HASH_DOMAIN.as_bytes());
+    hasher.update(b"|");
+    hasher.update(provider.as_str().as_bytes());
+    hasher.update(b"|");
+    hasher.update(provider_account_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Resolves anonymous provider account hashes for configured accounts whose provider exposes
+/// a stable account id inside its isolated profile. Never hashes toly's local account name.
+fn collect_account_hashes(config: &AppConfig, paths: &XdgPaths) -> BTreeMap<AccountId, String> {
+    let mut hashes = BTreeMap::new();
+    for account in &config.accounts {
+        let adapter = AdapterRegistry.adapter_for(account.provider);
+        let profile = adapter.build_environment(account, &paths.profiles_dir);
+        if let Some(stable_id) = adapter.stable_account_id(&profile) {
+            hashes.insert(
+                account.id.clone(),
+                provider_account_hash(account.provider, &stable_id),
+            );
+        }
+    }
+    hashes
 }
 
 /// Maximum plausible duration (in seconds) of a single interval in `window_name`, when known.
@@ -307,10 +361,11 @@ fn samples_to_upload<'a>(
 }
 
 /// Encodes one uploadable sample as an anonymized JSON object for `/v1/samples`.
-fn encode_sample_payload(s: &QuotaBurnSample) -> serde_json::Value {
+fn encode_sample_payload(s: &QuotaBurnSample, account_hash: Option<&str>) -> serde_json::Value {
     let cache_write = s.tokens_delta.cache_write_total();
     let record_id = sample_record_id(s);
-    serde_json::json!({
+    let (quota_before_h, quota_after_h) = quota_bounds_hundredths(s);
+    let mut row = serde_json::json!({
         "record_id": record_id,
         "toly_version": s.provenance.toly_version,
         "harness_version": s.provenance.harness_version,
@@ -325,6 +380,8 @@ fn encode_sample_payload(s: &QuotaBurnSample) -> serde_json::Value {
         "quota_before_pct": s.quota_before_pct,
         "quota_after_pct": s.quota_after_pct,
         "quota_delta_pct": s.quota_delta_pct,
+        "quota_before_hundredths": quota_before_h,
+        "quota_after_hundredths": quota_after_h,
         "quota_delta_hundredths": quota_delta_hundredths(s),
         "uncached_input": s.tokens_delta.uncached_input,
         "cache_read": s.tokens_delta.cache_read,
@@ -346,7 +403,13 @@ fn encode_sample_payload(s: &QuotaBurnSample) -> serde_json::Value {
         "duration_seconds": (s.timestamp_end - s.timestamp_start).num_seconds().max(0),
         // The server deduplicates on this; an opaque hash, so it carries no clock time.
         "interval_key": record_id,
-    })
+    });
+    if let Some(hash) = account_hash
+        && let Some(obj) = row.as_object_mut()
+    {
+        obj.insert("account_hash".to_owned(), serde_json::json!(hash));
+    }
+    row
 }
 
 /// Builds the anonymized JSON payload for the telemetry server's `/v1/samples`, deduplicating
@@ -354,18 +417,23 @@ fn encode_sample_payload(s: &QuotaBurnSample) -> serde_json::Value {
 fn build_sample_payload_range(
     all_samples: &[QuotaBurnSample],
     range: std::ops::Range<usize>,
+    account_hashes: &BTreeMap<AccountId, String>,
 ) -> Vec<serde_json::Value> {
     let keep = select_uploadable_indices(all_samples);
     range
         .filter(|&idx| keep[idx])
-        .map(|idx| encode_sample_payload(&all_samples[idx]))
+        .map(|idx| {
+            let sample = &all_samples[idx];
+            let hash = account_hashes.get(&sample.account_id).map(String::as_str);
+            encode_sample_payload(sample, hash)
+        })
         .collect()
 }
 
 /// Builds the anonymized JSON payload for the telemetry server's `/v1/samples`.
 #[cfg(test)]
 fn build_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
-    build_sample_payload_range(samples, 0..samples.len())
+    build_sample_payload_range(samples, 0..samples.len(), &BTreeMap::new())
 }
 
 /// Sends the anonymized quota-drop samples not uploaded yet, when the user opted in, and
@@ -401,7 +469,8 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
             header.set_sensitive(true);
             Some(header)
         });
-    let payload = build_sample_payload_range(&store.quota_burn_samples, range);
+    let account_hashes = collect_account_hashes(config, paths);
+    let payload = build_sample_payload_range(&store.quota_burn_samples, range, &account_hashes);
     if payload.is_empty() {
         // Nothing in the batch is worth sending; move past it.
         save_upload_cursor(paths, cursor);
@@ -547,7 +616,8 @@ impl CarcaraWeightsResponse {
 mod tests {
     use super::{
         CarcaraWeightsResponse, MAX_UPLOAD_SAMPLES, MIN_CARCARA_PRIOR_SAMPLES,
-        build_sample_payload, collect_telemetry_for, sample_record_id, samples_to_upload,
+        build_sample_payload, build_sample_payload_range, collect_account_hashes,
+        collect_telemetry_for, provider_account_hash, sample_record_id, samples_to_upload,
     };
     use chrono::{Duration, Utc};
     use std::fs;
@@ -839,5 +909,112 @@ mod tests {
                 ("current session", 600),
             ]
         );
+    }
+
+    #[test]
+    fn account_hashes_read_provider_ids_only_and_never_local_names() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let claude_id: AccountId = "my-secret-claude-name".parse().expect("id");
+        let codex_id: AccountId = "my-secret-codex-name".parse().expect("id");
+        let copilot_id: AccountId = "my-secret-copilot-name".parse().expect("id");
+        let make_account = |id: &AccountId, provider: ProviderKind, label: &str| {
+            AccountConfig::new(
+                id.clone(),
+                provider,
+                label.parse::<AccountLabel>().expect("label"),
+            )
+        };
+        let config = AppConfig {
+            accounts: vec![
+                make_account(&claude_id, ProviderKind::Claude, "Claude"),
+                make_account(&codex_id, ProviderKind::Codex, "Codex"),
+                make_account(&copilot_id, ProviderKind::Copilot, "Copilot"),
+            ],
+            ..AppConfig::default()
+        };
+
+        let claude_profile = paths.profiles_dir.join("claude").join(claude_id.as_str());
+        fs::create_dir_all(&claude_profile).expect("claude profile");
+        fs::write(
+            claude_profile.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"uuid-claude-123"}}"#,
+        )
+        .expect("write .claude.json");
+
+        let codex_profile = paths.profiles_dir.join("codex").join(codex_id.as_str());
+        fs::create_dir_all(&codex_profile).expect("codex profile");
+        fs::write(
+            codex_profile.join("auth.json"),
+            r#"{"tokens":{"account_id":"acct-codex-456"}}"#,
+        )
+        .expect("write auth.json");
+
+        let hashes = collect_account_hashes(&config, &paths);
+        assert_eq!(
+            hashes.get(&claude_id).map(String::as_str),
+            Some(provider_account_hash(ProviderKind::Claude, "uuid-claude-123").as_str())
+        );
+        assert_eq!(
+            hashes.get(&codex_id).map(String::as_str),
+            Some(provider_account_hash(ProviderKind::Codex, "acct-codex-456").as_str())
+        );
+        // Provider without a stable id gets no hash, never a hash of its local account name.
+        assert!(!hashes.contains_key(&copilot_id));
+        assert_eq!(hashes[&claude_id].len(), 64);
+        assert_ne!(
+            hashes[&claude_id],
+            provider_account_hash(ProviderKind::Claude, claude_id.as_str())
+        );
+
+        let now = Utc::now();
+        let sample = QuotaBurnSample {
+            provenance: TelemetryProvenance {
+                toly_version: "0.9.0".to_owned(),
+                harness_version: None,
+                parser_revision: 2,
+                plan_kind: PlanKind::Subscription,
+                machine_id: None,
+                captured_at: now,
+            },
+            timestamp_start: now - Duration::minutes(10),
+            timestamp_end: now,
+            account_id: claude_id.clone(),
+            provider: ProviderKind::Claude,
+            model: Some("claude-sonnet-4-6".to_owned()),
+            effort: None,
+            model_attribution: QuotaModelAttribution::Verified,
+            window_name: "5h".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            window_resets_at: None,
+            quota_before_pct: 90,
+            quota_after_pct: 85,
+            quota_delta_pct: 5,
+            plan_tier: None,
+            quota_before_hundredths: Some(9_010),
+            quota_after_hundredths: Some(8_510),
+            tokens_delta: TokenUsage {
+                uncached_input: 1_000,
+                cache_read: 50_000,
+                output: 2_000,
+                ..TokenUsage::default()
+            },
+            turns_delta: 3,
+            context_bands: ContextBandTokens::default(),
+            peak_context_tokens: 51_000,
+            cold_miss_turns: 0,
+            spontaneous_eviction_turns: 0,
+            compactions_in_interval: 0,
+            reported_cost_usd_delta: None,
+        };
+        let payload = build_sample_payload_range(&[sample], 0..1, &hashes);
+        assert_eq!(payload.len(), 1);
+        assert_eq!(
+            payload[0]["account_hash"].as_str(),
+            Some(hashes[&claude_id].as_str())
+        );
+        assert_eq!(payload[0]["quota_before_hundredths"].as_u64(), Some(9_010));
+        assert_eq!(payload[0]["quota_after_hundredths"].as_u64(), Some(8_510));
+        assert!(!payload[0].to_string().contains("my-secret-claude-name"));
     }
 }

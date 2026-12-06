@@ -34,6 +34,8 @@ const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 const PRECISE_QUOTA_AND_DAY_ONLY: &str =
     include_str!("../../migrations/0003_precise_quota_and_day_only.sql");
+const ACCOUNT_HASH_AND_OVERLAP: &str =
+    include_str!("../../migrations/0004_account_hash_and_overlap.sql");
 
 type ReportRow = (String, String, String, String, i64, i64, i64, i64, i64);
 
@@ -87,6 +89,17 @@ impl TelemetryStore {
                 continue;
             }
             let hash = sample.dedup_hash();
+            let already_merged: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM merged_sample_hashes WHERE sample_hash = ?1)",
+            )
+            .bind(&hash)
+            .fetch_one(&mut *tx)
+            .await
+            .context("lookup merged quota sample")?;
+            if already_merged {
+                duplicates += 1;
+                continue;
+            }
             let existing: Option<i64> = sqlx::query_scalar(
                 "SELECT authenticated FROM quota_samples WHERE sample_hash = ?1",
             )
@@ -116,7 +129,7 @@ impl TelemetryStore {
                 None => {}
             }
 
-            insert_sample(&mut tx, &hash, &now, sample, authenticated).await?;
+            store_sample_with_account_dedup(&mut tx, &hash, &now, sample, authenticated).await?;
 
             budget -= 1;
             accepted += 1;
@@ -131,6 +144,13 @@ impl TelemetryStore {
             .execute(&mut *tx)
             .await
             .context("rotate out the oldest quota samples")?;
+            sqlx::query(
+                "DELETE FROM merged_sample_hashes
+                 WHERE target_hash NOT IN (SELECT sample_hash FROM quota_samples)",
+            )
+            .execute(&mut *tx)
+            .await
+            .context("prune rotated merged sample hashes")?;
         }
 
         tx.commit()
@@ -154,7 +174,7 @@ impl TelemetryStore {
 
         let sql = "SELECT provider, model, effort, window_name, quota_delta_hundredths, uncached_input, cache_read, output_tokens, turns_delta
              FROM quota_samples
-             WHERE single_model = 1
+             WHERE single_model = 1 AND overlap_excluded = 0
              ORDER BY rowid DESC
              LIMIT ?1";
 
@@ -294,6 +314,18 @@ async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
             .await
             .context("add precise quota, reasoning and tier; keep only arrival days")?;
     }
+    let has_account_hash: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'account_hash')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry account_hash column")?;
+    if !has_account_hash {
+        sqlx::raw_sql(ACCOUNT_HASH_AND_OVERLAP)
+            .execute(&mut *tx)
+            .await
+            .context("add account_hash, quota bounds and overlap flag")?;
+    }
     tx.commit().await.context("commit telemetry schema")?;
     Ok(())
 }
@@ -343,12 +375,123 @@ async fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn store_sample_with_account_dedup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    hash: &str,
+    now: &str,
+    sample: &QuotaSampleIn,
+    authenticated: bool,
+) -> anyhow::Result<()> {
+    let window_name = normalize_window(&sample.window_name);
+    let range = sample.quota_range_hundredths();
+    if !sample.account_hash.is_empty()
+        && let Some((before_h, after_h)) = range
+    {
+        let exact: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT sample_hash, model, effort FROM quota_samples
+             WHERE account_hash = ?1
+               AND window_name = ?2
+               AND quota_before_hundredths = ?3
+               AND quota_after_hundredths = ?4
+             LIMIT 1",
+        )
+        .bind(&sample.account_hash)
+        .bind(&window_name)
+        .bind(before_h)
+        .bind(after_h)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("lookup matching account drop for merge")?;
+
+        if let Some((target_hash, target_model, target_effort)) = exact {
+            let keep_single = sample.single_model
+                && target_model == sample.model.trim()
+                && target_effort == sample.effort.trim();
+            sqlx::query(
+                "UPDATE quota_samples
+                 SET uncached_input = uncached_input + ?1,
+                     cache_read = cache_read + ?2,
+                     cache_write = cache_write + ?3,
+                     output_tokens = output_tokens + ?4,
+                     reasoning_output = reasoning_output + ?5,
+                     turns_delta = turns_delta + ?6,
+                     peak_context_tokens = MAX(peak_context_tokens, ?7),
+                     cold_miss_turns = cold_miss_turns + ?8,
+                     compactions_in_interval = compactions_in_interval + ?9,
+                     single_model = CASE WHEN ?10 = 1 THEN single_model ELSE 0 END
+                 WHERE sample_hash = ?11",
+            )
+            .bind(sample.uncached_input)
+            .bind(sample.cache_read)
+            .bind(sample.cache_write)
+            .bind(sample.output_tokens)
+            .bind(sample.reasoning_output)
+            .bind(sample.turns_delta)
+            .bind(sample.peak_context_tokens)
+            .bind(sample.cold_miss_turns)
+            .bind(sample.compactions_in_interval)
+            .bind(i64::from(keep_single))
+            .bind(&target_hash)
+            .execute(&mut **tx)
+            .await
+            .context("merge shared-account quota drop")?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO merged_sample_hashes (sample_hash, target_hash)
+                 VALUES (?1, ?2)",
+            )
+            .bind(hash)
+            .bind(&target_hash)
+            .execute(&mut **tx)
+            .await
+            .context("record merged sample hash")?;
+            return Ok(());
+        }
+
+        let overlap_updated = sqlx::query(
+            "UPDATE quota_samples
+             SET overlap_excluded = 1
+             WHERE account_hash = ?1
+               AND window_name = ?2
+               AND quota_before_hundredths > quota_after_hundredths
+               AND quota_after_hundredths < ?3
+               AND ?4 < quota_before_hundredths",
+        )
+        .bind(&sample.account_hash)
+        .bind(&window_name)
+        .bind(before_h)
+        .bind(after_h)
+        .execute(&mut **tx)
+        .await
+        .context("flag overlapping account intervals")?
+        .rows_affected();
+
+        return insert_sample(
+            tx,
+            hash,
+            now,
+            sample,
+            authenticated,
+            &window_name,
+            (before_h, after_h),
+            overlap_updated > 0,
+        )
+        .await;
+    }
+
+    let bounds = range.unwrap_or((0, 0));
+    insert_sample(tx, hash, now, sample, authenticated, &window_name, bounds, false).await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn insert_sample(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     hash: &str,
     now: &str,
     sample: &QuotaSampleIn,
     authenticated: bool,
+    window_name: &str,
+    bounds: (i64, i64),
+    overlap_excluded: bool,
 ) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO quota_samples (
@@ -357,10 +500,12 @@ async fn insert_sample(
             quota_delta_pct, uncached_input, cache_read, cache_write,
             output_tokens, turns_delta, peak_context_tokens,
             cold_miss_turns, compactions_in_interval, single_model, authenticated, effort,
-            quota_delta_hundredths, reasoning_output, plan_tier
+            quota_delta_hundredths, reasoning_output, plan_tier,
+            account_hash, quota_before_hundredths, quota_after_hundredths, overlap_excluded
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
+            ?25, ?26, ?27, ?28
         )",
     )
     .bind(hash)
@@ -370,7 +515,7 @@ async fn insert_sample(
     .bind(sample.provider.trim().to_ascii_lowercase())
     .bind(sample.model.trim())
     .bind(sample.plan_kind.trim().to_ascii_lowercase())
-    .bind(normalize_window(&sample.window_name))
+    .bind(window_name)
     .bind(sample.bucket.trim().to_ascii_lowercase())
     .bind(sample.quota_delta_pct)
     .bind(sample.uncached_input)
@@ -387,6 +532,10 @@ async fn insert_sample(
     .bind(sample.quota_hundredths())
     .bind(sample.reasoning_output)
     .bind(sample.plan_tier.trim())
+    .bind(&sample.account_hash)
+    .bind(bounds.0)
+    .bind(bounds.1)
+    .bind(i64::from(overlap_excluded))
     .execute(&mut **tx)
     .await
     .context("insert quota sample")?;

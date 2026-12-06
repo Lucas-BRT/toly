@@ -169,6 +169,12 @@ pub trait ProviderAdapter: Provider {
         )
     }
 
+    /// Returns the provider's own stable account identifier from `profile`, when the provider
+    /// stores one locally (e.g. an OAuth account UUID). Never returns toly's local account name.
+    fn stable_account_id(&self, _profile: &ProfileEnvironment) -> Option<String> {
+        None
+    }
+
     /// Passively inspects CLI output for rate-limit signals and builds a cooldown entry.
     fn detect_rate_limit(
         &self,
