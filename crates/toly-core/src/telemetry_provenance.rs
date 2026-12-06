@@ -380,11 +380,10 @@ pub struct LedgerTurn {
     /// Seconds since the previous turn of the session, when both have a timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_secs: Option<i64>,
-    /// The session's latest model and effort until the parsers report them per turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    /// What the provider logged about this call; `model` and `effort` fall back to the
+    /// session's latest when the provider does not log them per call.
+    #[serde(flatten)]
+    pub detail: crate::telemetry::TurnDetail,
     pub usage: TokenUsage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_reported: Vec<TokenField>,
@@ -454,6 +453,7 @@ mod tests {
             context: None,
             compacted: false,
             is_summary_turn: false,
+            detail: crate::telemetry::TurnDetail::default(),
         };
         let miss_fast = SessionTurnPoint {
             turn: 2,
@@ -466,6 +466,7 @@ mod tests {
             context: None,
             compacted: false,
             is_summary_turn: false,
+            detail: crate::telemetry::TurnDetail::default(),
         };
         assert_eq!(
             CacheMissKind::classify(&miss_fast, Some(&prev), 360),

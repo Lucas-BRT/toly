@@ -644,8 +644,12 @@ impl TelemetryStore {
                         .timestamp
                         .zip(previous)
                         .map(|(at, before)| (at - before).num_seconds()),
-                    model: session.model.clone(),
-                    effort: session.effort.clone(),
+                    detail: {
+                        let mut detail = point.detail.clone();
+                        detail.model = detail.model.or_else(|| session.model.clone());
+                        detail.effort = detail.effort.or_else(|| session.effort.clone());
+                        detail
+                    },
                     usage: point.usage,
                     not_reported: TokenField::unreported_by(recorded.provider).to_vec(),
                     context_tokens: point.context.map(|ctx| ctx.context_tokens),
@@ -2023,7 +2027,7 @@ mod tests {
         assert_eq!(first[1].gap_secs, Some(10));
         assert_eq!(first[2].usage.cache_read, 1_000);
         assert_eq!(first[2].context_tokens, Some(150_000));
-        assert_eq!(first[2].model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(first[2].detail.model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(first[2].not_reported, []);
         assert_eq!(
             TokenField::unreported_by(ProviderKind::Codex),
@@ -2050,6 +2054,65 @@ mod tests {
         );
         assert_eq!(more.iter().map(|t| t.turn).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(more[0].gap_secs, Some(10));
+    }
+
+    #[test]
+    fn turns_are_not_written_twice_when_an_older_toly_drops_the_counter() {
+        let dir = TempDir::new().expect("tempdir");
+        let ledger = TelemetryLedger::for_telemetry_file(&dir.path().join("telemetry.json"));
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let record = |store: &mut TelemetryStore, turns| {
+            let (_, entries) = store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, turns, 1_000)],
+                &BTreeMap::new(),
+                &TelemetryCaptureContext::default(),
+                t0,
+            );
+            store
+                .record_and_flush_ledger(&ledger, entries)
+                .expect("flushed");
+        };
+        let written = || {
+            ledger
+                .read_all()
+                .expect("ledger")
+                .into_iter()
+                .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+                .count()
+        };
+
+        let mut store = TelemetryStore::default();
+        record(&mut store, 3);
+        // An older toly saved `telemetry.json` without the per-session counter.
+        for session in store.sessions.values_mut() {
+            session.ledger_turns = 0;
+        }
+        record(&mut store, 4);
+        assert_eq!(written(), 4);
+
+        // Without the index file either, the ledger itself says what was written.
+        fs::remove_file(ledger.dir().join("turns.json")).expect("index");
+        for session in store.sessions.values_mut() {
+            session.ledger_turns = 0;
+        }
+        record(&mut store, 5);
+        assert_eq!(written(), 5);
+    }
+
+    #[test]
+    fn a_turn_written_before_per_call_details_still_reads() {
+        let row = r#"{"kind":"turn","provenance":{"toly_version":"0.7.0","parser_revision":2,
+            "plan_kind":"subscription","captured_at":"2026-12-06T18:36:24Z"},"account_id":"claude-host",
+            "provider":"claude","session_id":"s","turn":3,"model":"claude-opus-5-5","effort":"medium",
+            "usage":{"uncached_input":2,"cache_read":10,"cache_write_5m":0,"cache_write_1h":0,
+            "cache_write_unknown":0,"output":7,"reasoning_output":0}}"#;
+        let LedgerEntry::Turn(turn) = serde_json::from_str(row).expect("turn row") else {
+            panic!("not a turn");
+        };
+        assert_eq!(turn.detail.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(turn.detail.effort.as_deref(), Some("medium"));
+        assert_eq!(turn.detail.speed, None);
     }
 
     #[test]

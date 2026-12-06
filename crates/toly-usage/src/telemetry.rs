@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use toly_core::{
     AccountConfig, AccountTelemetrySummary, CURRENT_PARSER_REVISION, ContextOccupancy,
     DynamicContextAttribution, ProviderKind, SessionTelemetrySummary, TokenUsage, ToolCategory,
-    default_model_profile, estimate_tokens_from_bytes, extract_skill_name_from_path,
+    TurnDetail, default_model_profile, estimate_tokens_from_bytes, extract_skill_name_from_path,
 };
 use toly_providers::ProfileEnvironment;
 
@@ -184,6 +184,7 @@ struct ClaudeTurnEntry {
     context: Option<ContextOccupancy>,
     model: Option<String>,
     after_compact_boundary: bool,
+    detail: TurnDetail,
 }
 
 #[derive(Default)]
@@ -258,7 +259,8 @@ impl ClaudeTranscriptAccumulator {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
             });
-        self.upsert_entry(dedup_id, ts, turn_usage, ctx, model_name);
+        let detail = claude_turn_detail(obj, msg, usage, dedup_id);
+        self.upsert_entry(dedup_id, ts, turn_usage, ctx, model_name, detail);
     }
 
     fn upsert_entry(
@@ -268,6 +270,7 @@ impl ClaudeTranscriptAccumulator {
         turn_usage: TokenUsage,
         ctx: Option<ContextOccupancy>,
         model_name: Option<&str>,
+        detail: TurnDetail,
     ) {
         if let Some(id) = dedup_id
             && let Some(&existing_idx) = self.index_by_id.get(id)
@@ -285,6 +288,7 @@ impl ClaudeTranscriptAccumulator {
             if existing.model.is_none() {
                 existing.model = model_name.map(str::to_owned);
             }
+            existing.detail.fill_from(&detail);
             if std::mem::take(&mut self.pending_compact_boundary) {
                 existing.after_compact_boundary = true;
             }
@@ -301,6 +305,7 @@ impl ClaudeTranscriptAccumulator {
             context: ctx,
             model: model_name.map(str::to_owned),
             after_compact_boundary: std::mem::take(&mut self.pending_compact_boundary),
+            detail,
         });
     }
 
@@ -364,6 +369,9 @@ impl ClaudeTranscriptAccumulator {
                 );
             }
             summary.record_turn(entry.timestamp, entry.usage, entry.context);
+            if let Some(point) = summary.turn_history.last_mut() {
+                point.detail = entry.detail;
+            }
             if let Some(model) = entry.model {
                 summary.model = Some(model);
             }
@@ -398,6 +406,36 @@ fn claude_skill_from_tool(name: &str, input: Option<&Value>) -> Option<String> {
         .or_else(|| obj.get("path"))
         .and_then(Value::as_str)
         .and_then(extract_skill_name_from_path)
+}
+
+/// Per-call fields Claude Code writes on an assistant record: effort and the requested
+/// model and cache lifetime at the top level, speed and tier inside `usage`.
+fn claude_turn_detail(
+    obj: &Value,
+    msg: &serde_json::Map<String, Value>,
+    usage: &serde_json::Map<String, Value>,
+    request_id: Option<&str>,
+) -> TurnDetail {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && *text != "<synthetic>")
+            .map(str::to_owned)
+    };
+    let model = text(msg.get("model"));
+    let requested_model =
+        text(obj.get("requestedModel")).filter(|asked| Some(asked) != model.as_ref());
+    TurnDetail {
+        model,
+        requested_model,
+        effort: text(obj.get("perTurnEffort").or_else(|| obj.get("effort")))
+            .map(|level| level.to_ascii_lowercase()),
+        speed: text(usage.get("speed")),
+        service_tier: text(usage.get("service_tier")),
+        cache_ttl: text(obj.get("promptCacheRequested")),
+        request_id: request_id.map(str::to_owned),
+    }
 }
 
 fn parse_claude_usage(usage: &serde_json::Map<String, Value>) -> TokenUsage {
@@ -1213,6 +1251,38 @@ mod tests {
         let parsed =
             parse_claude_transcript_bytes("s2", record("c", None).as_bytes()).expect("parsed");
         assert_eq!(parsed.effort, None);
+    }
+
+    #[test]
+    fn claude_turns_keep_their_own_effort_speed_tier_and_cache_lifetime() {
+        use serde_json::json;
+
+        // Shape of Claude Code 2.1.337 assistant records, text removed.
+        let record = |id: &str, effort: &str, speed: &str, requested: &str| {
+            json!({"type":"assistant","timestamp":"2026-12-06T12:00:00Z","effort":"medium",
+                "perTurnEffort": effort, "requestedModel": requested, "promptCacheRequested":"1h",
+                "requestId": format!("req-{id}"),
+                "message":{"id": id, "model":"claude-opus-5-5",
+                    "usage":{"input_tokens":100,"output_tokens":10,"speed": speed,"service_tier":"standard"}}})
+            .to_string()
+        };
+        let transcript = [
+            record("a", "high", "standard", "claude-opus-5-5"),
+            record("b", "Medium", "fast", "claude-fable-5-2"),
+        ]
+        .join("\n");
+        let parsed = parse_claude_transcript_bytes("s", transcript.as_bytes()).expect("parsed");
+        let first = &parsed.turn_history[0].detail;
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(first.effort.as_deref(), Some("high"));
+        assert_eq!(first.requested_model, None);
+        assert_eq!(first.cache_ttl.as_deref(), Some("1h"));
+        assert_eq!(first.request_id.as_deref(), Some("a"));
+        assert_eq!(second.effort.as_deref(), Some("medium"));
+        assert_eq!(second.speed.as_deref(), Some("fast"));
+        assert_eq!(second.service_tier.as_deref(), Some("standard"));
+        // The answering model differs from the one asked for: a fallback.
+        assert_eq!(second.requested_model.as_deref(), Some("claude-fable-5-2"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! `CompactionEvent`) stamped with binary/harness provenance and exact UTC timestamps so
 //! long-term calibration and offline analysis never lose history to `telemetry.json` ring caps.
 
-use crate::atomic::create_private_dir_all;
+use crate::atomic::{create_private_dir_all, write_atomic};
 use crate::error::StoreError;
 use crate::telemetry::{CompactionEventRecord, RecordedSessionTelemetry};
 use chrono::{DateTime, Utc};
@@ -20,6 +20,11 @@ use toly_core::{
 
 /// Subdirectory sibling to `telemetry.json` storing monthly append-only JSONL ledger files.
 pub const TELEMETRY_LEDGER_DIR_NAME: &str = "telemetry-ledger";
+
+/// Index of turns already written per `account::session`, kept beside the monthly files.
+/// It lives here rather than in `telemetry.json` because an older toly still running can
+/// rewrite that file without the counter; this one only builds that write turns touch.
+const TURN_INDEX_FILE_NAME: &str = "turns.json";
 
 /// File extension used for monthly ledger files.
 const LEDGER_FILE_EXTENSION: &str = "jsonl";
@@ -122,8 +127,22 @@ impl TelemetryLedger {
             source,
         })?;
 
+        let has_turns = entries.iter().any(|e| matches!(e, LedgerEntry::Turn(_)));
+        let mut index = if has_turns {
+            self.read_turn_index()
+        } else {
+            BTreeMap::new()
+        };
         let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for entry in entries {
+            if let LedgerEntry::Turn(turn) = entry {
+                let key = format!("{}::{}", turn.account_id.as_str(), turn.session_id);
+                let written = index.entry(key).or_insert(0);
+                if turn.turn <= *written {
+                    continue;
+                }
+                *written = turn.turn;
+            }
             let month = entry.timestamp().format("%Y-%m").to_string();
             let line = serde_json::to_string(entry)?;
             grouped.entry(month).or_default().push(line);
@@ -143,7 +162,33 @@ impl TelemetryLedger {
                     source,
                 })?;
         }
+        if has_turns {
+            write_atomic(
+                &self.dir.join(TURN_INDEX_FILE_NAME),
+                &serde_json::to_vec(&index)?,
+            )?;
+        }
         Ok(())
+    }
+
+    /// Turns already written per `account::session`. Without an index yet, it is built from
+    /// the turns in the ledger; an unreadable one is rebuilt the same way.
+    fn read_turn_index(&self) -> BTreeMap<String, u64> {
+        if let Some(index) = fs::read(self.dir.join(TURN_INDEX_FILE_NAME))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        {
+            return index;
+        }
+        let mut index = BTreeMap::new();
+        for entry in self.read_all().unwrap_or_default() {
+            if let LedgerEntry::Turn(turn) = entry {
+                let key = format!("{}::{}", turn.account_id.as_str(), turn.session_id);
+                let written = index.entry(key).or_insert(0);
+                *written = turn.turn.max(*written);
+            }
+        }
+        index
     }
 
     /// Reads all valid entries from one monthly file (`YYYY-MM`), returning empty if absent.

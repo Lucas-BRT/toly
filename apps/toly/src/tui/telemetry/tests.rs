@@ -6,6 +6,7 @@ use toly_core::{
     SessionTurnPoint, TokenUsage,
 };
 
+#[allow(clippy::too_many_lines, reason = "one literal fixture")]
 fn sample_summaries() -> Vec<AccountTelemetrySummary> {
     vec![AccountTelemetrySummary {
         account_id: "claude-work".parse::<AccountId>().expect("id"),
@@ -66,6 +67,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                     }),
                     compacted: false,
                     is_summary_turn: false,
+                    detail: toly_core::TurnDetail::default(),
                 },
                 SessionTurnPoint {
                     turn: 2,
@@ -82,6 +84,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                     }),
                     compacted: false,
                     is_summary_turn: false,
+                    detail: toly_core::TurnDetail::default(),
                 },
                 SessionTurnPoint {
                     turn: 3,
@@ -99,6 +102,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                     }),
                     compacted: true,
                     is_summary_turn: false,
+                    detail: toly_core::TurnDetail::default(),
                 },
             ],
             ..SessionTelemetrySummary::default()

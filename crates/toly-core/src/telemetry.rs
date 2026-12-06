@@ -293,6 +293,52 @@ pub struct TurnRecord {
     pub cost_basis: CostBasis,
 }
 
+/// What a provider logged about one model call beyond its tokens. Each field is set only
+/// when the provider's log carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The model asked for, when it differs from the one that answered (fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Speed tier such as `standard` or `fast`; fast costs more quota per token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// Prompt cache lifetime the CLI asked for (`5m`, `1h`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+impl TurnDetail {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Fills the fields this one lacks from `other`.
+    pub fn fill_from(&mut self, other: &Self) {
+        let fill = |mine: &mut Option<String>, theirs: &Option<String>| {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        };
+        fill(&mut self.model, &other.model);
+        fill(&mut self.requested_model, &other.requested_model);
+        fill(&mut self.effort, &other.effort);
+        fill(&mut self.speed, &other.speed);
+        fill(&mut self.service_tier, &other.service_tier);
+        fill(&mut self.cache_ttl, &other.cache_ttl);
+        fill(&mut self.request_id, &other.request_id);
+    }
+}
+
 /// One turn's telemetry snapshot in a session timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTurnPoint {
@@ -307,6 +353,8 @@ pub struct SessionTurnPoint {
     /// rather than a normal post-compaction assistant turn (e.g. `OpenCode` `summary: true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_summary_turn: bool,
+    #[serde(default, skip_serializing_if = "TurnDetail::is_empty")]
+    pub detail: TurnDetail,
 }
 
 /// First valid context reading after a confirmed native compaction.
@@ -451,6 +499,7 @@ impl SessionTelemetrySummary {
             context,
             compacted,
             is_summary_turn,
+            detail: crate::telemetry::TurnDetail::default(),
         });
     }
 

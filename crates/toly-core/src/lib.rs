@@ -52,8 +52,8 @@ pub use telemetry::{
     AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput, BrtPreviewSummary, BrtSimulation,
     BrtSimulationTurn, CompactionAdvice, CompactionAdviceSuppression, CompactionDecision,
     ContextOccupancy, CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride,
-    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord,
-    TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
+    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnDetail,
+    TurnRecord, TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
 };
 pub use telemetry_calibration::{
     AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
