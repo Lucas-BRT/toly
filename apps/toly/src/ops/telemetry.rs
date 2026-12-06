@@ -90,14 +90,13 @@ pub(crate) fn collect_telemetry_for(
     let ledger = TelemetryLedger::for_telemetry_file(&paths.telemetry_file);
     if !summaries.is_empty() {
         let statuses: BTreeMap<_, _> = RuntimeState::load(&paths.state_file)
-            .map(|state| {
+            .map_or_default(|state| {
                 state
                     .statuses
                     .into_iter()
                     .map(|status| (status.account_id.clone(), status))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let capture = capture_context();
         let now = Utc::now();
         match TelemetryStore::update_locked(&paths.telemetry_file, |store| {

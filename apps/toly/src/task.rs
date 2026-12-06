@@ -158,8 +158,7 @@ pub fn capture_worktree_snapshot(worktree: &Path) -> Result<WorktreeSnapshot> {
             .args(["diff"])
             .current_dir(worktree)
             .output()
-            .map(|out| out.stdout)
-            .unwrap_or_default()
+            .map_or_default(|out| out.stdout)
     };
 
     Ok(WorktreeSnapshot {

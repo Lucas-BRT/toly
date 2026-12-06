@@ -299,8 +299,7 @@ fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
         return samples;
     }
     store
-        .map(|store| store.quota_burn_samples)
-        .unwrap_or_default()
+        .map_or_default(|store| store.quota_burn_samples)
 }
 
 #[cfg(test)]
