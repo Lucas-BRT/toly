@@ -31,8 +31,10 @@ const SECONDS_PER_HOUR: i64 = 3_600;
 const SECONDS_PER_DAY: i64 = 86_400;
 /// Length of a 5-hour rolling quota window in seconds.
 const FIVE_HOUR_WINDOW_SECS: i64 = 5 * SECONDS_PER_HOUR;
-/// Domain prefix for provider account SHA-256 hashes sent with quota samples.
-const ACCOUNT_HASH_DOMAIN: &str = "toly-account-v1";
+/// Domain prefix for opaque per-window SHA-256 keys sent with quota samples.
+const WINDOW_KEY_DOMAIN: &str = "toly-window-v1";
+/// Rounding bucket for `window_resets_at` inside `window_key` (10 minutes).
+const WINDOW_RESET_ROUND_SECS: i64 = 10 * SECONDS_PER_MINUTE;
 /// Length of a 7-day weekly quota window in seconds.
 const WEEKLY_WINDOW_SECS: i64 = 7 * SECONDS_PER_DAY;
 
@@ -199,14 +201,62 @@ fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
     }
 }
 
-/// Computes the hex SHA-256 hash of `("toly-account-v1" | provider | provider_account_id)`.
-fn provider_account_hash(provider: ProviderKind, provider_account_id: &str) -> String {
+/// Canonicalizes provider window labels to match the server's `normalize_window`
+/// (e.g. `"300m"` and `"current session"` -> `"5h"`, `"10080m"` -> `"weekly"`).
+fn canonical_window_name(raw: &str) -> String {
+    let name = raw.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "300m" | "5h" | "5hr" | "5hours" | "rolling" => return "5h".to_owned(),
+        "10080m" | "7d" | "week" | "weekly" => return "weekly".to_owned(),
+        _ => {}
+    }
+    if name.starts_with("current session") {
+        return "5h".to_owned();
+    }
+    if let Some(rest) = name.strip_prefix("current week") {
+        let scope = rest
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        return match scope {
+            "" | "all models" => "weekly".to_owned(),
+            scope => format!("weekly-{scope}"),
+        };
+    }
+    name
+}
+
+/// Rounds a window reset timestamp to the nearest 10 minutes in Unix seconds so minor clock
+/// or API jitter across machines sharing a window hashes to the same bucket.
+fn round_reset_to_ten_minutes(resets_at: chrono::DateTime<Utc>) -> i64 {
+    let secs = resets_at.timestamp();
+    (secs + WINDOW_RESET_ROUND_SECS / 2).div_euclid(WINDOW_RESET_ROUND_SECS)
+        * WINDOW_RESET_ROUND_SECS
+}
+
+/// Computes the hex SHA-256 of
+/// `("toly-window-v1" | provider | provider_account_id | canonical_window | rounded_reset_secs)`.
+/// Keyed with the raw provider account id (never transmitted) so separate windows and accounts
+/// cannot be linked and reset times cannot be brute-forced.
+fn window_key_hash(
+    provider: ProviderKind,
+    provider_account_id: &str,
+    window_name: &str,
+    window_resets_at: chrono::DateTime<Utc>,
+) -> String {
+    let canonical_window = canonical_window_name(window_name);
+    let rounded_reset = round_reset_to_ten_minutes(window_resets_at);
     let mut hasher = Sha256::new();
-    hasher.update(ACCOUNT_HASH_DOMAIN.as_bytes());
+    hasher.update(WINDOW_KEY_DOMAIN.as_bytes());
     hasher.update(b"|");
     hasher.update(provider.as_str().as_bytes());
     hasher.update(b"|");
     hasher.update(provider_account_id.as_bytes());
+    hasher.update(b"|");
+    hasher.update(canonical_window.as_bytes());
+    hasher.update(b"|");
+    hasher.update(rounded_reset.to_string().as_bytes());
     let digest = hasher.finalize();
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -215,21 +265,21 @@ fn provider_account_hash(provider: ProviderKind, provider_account_id: &str) -> S
     out
 }
 
-/// Resolves anonymous provider account hashes for configured accounts whose provider exposes
-/// a stable account id inside its isolated profile. Never hashes toly's local account name.
-fn collect_account_hashes(config: &AppConfig, paths: &XdgPaths) -> BTreeMap<AccountId, String> {
-    let mut hashes = BTreeMap::new();
+/// Resolves raw stable provider account ids from isolated profiles for configured accounts.
+/// Never falls back to toly's local account name and never leaves the local process unhashed.
+fn collect_provider_account_ids(
+    config: &AppConfig,
+    paths: &XdgPaths,
+) -> BTreeMap<AccountId, String> {
+    let mut ids = BTreeMap::new();
     for account in &config.accounts {
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let profile = adapter.build_environment(account, &paths.profiles_dir);
         if let Some(stable_id) = adapter.stable_account_id(&profile) {
-            hashes.insert(
-                account.id.clone(),
-                provider_account_hash(account.provider, &stable_id),
-            );
+            ids.insert(account.id.clone(), stable_id);
         }
     }
-    hashes
+    ids
 }
 
 /// Maximum plausible duration (in seconds) of a single interval in `window_name`, when known.
@@ -361,7 +411,7 @@ fn samples_to_upload<'a>(
 }
 
 /// Encodes one uploadable sample as an anonymized JSON object for `/v1/samples`.
-fn encode_sample_payload(s: &QuotaBurnSample, account_hash: Option<&str>) -> serde_json::Value {
+fn encode_sample_payload(s: &QuotaBurnSample, window_key: Option<&str>) -> serde_json::Value {
     let cache_write = s.tokens_delta.cache_write_total();
     let record_id = sample_record_id(s);
     let (quota_before_h, quota_after_h) = quota_bounds_hundredths(s);
@@ -404,10 +454,10 @@ fn encode_sample_payload(s: &QuotaBurnSample, account_hash: Option<&str>) -> ser
         // The server deduplicates on this; an opaque hash, so it carries no clock time.
         "interval_key": record_id,
     });
-    if let Some(hash) = account_hash
+    if let Some(key) = window_key
         && let Some(obj) = row.as_object_mut()
     {
-        obj.insert("account_hash".to_owned(), serde_json::json!(hash));
+        obj.insert("window_key".to_owned(), serde_json::json!(key));
     }
     if let Some(cost_usd) = toly_core::known_model_profile(s.provider, s.model.as_deref())
         .map(|profile| profile.estimated_usd(&s.tokens_delta))
@@ -424,15 +474,20 @@ fn encode_sample_payload(s: &QuotaBurnSample, account_hash: Option<&str>) -> ser
 fn build_sample_payload_range(
     all_samples: &[QuotaBurnSample],
     range: std::ops::Range<usize>,
-    account_hashes: &BTreeMap<AccountId, String>,
+    provider_account_ids: &BTreeMap<AccountId, String>,
 ) -> Vec<serde_json::Value> {
     let keep = select_uploadable_indices(all_samples);
     range
         .filter(|&idx| keep[idx])
         .map(|idx| {
             let sample = &all_samples[idx];
-            let hash = account_hashes.get(&sample.account_id).map(String::as_str);
-            encode_sample_payload(sample, hash)
+            let key = provider_account_ids
+                .get(&sample.account_id)
+                .zip(sample.window_resets_at)
+                .map(|(provider_id, resets_at)| {
+                    window_key_hash(sample.provider, provider_id, &sample.window_name, resets_at)
+                });
+            encode_sample_payload(sample, key.as_deref())
         })
         .collect()
 }
@@ -465,8 +520,8 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
         debug!("telemetry uploads require HTTPS");
         return;
     }
-    let account_hashes = collect_account_hashes(config, paths);
-    let payload = build_sample_payload_range(&store.quota_burn_samples, range, &account_hashes);
+    let provider_ids = collect_provider_account_ids(config, paths);
+    let payload = build_sample_payload_range(&store.quota_burn_samples, range, &provider_ids);
     if payload.is_empty() {
         // Nothing in the batch is worth sending; move past it.
         save_upload_cursor(paths, cursor);
@@ -608,8 +663,8 @@ impl CommunityWeightsResponse {
 mod tests {
     use super::{
         CommunityWeightsResponse, MAX_UPLOAD_SAMPLES, MIN_COMMUNITY_PRIOR_SAMPLES,
-        build_sample_payload, build_sample_payload_range, collect_account_hashes,
-        collect_telemetry_for, provider_account_hash, sample_record_id, samples_to_upload,
+        build_sample_payload, build_sample_payload_range, collect_provider_account_ids,
+        collect_telemetry_for, sample_record_id, samples_to_upload, window_key_hash,
     };
     use chrono::{Duration, Utc};
     use std::fs;
@@ -904,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn account_hashes_read_provider_ids_only_and_never_local_names() {
+    fn provider_account_ids_read_profiles_only_and_window_key_rounds_reset_times() {
         let dir = TempDir::new().expect("temp dir");
         let paths = XdgPaths::under(dir.path());
         let claude_id: AccountId = "my-secret-claude-name".parse().expect("id");
@@ -942,73 +997,138 @@ mod tests {
         )
         .expect("write auth.json");
 
-        let hashes = collect_account_hashes(&config, &paths);
+        let provider_ids = collect_provider_account_ids(&config, &paths);
         assert_eq!(
-            hashes.get(&claude_id).map(String::as_str),
-            Some(provider_account_hash(ProviderKind::Claude, "uuid-claude-123").as_str())
+            provider_ids.get(&claude_id).map(String::as_str),
+            Some("uuid-claude-123")
         );
         assert_eq!(
-            hashes.get(&codex_id).map(String::as_str),
-            Some(provider_account_hash(ProviderKind::Codex, "acct-codex-456").as_str())
+            provider_ids.get(&codex_id).map(String::as_str),
+            Some("acct-codex-456")
         );
-        // Provider without a stable id gets no hash, never a hash of its local account name.
-        assert!(!hashes.contains_key(&copilot_id));
-        assert_eq!(hashes[&claude_id].len(), 64);
-        assert_ne!(
-            hashes[&claude_id],
-            provider_account_hash(ProviderKind::Claude, claude_id.as_str())
-        );
+        // Provider without a stable id gets no entry, never its local account name.
+        assert!(!provider_ids.contains_key(&copilot_id));
 
-        let now = Utc::now();
-        let sample = QuotaBurnSample {
-            provenance: TelemetryProvenance {
-                toly_version: "0.9.0".to_owned(),
-                harness_version: None,
-                parser_revision: 2,
-                plan_kind: PlanKind::Subscription,
-                machine_id: None,
-                captured_at: now,
-            },
-            timestamp_start: now - Duration::minutes(10),
-            timestamp_end: now,
-            account_id: claude_id.clone(),
-            provider: ProviderKind::Claude,
-            model: Some("claude-sonnet-4-6".to_owned()),
-            effort: None,
-            model_attribution: QuotaModelAttribution::Verified,
-            window_name: "5h".to_owned(),
-            bucket: ModelBucket::default_bucket(),
-            window_resets_at: None,
-            quota_before_pct: 90,
-            quota_after_pct: 85,
-            quota_delta_pct: 5,
-            plan_tier: None,
-            quota_before_hundredths: Some(9_010),
-            quota_after_hundredths: Some(8_510),
-            tokens_delta: TokenUsage {
-                uncached_input: 1_000,
-                cache_read: 50_000,
-                output: 2_000,
-                ..TokenUsage::default()
-            },
-            turns_delta: 3,
-            context_bands: ContextBandTokens::default(),
-            peak_context_tokens: 51_000,
-            cold_miss_turns: 0,
-            spontaneous_eviction_turns: 0,
-            compactions_in_interval: 0,
-            reported_cost_usd_delta: None,
-        };
-        let payload = build_sample_payload_range(&[sample], 0..1, &hashes);
-        assert_eq!(payload.len(), 1);
-        assert_eq!(
-            payload[0]["account_hash"].as_str(),
-            Some(hashes[&claude_id].as_str())
+        let reset_base = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("ts");
+        let key_a = window_key_hash(
+            ProviderKind::Claude,
+            "uuid-claude-123",
+            "current session",
+            reset_base - Duration::minutes(2),
         );
+        let key_b = window_key_hash(
+            ProviderKind::Claude,
+            "uuid-claude-123",
+            "5h",
+            reset_base + Duration::minutes(3),
+        );
+        let key_next = window_key_hash(
+            ProviderKind::Claude,
+            "uuid-claude-123",
+            "5h",
+            reset_base + Duration::hours(5),
+        );
+        assert_eq!(key_a.len(), 64);
+        assert_eq!(key_a, key_b);
+        assert_ne!(key_a, key_next);
+        assert_ne!(
+            key_a,
+            window_key_hash(ProviderKind::Claude, claude_id.as_str(), "5h", reset_base)
+        );
+    }
+
+    #[test]
+    fn payload_emits_window_key_only_with_provider_id_and_reset_never_account_hash() {
+        let claude_id: AccountId = "my-secret-claude-name".parse().expect("id");
+        let copilot_id: AccountId = "my-secret-copilot-name".parse().expect("id");
+        let provider_ids =
+            std::collections::BTreeMap::from([(claude_id.clone(), "uuid-claude-123".to_owned())]);
+        let reset_base = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("ts");
+        let reset_next = reset_base + Duration::hours(5);
+        let now = Utc::now();
+
+        let make_sample = |account_id: &AccountId,
+                           provider: ProviderKind,
+                           window_name: &str,
+                           offset_mins: i64,
+                           resets_at: Option<chrono::DateTime<Utc>>| {
+            QuotaBurnSample {
+                provenance: TelemetryProvenance {
+                    toly_version: "0.9.0".to_owned(),
+                    harness_version: None,
+                    parser_revision: 2,
+                    plan_kind: PlanKind::Subscription,
+                    machine_id: None,
+                    captured_at: now,
+                },
+                timestamp_start: now + Duration::minutes(offset_mins),
+                timestamp_end: now + Duration::minutes(offset_mins + 10),
+                account_id: account_id.clone(),
+                provider,
+                model: Some("claude-sonnet-4-6".to_owned()),
+                effort: None,
+                model_attribution: QuotaModelAttribution::Verified,
+                window_name: window_name.to_owned(),
+                bucket: ModelBucket::default_bucket(),
+                window_resets_at: resets_at,
+                quota_before_pct: 90,
+                quota_after_pct: 85,
+                quota_delta_pct: 5,
+                plan_tier: None,
+                quota_before_hundredths: Some(9_010),
+                quota_after_hundredths: Some(8_510),
+                tokens_delta: TokenUsage {
+                    uncached_input: 1_000,
+                    cache_read: 50_000,
+                    output: 2_000,
+                    ..TokenUsage::default()
+                },
+                turns_delta: 3,
+                context_bands: ContextBandTokens::default(),
+                peak_context_tokens: 51_000,
+                cold_miss_turns: 0,
+                spontaneous_eviction_turns: 0,
+                compactions_in_interval: 0,
+                reported_cost_usd_delta: None,
+            }
+        };
+
+        let samples = vec![
+            make_sample(
+                &claude_id,
+                ProviderKind::Claude,
+                "current session",
+                0,
+                Some(reset_base - Duration::minutes(2)),
+            ),
+            make_sample(&claude_id, ProviderKind::Claude, "5h", 20, Some(reset_next)),
+            make_sample(&claude_id, ProviderKind::Claude, "5h", 40, None),
+            make_sample(
+                &copilot_id,
+                ProviderKind::Copilot,
+                "5h",
+                0,
+                Some(reset_base),
+            ),
+        ];
+        let payload = build_sample_payload_range(&samples, 0..samples.len(), &provider_ids);
+        let key_a = window_key_hash(ProviderKind::Claude, "uuid-claude-123", "5h", reset_base);
+        let key_next = window_key_hash(ProviderKind::Claude, "uuid-claude-123", "5h", reset_next);
+
+        assert_eq!(payload.len(), 4);
+        assert_eq!(payload[0]["window_key"].as_str(), Some(key_a.as_str()));
+        assert_eq!(payload[1]["window_key"].as_str(), Some(key_next.as_str()));
+        assert!(payload[2].get("window_key").is_none());
+        assert!(payload[3].get("window_key").is_none());
+        for row in &payload {
+            assert!(row.get("account_hash").is_none());
+            let raw = row.to_string();
+            assert!(!raw.contains("uuid-claude-123"));
+            assert!(!raw.contains("my-secret-claude-name"));
+        }
         assert_eq!(payload[0]["quota_before_hundredths"].as_u64(), Some(9_010));
         assert_eq!(payload[0]["quota_after_hundredths"].as_u64(), Some(8_510));
         assert!(payload[0]["api_cost_usd"].as_f64().is_some_and(|c| c > 0.0));
-        assert!(!payload[0].to_string().contains("my-secret-claude-name"));
     }
 
     #[test]

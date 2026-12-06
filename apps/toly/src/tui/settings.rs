@@ -911,7 +911,7 @@ impl Setting {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
             Self::TelemetryShare => {
-                "Opt-in: send anonymized numeric quota-drop samples to Carcara (no IDs, paths, or prompts)."
+                "Opt-in: send anonymized numeric quota-drop samples to the telemetry server (no IDs, paths, or prompts)."
             }
         }
     }

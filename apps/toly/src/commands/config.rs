@@ -26,7 +26,7 @@ enum Setting {
     UpdateCheck,
     /// Release channel tracked by `toly update` (`stable`/`preview`).
     UpdateChannel,
-    /// Opt-in sharing of anonymized numeric quota samples to Carcara (`on`/`off`).
+    /// Opt-in sharing of anonymized numeric quota samples to the telemetry server (`on`/`off`).
     TelemetryShare,
     /// Show account and quota in launched sessions (`on`/`off`).
     StatuslineEnabled,

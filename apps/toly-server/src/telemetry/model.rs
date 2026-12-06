@@ -19,8 +19,8 @@ const MAX_WINDOW_BYTES: usize = 32;
 const MAX_EFFORT_BYTES: usize = 16;
 const MAX_QUOTA_DELTA_PCT: i64 = 100;
 const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
-/// Length of a lowercase hex-encoded SHA-256 provider account hash.
-const ACCOUNT_HASH_HEX_LEN: usize = 64;
+/// Length of a lowercase hex-encoded SHA-256 per-window key.
+const WINDOW_KEY_HEX_LEN: usize = 64;
 /// Upper bound for a single interval's API-rate cost in USD.
 const MAX_API_COST_USD: f64 = 10_000.0;
 
@@ -74,9 +74,10 @@ pub struct QuotaSampleIn {
     /// Optional client-side timestamp bucket (minute precision) for deduplication.
     #[serde(default)]
     pub interval_key: String,
-    /// Opaque lowercase hex SHA-256 of `("toly-account-v1" | provider | provider account id)`.
+    /// Opaque lowercase hex SHA-256 of
+    /// `("toly-window-v1" | provider | provider account id | canonical window | rounded reset)`.
     #[serde(default)]
-    pub account_hash: String,
+    pub window_key: String,
     #[serde(default)]
     pub quota_before_pct: i64,
     #[serde(default)]
@@ -164,14 +165,14 @@ impl QuotaSampleIn {
         {
             return Err("quota delta must be above 0 and at most 100%");
         }
-        if !self.account_hash.is_empty()
-            && (self.account_hash.len() != ACCOUNT_HASH_HEX_LEN
+        if !self.window_key.is_empty()
+            && (self.window_key.len() != WINDOW_KEY_HEX_LEN
                 || !self
-                    .account_hash
+                    .window_key
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
         {
-            return Err("invalid account_hash");
+            return Err("invalid window_key");
         }
         if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_before_pct)
             || !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_after_pct)
@@ -445,7 +446,7 @@ mod proptests {
                     compactions_in_interval: 0,
                     single_model: true,
                     interval_key,
-                    account_hash: String::new(),
+                    window_key: String::new(),
                     quota_before_pct: 0,
                     quota_after_pct: 0,
                     quota_before_hundredths: 0,

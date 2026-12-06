@@ -30,8 +30,8 @@ const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 const PRECISE_QUOTA_AND_DAY_ONLY: &str =
     include_str!("../../migrations/0003_precise_quota_and_day_only.sql");
-const ACCOUNT_HASH_AND_OVERLAP: &str =
-    include_str!("../../migrations/0004_account_hash_and_overlap.sql");
+const WINDOW_KEY_AND_OVERLAP: &str =
+    include_str!("../../migrations/0004_window_key_and_overlap.sql");
 const API_COST_USD: &str = include_str!("../../migrations/0005_api_cost_usd.sql");
 
 type ReportRow = (String, String, String, String, i64, i64, Option<f64>);
@@ -102,7 +102,7 @@ impl TelemetryStore {
                 continue;
             }
 
-            store_sample_with_account_dedup(&mut tx, &hash, &now, sample).await?;
+            store_sample_with_window_dedup(&mut tx, &hash, &now, sample).await?;
 
             budget -= 1;
             accepted += 1;
@@ -277,17 +277,17 @@ async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
             .await
             .context("add precise quota, reasoning and tier; keep only arrival days")?;
     }
-    let has_account_hash: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'account_hash')",
+    let has_window_key: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'window_key')",
     )
     .fetch_one(&mut *tx)
     .await
-    .context("check telemetry account_hash column")?;
-    if !has_account_hash {
-        sqlx::raw_sql(ACCOUNT_HASH_AND_OVERLAP)
+    .context("check telemetry window_key column")?;
+    if !has_window_key {
+        sqlx::raw_sql(WINDOW_KEY_AND_OVERLAP)
             .execute(&mut *tx)
             .await
-            .context("add account_hash, quota bounds and overlap flag")?;
+            .context("add window_key, quota bounds and overlap flag")?;
     }
     let has_api_cost: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'api_cost_usd')",
@@ -350,7 +350,7 @@ async fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn store_sample_with_account_dedup(
+async fn store_sample_with_window_dedup(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     hash: &str,
     now: &str,
@@ -358,24 +358,22 @@ async fn store_sample_with_account_dedup(
 ) -> anyhow::Result<()> {
     let window_name = normalize_window(&sample.window_name);
     let range = sample.quota_range_hundredths();
-    if !sample.account_hash.is_empty()
+    if !sample.window_key.is_empty()
         && let Some((before_h, after_h)) = range
     {
         let exact: Option<(String, String, String)> = sqlx::query_as(
             "SELECT sample_hash, model, effort FROM quota_samples
-             WHERE account_hash = ?1
-               AND window_name = ?2
-               AND quota_before_hundredths = ?3
-               AND quota_after_hundredths = ?4
+             WHERE window_key = ?1
+               AND quota_before_hundredths = ?2
+               AND quota_after_hundredths = ?3
              LIMIT 1",
         )
-        .bind(&sample.account_hash)
-        .bind(&window_name)
+        .bind(&sample.window_key)
         .bind(before_h)
         .bind(after_h)
         .fetch_optional(&mut **tx)
         .await
-        .context("lookup matching account drop for merge")?;
+        .context("lookup matching window drop for merge")?;
 
         if let Some((target_hash, target_model, target_effort)) = exact {
             let keep_single = sample.single_model
@@ -388,19 +386,17 @@ async fn store_sample_with_account_dedup(
         let overlap_updated = sqlx::query(
             "UPDATE quota_samples
              SET overlap_excluded = 1
-             WHERE account_hash = ?1
-               AND window_name = ?2
+             WHERE window_key = ?1
                AND quota_before_hundredths > quota_after_hundredths
-               AND quota_after_hundredths < ?3
-               AND ?4 < quota_before_hundredths",
+               AND quota_after_hundredths < ?2
+               AND ?3 < quota_before_hundredths",
         )
-        .bind(&sample.account_hash)
-        .bind(&window_name)
+        .bind(&sample.window_key)
         .bind(before_h)
         .bind(after_h)
         .execute(&mut **tx)
         .await
-        .context("flag overlapping account intervals")?
+        .context("flag overlapping window intervals")?
         .rows_affected();
 
         return insert_sample(
@@ -458,7 +454,7 @@ async fn merge_into_existing_drop(
     .bind(target_hash)
     .execute(&mut **tx)
     .await
-    .context("merge shared-account quota drop")?;
+    .context("merge shared-window quota drop")?;
     sqlx::query(
         "INSERT OR IGNORE INTO merged_sample_hashes (sample_hash, target_hash)
          VALUES (?1, ?2)",
@@ -488,7 +484,7 @@ async fn insert_sample(
             output_tokens, turns_delta, peak_context_tokens,
             cold_miss_turns, compactions_in_interval, single_model, effort,
             quota_delta_hundredths, reasoning_output, plan_tier,
-            account_hash, quota_before_hundredths, quota_after_hundredths, overlap_excluded,
+            window_key, quota_before_hundredths, quota_after_hundredths, overlap_excluded,
             api_cost_usd
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
@@ -519,7 +515,7 @@ async fn insert_sample(
     .bind(sample.quota_hundredths())
     .bind(sample.reasoning_output)
     .bind(sample.plan_tier.trim())
-    .bind(&sample.account_hash)
+    .bind(&sample.window_key)
     .bind(bounds.0)
     .bind(bounds.1)
     .bind(i64::from(overlap_excluded))

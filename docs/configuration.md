@@ -62,9 +62,12 @@ sharing = "allowlist"
 
 Shared telemetry samples include provider, model attribution, CLI versions,
 quota and timing, token counts, context bands, compaction counts, and reported
-cost when available. Uploads exclude account names, session IDs, prompts, and
-credentials. The server can identify intervals attributed to a single model from
-the upload.
+cost when available. When a provider exposes a stable account ID and window
+reset time, uploads also include an opaque per-window SHA-256 `window_key` that
+hides the provider account ID and reset time while letting the server merge
+multi-machine drops within one reset period without linking separate windows or
+accounts. Uploads exclude account names, session IDs, prompts, and credentials.
+The server can identify intervals attributed to a single model from the upload.
 Uploads are anonymous and need no token. Toly only sends them over HTTPS.
 Local telemetry is always recorded; `telemetry_share` only controls uploads.
 Community weights remain publicly readable.

@@ -119,4 +119,7 @@ The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
 samples per report. The database keeps the newest 50,000 sample rows and rotates
 out the oldest on ingest (`at_capacity` remains `0` for older clients). Window
 names are stored in canonical form (`5h`, `weekly`, `weekly-<model>` for
-Claude's per-model weeks), and existing rows are renamed at startup.
+Claude's per-model weeks), and existing rows are renamed at startup. Multi-machine
+drops sharing an opaque `window_key` (hiding the provider account ID and reset
+time) and identical quota bounds merge within that reset period, while differing
+overlapping ranges in the same window period are excluded from fits.
