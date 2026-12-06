@@ -13,7 +13,8 @@ use std::time::SystemTime;
 use toly_core::{
     AccountConfig, AccountTelemetrySummary, CURRENT_PARSER_REVISION, ContextOccupancy,
     DynamicContextAttribution, ProviderKind, SessionTelemetrySummary, TokenUsage, ToolCategory,
-    TurnDetail, default_model_profile, estimate_tokens_from_bytes, extract_skill_name_from_path,
+    TurnDetail, TurnQuota, default_model_profile, estimate_tokens_from_bytes,
+    extract_skill_name_from_path,
 };
 use toly_providers::ProfileEnvironment;
 
@@ -435,6 +436,7 @@ fn claude_turn_detail(
         service_tier: text(usage.get("service_tier")),
         cache_ttl: text(obj.get("promptCacheRequested")),
         request_id: request_id.map(str::to_owned),
+        ..TurnDetail::default()
     }
 }
 
@@ -519,6 +521,7 @@ pub fn parse_codex_rollout_bytes(
     let mut native = NativeCompactions::default();
     let mut codex_calls: HashMap<String, (ToolCategory, Option<String>, Option<String>)> =
         HashMap::new();
+    let mut effort: Option<String> = None;
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -540,7 +543,8 @@ pub fn parse_codex_rollout_bytes(
                 .map(str::trim)
                 .filter(|level| !level.is_empty())
         {
-            summary.effort = Some(level.to_ascii_lowercase());
+            effort = Some(level.to_ascii_lowercase());
+            summary.effort.clone_from(&effort);
         }
         if let Some(model) = obj
             .get("payload")
@@ -589,11 +593,46 @@ pub fn parse_codex_rollout_bytes(
             context,
         );
         summary.record_turn(ts, turn_usage, Some(context));
+        if let Some(point) = summary.turn_history.last_mut() {
+            point.detail = TurnDetail {
+                model,
+                effort: effort.clone(),
+                quota: codex_turn_quota(payload.get("rate_limits").unwrap_or(&Value::Null)),
+                ..TurnDetail::default()
+            };
+        }
     }
 
     summary.harness_version = cli_version;
     summary.sanitize_compactions();
     (summary.turns > 0).then_some(summary)
+}
+
+/// Reads the `rate_limits` Codex logs on each `token_count` event.
+fn codex_turn_quota(limits: &Value) -> Vec<TurnQuota> {
+    let limit = limits["limit_id"].as_str().map(str::to_owned);
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let meter = &limits[key];
+            let used = meter["used_percent"]
+                .as_f64()
+                .filter(|u| u.is_finite() && *u >= 0.0)?;
+            Some(TurnQuota {
+                limit: limit.clone(),
+                window_minutes: meter["window_minutes"]
+                    .as_u64()
+                    .and_then(|m| u32::try_from(m).ok()),
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped, non-negative"
+                )]
+                used_hundredths: (used * 100.0).round().min(f64::from(u32::MAX)) as u32,
+                resets_at: meter["resets_at"].as_i64(),
+            })
+        })
+        .collect()
 }
 
 fn parse_codex_token_usage(last: &serde_json::Map<String, Value>) -> (u64, TokenUsage) {
@@ -1315,6 +1354,52 @@ mod tests {
         let parsed = parse_codex_rollout_bytes("s2", no_effort.as_bytes()).expect("parsed");
         assert_eq!(parsed.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(parsed.effort, None);
+    }
+
+    #[test]
+    fn codex_turns_keep_their_own_effort_and_quota_reading() {
+        use serde_json::json;
+
+        let turn = |total: u64, five_hour: f64| {
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"total_tokens":total},
+                "last_token_usage":{"input_tokens":1000,"output_tokens":10}
+            },"rate_limits":{"limit_id":"codex",
+                "primary":{"used_percent":five_hour,"window_minutes":300,"resets_at":1_800_000_000},
+                "secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":null}}}})
+        };
+        let transcript = [
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"low"}}),
+            turn(1010, 12.0),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}),
+            turn(2020, 13.5),
+        ]
+        .map(|row| row.to_string())
+        .join("\n");
+        let parsed = parse_codex_rollout_bytes("session", transcript.as_bytes()).expect("parsed");
+        let first = &parsed.turn_history[0].detail;
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(first.effort.as_deref(), Some("low"));
+        assert_eq!(second.effort.as_deref(), Some("high"));
+        assert_eq!(second.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(
+            second.quota,
+            [
+                TurnQuota {
+                    limit: Some("codex".into()),
+                    window_minutes: Some(300),
+                    used_hundredths: 1350,
+                    resets_at: Some(1_800_000_000),
+                },
+                TurnQuota {
+                    limit: Some("codex".into()),
+                    window_minutes: Some(10080),
+                    used_hundredths: 4000,
+                    resets_at: None,
+                },
+            ]
+        );
+        assert_eq!(first.quota[0].used_hundredths, 1200);
     }
 
     #[test]

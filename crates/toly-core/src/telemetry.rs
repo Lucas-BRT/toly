@@ -314,6 +314,24 @@ pub struct TurnDetail {
     pub cache_ttl: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Quota meters the provider reported alongside this call (Codex logs them on every turn).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota: Vec<TurnQuota>,
+}
+
+/// One quota meter as read right after a model call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnQuota {
+    /// Provider's limit name (Codex `limit_id`, e.g. `codex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u32>,
+    /// Share of the window used, in hundredths of a percent (may exceed 10000).
+    pub used_hundredths: u32,
+    /// Window reset, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
 }
 
 impl TurnDetail {
@@ -336,6 +354,9 @@ impl TurnDetail {
         fill(&mut self.service_tier, &other.service_tier);
         fill(&mut self.cache_ttl, &other.cache_ttl);
         fill(&mut self.request_id, &other.request_id);
+        if self.quota.is_empty() {
+            self.quota.clone_from(&other.quota);
+        }
     }
 }
 
