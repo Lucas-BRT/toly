@@ -343,6 +343,63 @@ impl QuotaBurnSample {
     }
 }
 
+/// Token fields a provider's logs do not carry, as toly reads them: a zero there means
+/// "not reported", not "none used".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TokenField {
+    CacheWrite,
+    ReasoningOutput,
+}
+
+impl TokenField {
+    /// The fields `provider` does not report.
+    #[must_use]
+    pub const fn unreported_by(provider: ProviderKind) -> &'static [Self] {
+        match provider {
+            // Codex 0.174 rollouts carry `cache_write_input_tokens`, always 0.
+            ProviderKind::Codex => &[Self::CacheWrite],
+            ProviderKind::Agy => &[Self::CacheWrite, Self::ReasoningOutput],
+            ProviderKind::Claude | ProviderKind::Copilot | ProviderKind::Opencode => &[],
+        }
+    }
+}
+
+/// One model call as the provider logged it: the per-turn row of the local telemetry
+/// ledger. It stays on the device; uploads are derived from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerTurn {
+    pub provenance: TelemetryProvenance,
+    pub account_id: AccountId,
+    pub provider: ProviderKind,
+    pub session_id: String,
+    /// 1-based position of the turn in its session, as parsed.
+    pub turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<DateTime<Utc>>,
+    /// Seconds since the previous turn of the session, when both have a timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_secs: Option<i64>,
+    /// The session's latest model and effort until the parsers report them per turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub usage: TokenUsage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_reported: Vec<TokenField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Toly's reading of a compaction from the context drop; the context is kept so it can
+    /// be judged again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compacted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_turn: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

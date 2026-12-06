@@ -68,8 +68,8 @@ pub use telemetry_overhead::{
 };
 pub use telemetry_provenance::{
     CONTEXT_BAND_100K, CONTEXT_BAND_200K, CONTEXT_BAND_272K, CONTEXT_BAND_500K,
-    CURRENT_PARSER_REVISION, CacheMissKind, ContextBandTokens, PlanKind, QuotaBurnSample,
-    QuotaModelAttribution, TelemetryProvenance,
+    CURRENT_PARSER_REVISION, CacheMissKind, ContextBandTokens, LedgerTurn, PlanKind,
+    QuotaBurnSample, QuotaModelAttribution, TelemetryProvenance, TokenField,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

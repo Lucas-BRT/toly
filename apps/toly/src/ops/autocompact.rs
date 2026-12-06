@@ -291,7 +291,8 @@ fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
             LedgerEntry::QuotaBurn(sample) => Some(sample),
             LedgerEntry::SessionSnapshot { .. }
             | LedgerEntry::CompactionEvent { .. }
-            | LedgerEntry::OverheadSnapshot { .. } => None,
+            | LedgerEntry::OverheadSnapshot { .. }
+            | LedgerEntry::Turn(_) => None,
         })
         .collect();
     if !samples.is_empty() {

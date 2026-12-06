@@ -14,7 +14,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use toly_core::{
-    AccountId, ProviderKind, QuotaBurnSample, StaticContextOverhead, TelemetryProvenance,
+    AccountId, LedgerTurn, ProviderKind, QuotaBurnSample, StaticContextOverhead,
+    TelemetryProvenance,
 };
 
 /// Subdirectory sibling to `telemetry.json` storing monthly append-only JSONL ledger files.
@@ -50,6 +51,8 @@ pub enum LedgerEntry {
         provider: ProviderKind,
         overhead: StaticContextOverhead,
     },
+    /// One model call, written once when it is first seen.
+    Turn(LedgerTurn),
 }
 
 impl LedgerEntry {
@@ -60,6 +63,10 @@ impl LedgerEntry {
             Self::SessionSnapshot { provenance, .. }
             | Self::OverheadSnapshot { provenance, .. } => provenance.captured_at,
             Self::QuotaBurn(sample) => sample.timestamp_end,
+            Self::Turn(turn) => match turn.timestamp {
+                Some(timestamp) => timestamp,
+                None => turn.provenance.captured_at,
+            },
             Self::CompactionEvent { event, .. } => event.timestamp,
         }
     }

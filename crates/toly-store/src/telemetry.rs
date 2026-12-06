@@ -12,9 +12,9 @@ use std::path::Path;
 use std::str::FromStr;
 use toly_core::{
     AccountId, AccountStatus, AccountTelemetrySummary, AutocompactMode, ContextBandTokens,
-    DynamicContextAttribution, PlanKind, ProviderKind, QuotaBurnSample, QuotaModelAttribution,
-    SessionTelemetrySummary, StaticContextOverhead, TelemetryProvenance, TokenUsage,
-    default_model_profile, model_profile_key,
+    DynamicContextAttribution, LedgerTurn, PlanKind, ProviderKind, QuotaBurnSample,
+    QuotaModelAttribution, SessionTelemetrySummary, StaticContextOverhead, TelemetryProvenance,
+    TokenField, TokenUsage, default_model_profile, model_profile_key,
 };
 
 /// Current schema version written to `telemetry.json`.
@@ -224,6 +224,9 @@ pub struct RecordedSessionTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
     pub updated_at: DateTime<Utc>,
+    /// Turns of this session already written to the ledger as [`LedgerTurn`]s.
+    #[serde(default)]
+    pub ledger_turns: u64,
 }
 
 /// Observed real-world aggregates for one `<provider>/<model>` pair.
@@ -555,6 +558,11 @@ impl TelemetryStore {
                         session: recorded,
                     });
                 }
+                let turns = self.new_turn_records(&account.account_id, session, capture, now);
+                if !turns.is_empty() {
+                    changed = true;
+                    ledger_entries.extend(turns.into_iter().map(LedgerEntry::Turn));
+                }
             }
         }
         if changed {
@@ -597,11 +605,71 @@ impl TelemetryStore {
     }
 
     /// Appends `entries` to [`Self::pending_ledger_entries`], dropping oldest entries past [`MAX_PENDING_LEDGER_ENTRIES`].
+    /// The turns of `session` not yet written to the ledger, marking them as written.
+    fn new_turn_records(
+        &mut self,
+        account_id: &AccountId,
+        session: &SessionTelemetrySummary,
+        capture: &TelemetryCaptureContext,
+        now: DateTime<Utc>,
+    ) -> Vec<LedgerTurn> {
+        let key = format!("{}::{}", account_id.as_str(), session.session_id);
+        let Some(recorded) = self.sessions.get_mut(&key) else {
+            return Vec::new();
+        };
+        let history = &session.turn_history;
+        let start = usize::try_from(recorded.ledger_turns)
+            .unwrap_or(usize::MAX)
+            .min(history.len());
+        let provenance = TelemetryProvenance {
+            toly_version: capture.toly_version.clone(),
+            harness_version: session.harness_version.clone(),
+            parser_revision: session.parser_revision,
+            machine_id: capture.machine_id.clone(),
+            plan_kind: recorded.plan_kind,
+            captured_at: now,
+        };
+        let records = (start..history.len())
+            .map(|index| {
+                let point = &history[index];
+                let previous = index.checked_sub(1).and_then(|i| history[i].timestamp);
+                LedgerTurn {
+                    provenance: provenance.clone(),
+                    account_id: account_id.clone(),
+                    provider: recorded.provider,
+                    session_id: session.session_id.clone(),
+                    turn: point.turn,
+                    timestamp: point.timestamp,
+                    gap_secs: point
+                        .timestamp
+                        .zip(previous)
+                        .map(|(at, before)| (at - before).num_seconds()),
+                    model: session.model.clone(),
+                    effort: session.effort.clone(),
+                    usage: point.usage,
+                    not_reported: TokenField::unreported_by(recorded.provider).to_vec(),
+                    context_tokens: point.context.map(|ctx| ctx.context_tokens),
+                    context_window: point.context.and_then(|ctx| ctx.context_window),
+                    compacted: point.compacted,
+                    summary_turn: point.is_summary_turn,
+                }
+            })
+            .collect();
+        recorded.ledger_turns = recorded
+            .ledger_turns
+            .max(u64::try_from(history.len()).unwrap_or(u64::MAX));
+        records
+    }
+
     pub fn enqueue_ledger_entries(&mut self, entries: Vec<LedgerEntry>) {
         if entries.is_empty() {
             return;
         }
         self.pending_ledger_entries.extend(entries);
+        self.cap_pending_ledger();
+    }
+
+    fn cap_pending_ledger(&mut self) {
         if self.pending_ledger_entries.len() > MAX_PENDING_LEDGER_ENTRIES {
             let excess = self.pending_ledger_entries.len() - MAX_PENDING_LEDGER_ENTRIES;
             self.pending_ledger_entries.drain(..excess);
@@ -651,8 +719,11 @@ impl TelemetryStore {
         ledger: &TelemetryLedger,
         entries: Vec<LedgerEntry>,
     ) -> Result<(), StoreError> {
-        self.enqueue_ledger_entries(entries);
-        self.flush_pending_ledger(ledger)
+        // Cap only what could not be written, so a large first backfill reaches the ledger.
+        self.pending_ledger_entries.extend(entries);
+        let flushed = self.flush_pending_ledger(ledger);
+        self.cap_pending_ledger();
+        flushed
     }
 
     fn push_quota_burn_sample(&mut self, sample: QuotaBurnSample) {
@@ -1155,6 +1226,7 @@ impl RecordedSessionTelemetry {
             avg_ttft_ms: session.avg_ttft_ms,
             reported_cost_usd: session.reported_cost_usd,
             updated_at: now,
+            ledger_turns: 0,
         }
     }
 
@@ -1867,7 +1939,8 @@ mod tests {
         );
         assert!(changed1);
         assert_eq!(store.quota_burn_samples.len(), 0);
-        assert_eq!(entries1.len(), 1);
+        // One session snapshot plus its two turns.
+        assert_eq!(entries1.len(), 3);
 
         // Second observation drops remaining quota from 90% -> 84% after 4 more turns.
         let (changed2, entries2) = store.record_accounts_with_quotas(
@@ -1913,6 +1986,95 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, LedgerEntry::QuotaBurn(_)))
         );
+    }
+
+    #[test]
+    fn each_turn_reaches_the_ledger_once_and_only_new_turns_follow() {
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let turns_in = |entries: Vec<LedgerEntry>| {
+            entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    LedgerEntry::Turn(turn) => Some(turn),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut store = TelemetryStore::default();
+        let empty = BTreeMap::new();
+
+        let first = turns_in(
+            store
+                .record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+                    &empty,
+                    &capture,
+                    t0,
+                )
+                .1,
+        );
+        assert_eq!(first.iter().map(|t| t.turn).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(first[0].gap_secs, None);
+        assert_eq!(first[1].gap_secs, Some(10));
+        assert_eq!(first[2].usage.cache_read, 1_000);
+        assert_eq!(first[2].context_tokens, Some(150_000));
+        assert_eq!(first[2].model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(first[2].not_reported, []);
+        assert_eq!(
+            TokenField::unreported_by(ProviderKind::Codex),
+            [TokenField::CacheWrite]
+        );
+
+        // The same session again writes nothing; two more turns write just those.
+        let again = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+            &empty,
+            &capture,
+            t0,
+        );
+        assert_eq!(turns_in(again.1).len(), 0);
+        let more = turns_in(
+            store
+                .record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, 5, 1_000)],
+                    &empty,
+                    &capture,
+                    t0,
+                )
+                .1,
+        );
+        assert_eq!(more.iter().map(|t| t.turn).collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(more[0].gap_secs, Some(10));
+    }
+
+    #[test]
+    fn a_backfill_larger_than_the_pending_cap_is_written_in_full() {
+        let dir = TempDir::new().expect("tempdir");
+        let ledger = TelemetryLedger::for_telemetry_file(&dir.path().join("telemetry.json"));
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let mut store = TelemetryStore::default();
+        let (_, entries) = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 2_500, 1_000)],
+            &BTreeMap::new(),
+            &TelemetryCaptureContext::default(),
+            t0,
+        );
+        store
+            .record_and_flush_ledger(&ledger, entries)
+            .expect("flushed");
+        let written = ledger.read_all().expect("ledger");
+        let turns = written
+            .iter()
+            .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+            .count();
+        assert_eq!(turns, 2_500);
+        assert_eq!(store.pending_ledger_entries.len(), 0);
     }
 
     #[test]
@@ -2084,7 +2246,8 @@ mod tests {
         })
         .expect("telemetry.json persisted");
         assert!(flush_res.is_err());
-        assert_eq!(updated.pending_ledger_entries.len(), 1);
+        // A session snapshot and its two turns.
+        assert_eq!(updated.pending_ledger_entries.len(), 3);
 
         // Emit a second batch while still blocked: checkpoints advance, entries accumulate.
         let (updated2, flush_res2) = TelemetryStore::update_locked(&telemetry_file, |store| {
@@ -2098,9 +2261,10 @@ mod tests {
         })
         .expect("second telemetry.json persisted");
         assert!(flush_res2.is_err());
-        assert_eq!(updated2.pending_ledger_entries.len(), 3);
+        // Plus a snapshot, a burn sample and the four new turns.
+        assert_eq!(updated2.pending_ledger_entries.len(), 9);
 
-        // Remove the blocker and flush with zero new entries: all 3 queued entries recover.
+        // Remove the blocker and flush with zero new entries: all 9 queued entries recover.
         fs::remove_file(ledger.dir()).expect("remove blocker");
         let (recovered, flush_res3) = TelemetryStore::update_locked(&telemetry_file, |store| {
             store.flush_pending_ledger(&ledger)
@@ -2108,7 +2272,7 @@ mod tests {
         .expect("recovered telemetry.json persisted");
         flush_res3.expect("flush succeeds once ledger is writable");
         assert_eq!(recovered.pending_ledger_entries.len(), 0);
-        assert_eq!(ledger.read_all().expect("read ledger").len(), 3);
+        assert_eq!(ledger.read_all().expect("read ledger").len(), 9);
     }
 
     #[test]
