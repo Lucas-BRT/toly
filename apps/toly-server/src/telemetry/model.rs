@@ -3,8 +3,18 @@ use sha2::{Digest, Sha256};
 
 /// Maximum samples accepted per HTTP batch.
 pub const MAX_BATCH_SIZE: usize = 200;
-/// Minimum single-model 5h samples before publishing empirical weights.
+/// Minimum single-model samples before publishing empirical weights (`early` threshold).
 pub const MIN_SAMPLES_FOR_WEIGHTS: usize = 4;
+/// Interval count threshold for `medium` confidence.
+pub const MEDIUM_CONFIDENCE_SAMPLES: usize = 10;
+/// Interval count threshold for `high` confidence.
+pub const HIGH_CONFIDENCE_SAMPLES: usize = 25;
+
+const MAX_METADATA_BYTES: usize = 128;
+const MAX_PROVIDER_BYTES: usize = 64;
+const MAX_MODEL_BYTES: usize = 128;
+const MAX_WINDOW_BYTES: usize = 32;
+const MAX_QUOTA_DELTA_PCT: i64 = 100;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct IngestBatch {
@@ -67,7 +77,6 @@ pub fn normalize_window(raw: &str) -> String {
 
 impl QuotaSampleIn {
     pub fn validate(&self) -> Result<(), &'static str> {
-        const MAX_METADATA_BYTES: usize = 128;
         if [
             &self.toly_version,
             &self.plan_kind,
@@ -79,16 +88,16 @@ impl QuotaSampleIn {
         {
             return Err("telemetry metadata too long");
         }
-        if self.provider.trim().is_empty() || self.provider.len() > 64 {
+        if self.provider.trim().is_empty() || self.provider.len() > MAX_PROVIDER_BYTES {
             return Err("invalid provider");
         }
-        if self.model.trim().is_empty() || self.model.len() > 128 {
+        if self.model.trim().is_empty() || self.model.len() > MAX_MODEL_BYTES {
             return Err("invalid model");
         }
-        if self.window_name.trim().is_empty() || self.window_name.len() > 32 {
+        if self.window_name.trim().is_empty() || self.window_name.len() > MAX_WINDOW_BYTES {
             return Err("invalid window_name");
         }
-        if self.quota_delta_pct <= 0 || self.quota_delta_pct > 100 {
+        if self.quota_delta_pct <= 0 || self.quota_delta_pct > MAX_QUOTA_DELTA_PCT {
             return Err("quota_delta_pct must be in 1..=100");
         }
         if self.uncached_input < 0
@@ -146,7 +155,7 @@ pub struct IngestResponse {
     pub at_capacity: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModelWeightReport {
     pub provider: String,
     pub model: String,
@@ -161,10 +170,40 @@ pub struct ModelWeightReport {
     pub cache_read_ratio: f64,
     pub output_ratio: f64,
     pub mae_pct: f64,
-    pub confidence: &'static str,
+    pub confidence: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+impl ModelWeightReport {
+    /// Stable identifier used to preserve open disclosure state across HTMX updates.
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.provider, self.model, self.window_name)
+    }
+
+    pub fn is_low_confidence(&self) -> bool {
+        self.confidence == "low"
+    }
+
+    pub fn confidence_rank(&self) -> u8 {
+        match self.confidence.as_str() {
+            "high" => 4,
+            "medium" => 3,
+            "early" => 2,
+            _ => 1,
+        }
+    }
+
+    /// Estimated turns available across a full 100% quota window at the observed average burn.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn estimated_turns_per_window(&self) -> Option<u64> {
+        if self.avg_quota_per_turn > 0.0 && self.avg_quota_per_turn.is_finite() {
+            Some((100.0 / self.avg_quota_per_turn).round().max(1.0) as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PublicReport {
     pub generated_at: String,
     pub total_samples: usize,
@@ -172,50 +211,10 @@ pub struct PublicReport {
     pub models: Vec<ModelWeightReport>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct FitRow {
-    pub quota_pct: f64,
-    pub uncached_mtok: f64,
-    pub cache_read_mtok: f64,
-    pub output_mtok: f64,
-}
-
-/// Non-negative least squares (projected gradient descent) for `% quota / 1M tokens`.
-#[allow(clippy::cast_precision_loss)]
-pub fn fit_nnls_weights(rows: &[FitRow]) -> ([f64; 3], f64) {
-    if rows.is_empty() {
-        return ([0.0, 0.0, 0.0], 0.0);
-    }
-    let mut w = [1.0_f64, 0.15, 3.0];
-    let lr = 1e-4_f64;
-    for _ in 0..40_000 {
-        let mut g = [0.0_f64; 3];
-        for r in rows {
-            let pred = w[0] * r.uncached_mtok + w[1] * r.cache_read_mtok + w[2] * r.output_mtok;
-            let err = pred - r.quota_pct;
-            g[0] += 2.0 * err * r.uncached_mtok;
-            g[1] += 2.0 * err * r.cache_read_mtok;
-            g[2] += 2.0 * err * r.output_mtok;
-        }
-        for i in 0..3 {
-            w[i] = (w[i] - lr * g[i]).max(0.0);
-        }
-    }
-    let mae = rows
-        .iter()
-        .map(|r| {
-            let pred = w[0] * r.uncached_mtok + w[1] * r.cache_read_mtok + w[2] * r.output_mtok;
-            (pred - r.quota_pct).abs()
-        })
-        .sum::<f64>()
-        / rows.len() as f64;
-    (w, mae)
-}
-
 pub fn confidence_label(samples: usize) -> &'static str {
-    if samples >= 25 {
+    if samples >= HIGH_CONFIDENCE_SAMPLES {
         "high"
-    } else if samples >= 10 {
+    } else if samples >= MEDIUM_CONFIDENCE_SAMPLES {
         "medium"
     } else if samples >= MIN_SAMPLES_FOR_WEIGHTS {
         "early"

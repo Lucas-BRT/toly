@@ -13,7 +13,7 @@ WORKDIR /app
 COPY --from=builder /app/target/release/toly-server /usr/local/bin/toly-server
 ENV TOLY_SERVER_BIND=0.0.0.0:3000
 ENV TOLY_MIRROR_DATA=/data/releases
-ENV TOLY_TELEMETRY_DB=/data/carcara.db
+ENV TOLY_TELEMETRY_DB=/data/toly-metrics.db
 VOLUME ["/data"]
 EXPOSE 3000
 CMD ["toly-server"]

@@ -1,11 +1,15 @@
-//! Release downloads and opt-in quota telemetry for `toly`.
+//! Release downloads and opt-in quota telemetry server for `toly`.
 
+mod assets;
+mod config;
+mod html;
+mod landing;
 mod mirror;
 mod telemetry;
 
 use anyhow::Context;
-use axum::routing::get;
-use std::{env, net::SocketAddr, path::PathBuf};
+use axum::{Router, routing::get};
+use config::ServerConfig;
 use tracing::info;
 
 #[tokio::main]
@@ -17,23 +21,29 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let bind = env::var("TOLY_SERVER_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_owned());
-    let addr: SocketAddr = bind.parse().context("parse TOLY_SERVER_BIND")?;
-    let db = env::var_os("TOLY_TELEMETRY_DB")
-        .map_or_else(|| PathBuf::from("/data/carcara.db"), PathBuf::from);
-    let upload_token = env::var("TOLY_TELEMETRY_UPLOAD_TOKEN").ok();
-    let app = mirror::router()?
-        .merge(telemetry::router(db, upload_token.as_deref())?)
-        .route("/health", get(|| async { "ok" }));
+    let config = ServerConfig::from_env()?;
+    let app = build_router(&config)?;
 
-    let listener = tokio::net::TcpListener::bind(addr)
+    let listener = tokio::net::TcpListener::bind(config.bind)
         .await
-        .with_context(|| format!("bind server to {addr}"))?;
-    info!(%addr, "toly-server listening");
+        .with_context(|| format!("bind server to {}", config.bind))?;
+    info!(addr = %config.bind, "toly-server listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("serve toly HTTP routes")
+}
+
+fn build_router(config: &ServerConfig) -> anyhow::Result<Router> {
+    Ok(mirror::router()?
+        .merge(assets::router())
+        .merge(landing::router())
+        .merge(telemetry::router(
+            config.telemetry_db.clone(),
+            config.upload_token.as_deref(),
+            config.telemetry_upstream.as_deref(),
+        )?)
+        .route("/health", get(|| async { "ok" })))
 }
 
 async fn shutdown_signal() {

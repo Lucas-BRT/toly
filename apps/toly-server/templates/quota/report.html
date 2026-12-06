@@ -1,0 +1,171 @@
+<div
+  id="quota-report"
+  class="quota-report"
+  hx-get="{{ vm.poll_url }}"
+  hx-trigger="every 30s"
+  hx-swap="outerHTML"
+  data-refresh-url="{{ vm.refresh_url }}"
+>
+  <div class="page-head">
+    <div class="page-title-block">
+      <h1 id="main-heading" tabindex="-1">Quota per turn</h1>
+      <p class="page-subtitle">Real quota burn across AI coding models, measured from opt-in Toly intervals.</p>
+    </div>
+    <div class="freshness" role="status" aria-live="polite">
+      <span class="freshness-text">
+        {{ vm.freshness_prefix }}
+        <time datetime="{{ vm.generated_at }}">{{ vm.generated_display }}</time>
+      </span>
+      <button
+        type="button"
+        class="btn-quiet"
+        hx-get="{{ vm.refresh_url }}"
+        hx-target="#quota-report"
+        hx-swap="outerHTML"
+        hx-indicator="#quota-report"
+      >Refresh</button>
+    </div>
+  </div>
+
+  <div class="htmx-error-banner" id="htmx-error" role="alert" hidden>
+    <span>Couldn’t refresh the quota report. Showing the last loaded snapshot.</span>
+    <button
+      type="button"
+      class="btn-quiet"
+      hx-get="{{ vm.refresh_url }}"
+      hx-target="#quota-report"
+      hx-swap="outerHTML"
+    >Try again</button>
+  </div>
+
+  {% match vm.summary %}
+    {% when Some with (lead) %}
+    <div class="summary-strip">
+      <div class="summary-item summary-lead">
+        <span class="summary-label">Lightest in {{ lead.window_label }}</span>
+        <div class="summary-value-row">
+          <strong class="summary-model">{{ lead.model }}</strong>
+          <span class="provider-chip">{{ lead.provider }}</span>
+        </div>
+        <span class="summary-meta">{{ lead.rate_label }} per turn · {{ lead.est_turns_label }} · {{ lead.spread_note }}</span>
+      </div>
+      <div class="summary-item">
+        <span class="summary-label">Measured intervals</span>
+        <strong class="summary-figure">{{ vm.total_samples_label }}</strong>
+        <span class="summary-meta">{{ vm.total_turns_label }} total turns observed</span>
+      </div>
+    </div>
+    {% when None %}
+  {% endmatch %}
+
+  <div class="filter-bar">
+    {% if !vm.window_choices.is_empty() %}
+    <div class="control-group">
+      <span class="control-label" id="window-group-label">Quota window</span>
+      <div class="segmented" role="group" aria-labelledby="window-group-label">
+        {% for choice in vm.window_choices %}
+        <a
+          href="{{ choice.url }}"
+          class="seg-item{% if choice.active %} is-active{% endif %}"
+          hx-get="{{ choice.url }}"
+          hx-target="#quota-report"
+          hx-swap="outerHTML"
+          hx-push-url="true"
+          {% if choice.active %}aria-current="true"{% endif %}
+        >{{ choice.label }}</a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if vm.provider_choices.len() > 2 %}
+      {% if vm.show_inline_providers() %}
+      <div class="control-group">
+        <span class="control-label" id="provider-group-label">Provider</span>
+        <div class="segmented" role="group" aria-labelledby="provider-group-label">
+          {% for choice in vm.provider_choices %}
+          <a
+            href="{{ choice.url }}"
+            class="seg-item{% if choice.active %} is-active{% endif %}"
+            hx-get="{{ choice.url }}"
+            hx-target="#quota-report"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+            {% if choice.active %}aria-current="true"{% endif %}
+          >{{ choice.label }}</a>
+          {% endfor %}
+        </div>
+      </div>
+      {% else %}
+      <form
+        class="control-group"
+        method="get"
+        action="/quota"
+        hx-get="/quota"
+        hx-target="#quota-report"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+        hx-trigger="change"
+      >
+        <input type="hidden" name="window" value="{{ vm.active_window }}">
+        <input type="hidden" name="sort" value="{{ vm.active_sort }}">
+        <input type="hidden" name="group" value="{{ vm.group_by }}">
+        {% if vm.hide_low %}<input type="hidden" name="hide_low" value="1">{% endif %}
+        <label class="control-label" for="provider-select">Provider</label>
+        <select id="provider-select" name="provider" class="select-control">
+          {% for choice in vm.provider_choices %}
+          <option value="{{ choice.value }}"{% if choice.active %} selected{% endif %}>{{ choice.label }}</option>
+          {% endfor %}
+        </select>
+      </form>
+      {% endif %}
+    {% endif %}
+
+    <div class="control-group">
+      <span class="control-label" id="sort-group-label">Sort chart</span>
+      <div class="segmented" role="group" aria-labelledby="sort-group-label">
+        {% for choice in vm.sort_choices %}
+        <a
+          href="{{ choice.url }}"
+          class="seg-item{% if choice.active %} is-active{% endif %}"
+          hx-get="{{ choice.url }}"
+          hx-target="#quota-report"
+          hx-swap="outerHTML"
+          hx-push-url="true"
+          {% if choice.active %}aria-current="true"{% endif %}
+        >{{ choice.label }}</a>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="control-group control-group-inline">
+      <a
+        href="{{ vm.hide_low_toggle_url }}"
+        class="toggle-chip{% if vm.hide_low %} is-checked{% endif %}"
+        role="switch"
+        aria-checked="{% if vm.hide_low %}true{% else %}false{% endif %}"
+        hx-get="{{ vm.hide_low_toggle_url }}"
+        hx-target="#quota-report"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >
+        <span class="toggle-box" aria-hidden="true"></span>
+        <span>Hide &lt;4 intervals</span>
+      </a>
+
+      {% if vm.has_active_filters %}
+      <a
+        href="{{ vm.clear_filters_url }}"
+        class="clear-link"
+        hx-get="{{ vm.clear_filters_url }}"
+        hx-target="#quota-report"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >Clear filters</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% include "quota/chart.html" %}
+  {% include "quota/table.html" %}
+</div>

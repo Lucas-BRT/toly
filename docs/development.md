@@ -82,7 +82,7 @@ TOLY_SERVER_BIND=127.0.0.1:3000 TOLY_MIRROR_DATA=/tmp/toly-releases \
   TOLY_TELEMETRY_DB=/tmp/toly-telemetry.db cargo run --locked -p toly-server
 ```
 
-The dashboard is at `/`. Telemetry uses `POST /v1/samples`,
+The landing page is at `/` and the quota dashboard is at `/quota`. Telemetry uses `POST /v1/samples`,
 `GET /v1/report.json`, and `GET /v1/weights.json`. The installer and release
 publishing routes use the existing `TOLY_MIRROR_PUBLIC_URL` and
 `TOLY_MIRROR_TOKEN` settings. `GET /health` is the shared health endpoint.
@@ -100,9 +100,12 @@ docker push "$image"
 Configure Dokploy's Docker image provider with the pushed image digest.
 Route traffic to port 3000 and mount persistent storage at `/data`. The
 runtime image serves releases from `/data/releases` and quota samples from
-`/data/carcara.db`. Carcara's existing SQLite schema and sample hashes are
-compatible with the server. Use a SQLite backup snapshot when moving an
-existing database so committed WAL contents are included.
+`/data/toly-metrics.db`. On startup, if `/data/toly-metrics.db` does not exist
+and a legacy `/data/carcara.db` is present, the server runs a SQLite
+`PRAGMA wal_checkpoint(TRUNCATE)` and renames it to `/data/toly-metrics.db`
+automatically. Before upgrading an existing Dokploy deployment, take a backup
+copy of `/data/carcara.db` and remove any explicit `TOLY_TELEMETRY_DB=/data/carcara.db`
+override so the new default path takes effect.
 
 Set `TOLY_TELEMETRY_UPLOAD_TOKEN` on the server to a randomly generated secret
 and give authorized clients the matching token file described in
