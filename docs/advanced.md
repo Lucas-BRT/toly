@@ -210,15 +210,20 @@ after a limit; that failover was removed for now and may come back in a form
 that follows interactive sessions.) What toly does is record the limit, so that
 the **next** run is routed elsewhere.
 
-A limit is detected when all of these are true:
+A limit is detected in two ways:
 
-- the provider CLI exits with a non-zero status;
-- the last 64 KiB of its **standard error** look like a rate limit (HTTP 429 or
-  phrases such as "rate limit", "usage limit" or "quota exceeded" in an error
-  context).
-
-toly then records a cooldown. It lasts as long as the message says, or 5 hours
-if toly cannot read a duration.
+1. **On CLI exit:** when the provider CLI exits with a non-zero status and the
+   last 64 KiB of its **standard error** look like a rate limit (HTTP 429 or
+   phrases such as "rate limit", "usage limit" or "quota exceeded" in an error
+   context). The cooldown lasts as long as the message says, or 5 hours if toly
+   cannot read a duration.
+2. **During an interactive session (with the status line bridge enabled):** when
+   a live status-line reading from Claude Code, Codex, or `agy` reports an
+   exhausted quota window (100% used / 0% left) that has not reset yet. toly
+   immediately records a cooldown until that window's reset time (or 5 hours if
+   none is reported) without ending or switching the running session, and shows
+   a notice in the status bar (`limit reached · resets HH:MM · next run: <id>`,
+   omitting `next run` when no other account is eligible).
 
 A later quota reading removes a detected cooldown when the quota windows that
 cover it all have quota left. For `agy` on its default model, no
@@ -240,10 +245,10 @@ stays until it ends when the model is unknown or not in the account's catalog, o
 when its integration reports no quota. A cooldown saved before this change has no
 model.
 
-Limits worth knowing: detection reads only standard error, so a limit that a CLI
-shows only on standard output or inside its interactive screen (as Claude Code
-and Codex do in their interactive mode) is not seen; and a CLI that exits
-successfully never triggers it.
+Limits worth knowing: exit detection reads only standard error and never fires
+on a CLI that exits successfully. Interactive limit detection requires
+`statusline-enabled` to be on (for Claude Code, Codex, or `agy`), and does not
+apply to CLIs without live status-line quota readings.
 
 `--no-failover` is still accepted by `toly run` and `toly activate` so that
 wrappers and startup files written by older versions keep working; it changes

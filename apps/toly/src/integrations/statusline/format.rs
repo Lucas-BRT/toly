@@ -1,6 +1,6 @@
 //! Unified status line formatting across ANSI hooks, Codex MCP, `OpenCode` and TUI preview.
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use toly_core::{
@@ -55,6 +55,8 @@ const TRUECOLOR_MUTED_RGB: (u8, u8, u8) = (138, 148, 166);
 const TRUECOLOR_SEPARATOR_RGB: (u8, u8, u8) = (82, 91, 107);
 /// Maximum percentage shown on the pre-compaction loading bar before advice triggers.
 const COMPACT_LOADING_MAX_PERCENT: u8 = 99;
+/// Threshold beyond which a limit reset includes the weekday alongside `HH:MM`.
+const RESET_DATE_THRESHOLD_HOURS: i64 = 24;
 
 /// Semantic severity of a quota window, always derived from remaining percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,37 @@ impl StyledSegment {
             text: text.into(),
             tone,
         }
+    }
+}
+
+/// Live rate-limit notice shown in the status line when an account reaches a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LimitNotice {
+    /// Model bucket that hit the limit (`default` means the whole account).
+    pub(crate) bucket: ModelBucket,
+    /// Instant when the limiting window resets, if reported.
+    pub(crate) resets_at: Option<DateTime<Utc>>,
+    /// Next account routing would select right now, if any.
+    pub(crate) next_account: Option<AccountId>,
+}
+
+impl LimitNotice {
+    /// Renders the notice text, e.g. `limit reached · resets 15:00 · next run: alt`.
+    #[must_use]
+    pub(crate) fn format_text(&self, now: DateTime<Utc>) -> String {
+        let mut parts = Vec::with_capacity(3);
+        if self.bucket == ModelBucket::default_bucket() {
+            parts.push("limit reached".to_owned());
+        } else {
+            parts.push(format!("{} limit reached", self.bucket));
+        }
+        if let Some(resets_at) = self.resets_at.filter(|ts| *ts > now) {
+            parts.push(format_limit_reset(resets_at, now));
+        }
+        if let Some(next) = &self.next_account {
+            parts.push(format!("next run: {next}"));
+        }
+        parts.join(" · ")
     }
 }
 
@@ -170,12 +203,13 @@ impl StatusLineModel {
         settings: StatuslineSettings,
         now: DateTime<Utc>,
     ) -> Self {
+        let profile = ModelTelemetryProfile::default();
         Self::build_with_profile(
             account,
             coat,
             windows,
-            telemetry,
-            &ModelTelemetryProfile::default(),
+            telemetry.map(|session| (session, &profile)),
+            None,
             settings,
             now,
         )
@@ -187,8 +221,8 @@ impl StatusLineModel {
         account: &AccountId,
         coat: Rgb,
         windows: &[QuotaWindow],
-        telemetry: Option<&SessionTelemetrySummary>,
-        profile: &ModelTelemetryProfile,
+        telemetry: Option<(&SessionTelemetrySummary, &ModelTelemetryProfile)>,
+        limit: Option<&LimitNotice>,
         settings: StatuslineSettings,
         now: DateTime<Utc>,
     ) -> Self {
@@ -244,10 +278,23 @@ impl StatusLineModel {
             ));
         }
 
+        if let Some(notice) = limit {
+            push_limit_notice(
+                notice,
+                settings.color,
+                group_sep,
+                sep_tone,
+                now,
+                &mut segments,
+                &mut compact_segments,
+                &mut sidebar_lines,
+            );
+        }
+
         let effective_metrics = settings.effective_telemetry_metrics();
 
         if effective_metrics.any_session_metric_enabled()
-            && let Some(session) = telemetry
+            && let Some((session, profile)) = telemetry
             && session.turns > 0
         {
             let telemetry_segs =
@@ -269,7 +316,7 @@ impl StatusLineModel {
         }
 
         if effective_metrics.compact_warning.enabled
-            && let Some(session) = telemetry
+            && let Some((session, profile)) = telemetry
             && let Some((warn_seg, compact_warn_seg)) = Self::compact_warning_segments(
                 session,
                 profile,
@@ -694,6 +741,39 @@ fn direction_label(direction: StatuslineDirection) -> &'static str {
     match direction {
         StatuslineDirection::Remaining => "left",
         StatuslineDirection::Used => "used",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_limit_notice(
+    notice: &LimitNotice,
+    color: StatuslineColor,
+    group_sep: &str,
+    sep_tone: SegmentTone,
+    now: DateTime<Utc>,
+    segments: &mut Vec<StyledSegment>,
+    compact_segments: &mut Vec<StyledSegment>,
+    sidebar_lines: &mut Vec<Vec<StyledSegment>>,
+) {
+    let tone = if color == StatuslineColor::None {
+        SegmentTone::Plain
+    } else {
+        SegmentTone::Critical
+    };
+    let text = notice.format_text(now);
+    segments.push(StyledSegment::new(group_sep, sep_tone));
+    segments.push(StyledSegment::new(text.clone(), tone));
+    compact_segments.push(StyledSegment::new("·", sep_tone));
+    compact_segments.push(StyledSegment::new(text.clone(), tone));
+    sidebar_lines.push(vec![StyledSegment::new(text, tone)]);
+}
+
+fn format_limit_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let local = resets_at.with_timezone(&Local);
+    if resets_at.signed_duration_since(now) >= TimeDelta::hours(RESET_DATE_THRESHOLD_HOURS) {
+        format!("resets {}", local.format("%a %H:%M"))
+    } else {
+        format!("resets {}", local.format("%H:%M"))
     }
 }
 
@@ -1207,8 +1287,8 @@ mod tests {
             &account,
             coat,
             &[],
-            Some(&one_turn),
-            &profile,
+            Some((&one_turn, &profile)),
+            None,
             StatuslineSettings {
                 enabled: true,
                 show_compact_warning: true,
@@ -1224,8 +1304,8 @@ mod tests {
             &account,
             coat,
             &[],
-            Some(&one_turn),
-            &profile,
+            Some((&one_turn, &profile)),
+            None,
             StatuslineSettings {
                 enabled: true,
                 show_compact_warning: true,
@@ -1246,8 +1326,8 @@ mod tests {
             &account,
             coat,
             &[],
-            Some(&strong),
-            &profile,
+            Some((&strong, &profile)),
+            None,
             StatuslineSettings {
                 enabled: true,
                 show_compact_warning: true,
@@ -1273,8 +1353,8 @@ mod tests {
             &account,
             coat,
             &[],
-            Some(&strong),
-            &profile,
+            Some((&strong, &profile)),
+            None,
             StatuslineSettings {
                 enabled: true,
                 show_compact_warning: true,
@@ -1529,8 +1609,8 @@ mod tests {
                 &account,
                 coat,
                 &windows,
-                session_storage.as_ref(),
-                &profile,
+                session_storage.as_ref().map(|session| (session, &profile)),
+                None,
                 settings,
                 now,
             );
@@ -1643,5 +1723,42 @@ mod tests {
                 proptest::prop_assert!(!mono.contains("compact skipped:"), "{mono}");
             }
         }
+    }
+
+    #[test]
+    fn limit_notice_formats_reset_next_account_and_named_bucket() {
+        let now = DateTime::parse_from_rfc3339("2026-12-06T12:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let soon = now + TimeDelta::hours(3);
+        let far = now + TimeDelta::hours(30);
+        let notice = LimitNotice {
+            bucket: ModelBucket::default_bucket(),
+            resets_at: Some(soon),
+            next_account: Some("claude-alt".parse().expect("id")),
+        };
+        let expected_soon = soon.with_timezone(&Local).format("%H:%M").to_string();
+        assert_eq!(
+            notice.format_text(now),
+            format!("limit reached · resets {expected_soon} · next run: claude-alt")
+        );
+
+        let named = LimitNotice {
+            bucket: "claude".parse().expect("bucket"),
+            resets_at: Some(far),
+            next_account: None,
+        };
+        let expected_far = far.with_timezone(&Local).format("%a %H:%M").to_string();
+        assert_eq!(
+            named.format_text(now),
+            format!("claude limit reached · resets {expected_far}")
+        );
+
+        let expired = LimitNotice {
+            bucket: ModelBucket::default_bucket(),
+            resets_at: Some(now - TimeDelta::seconds(1)),
+            next_account: None,
+        };
+        assert_eq!(expired.format_text(now), "limit reached");
     }
 }

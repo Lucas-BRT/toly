@@ -2,8 +2,8 @@
 
 use super::format::{StatusLineModel, account_coat_rgb};
 use super::{
-    SessionScope, apply_model_compaction_advice, effective_statusline_for_account, record,
-    scoped_session_telemetry,
+    SessionScope, apply_model_compaction_advice, effective_statusline_for_account, limit_notice,
+    record, scoped_session_telemetry,
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -12,7 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use toly_core::{AccountConfig, AccountId, ProviderKind, QuotaWindow};
 use toly_providers::AdapterRegistry;
-use toly_store::{AppConfig, RuntimeState, XdgPaths};
+use toly_store::{AppConfig, XdgPaths};
 use toly_usage::{CodexStatusLine, parse_codex_statusline};
 
 /// Hidden command Codex runs as its MCP status line provider.
@@ -209,6 +209,7 @@ fn render_and_record(
     state: &Value,
     started_at: Option<DateTime<Utc>>,
 ) -> Value {
+    let now = Utc::now();
     let live_windows = parse_codex_statusline(state);
     let config = AppConfig::load(&paths.config_file).unwrap_or_default();
     let mut settings = effective_statusline_for_account(&config, account, ProviderKind::Codex);
@@ -220,9 +221,15 @@ fn render_and_record(
             "children": []
         });
     }
-    if !live_windows.is_empty() {
-        match record(&paths.state_file, account, live_windows.clone()) {
-            Ok(true) => {
+    let runtime = match record(
+        &paths.state_file,
+        account,
+        ProviderKind::Codex,
+        &live_windows,
+        now,
+    ) {
+        Ok(outcome) => {
+            if outcome.changed {
                 let _ = crate::ops::telemetry::collect_telemetry_for(
                     &config,
                     paths,
@@ -230,17 +237,18 @@ fn render_and_record(
                     crate::ops::telemetry::default_max_sessions(),
                 );
             }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::debug!(%account, %error, "codex status line quota not saved");
-            }
+            Some(outcome.state)
         }
-    }
+        Err(error) => {
+            tracing::debug!(%account, %error, "codex status line quota not saved");
+            None
+        }
+    };
 
     let windows: Vec<QuotaWindow> = if live_windows.is_empty() {
-        RuntimeState::load(&paths.state_file)
-            .ok()
-            .and_then(|runtime| runtime.status_for(account).map(|s| s.windows.clone()))
+        runtime
+            .as_ref()
+            .and_then(|rt| rt.status_for(account).map(|s| s.windows.clone()))
             .unwrap_or_default()
     } else {
         live_windows
@@ -272,14 +280,26 @@ fn render_and_record(
     let model_profile = config
         .autocompact
         .resolve_model_profile(ProviderKind::Codex, model_name);
+    let notice_windows = runtime
+        .as_ref()
+        .and_then(|rt| rt.status_for(account))
+        .map_or(windows.as_slice(), |status| status.windows.as_slice());
+    let notice = limit_notice(
+        &config,
+        runtime.as_ref(),
+        account,
+        ProviderKind::Codex,
+        notice_windows,
+        now,
+    );
     let model = StatusLineModel::build_with_profile(
         account,
         coat,
         &windows,
-        telemetry.as_ref(),
-        &model_profile,
+        telemetry.as_ref().map(|session| (session, &model_profile)),
+        notice.as_ref(),
         settings,
-        Utc::now(),
+        now,
     );
     build_ui_tree(&paths.home_dir, state, &model)
 }
@@ -348,6 +368,7 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use tempfile::TempDir;
+    use toly_store::RuntimeState;
 
     #[test]
     fn mcp_server_advertises_entrypoint_renders_tree_and_records_quota() {
@@ -558,5 +579,77 @@ mod tests {
         let resumed_tree = render_and_record(&account, &paths, &resumed_state, Some(started_at));
         let resumed_serialized = resumed_tree.to_string();
         assert!(resumed_serialized.contains("192k"), "{resumed_serialized}");
+    }
+
+    #[test]
+    fn exhausted_codex_statusline_records_cooldown_once_and_renders_notice() {
+        use chrono::TimeDelta;
+        use std::os::unix::fs::MetadataExt;
+        use toly_core::ModelBucket;
+
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let primary: AccountId = "codex-work".parse().expect("id");
+        let backup: AccountId = "codex-alt".parse().expect("id");
+        let config = AppConfig {
+            accounts: vec![
+                AccountConfig::new(
+                    primary.clone(),
+                    ProviderKind::Codex,
+                    "Codex Work".parse().expect("label"),
+                ),
+                AccountConfig::new(
+                    backup,
+                    ProviderKind::Codex,
+                    "Codex Alt".parse().expect("label"),
+                ),
+            ],
+            statusline_bridge: true,
+            ..AppConfig::default()
+        };
+        config.save_atomic(&paths.config_file).expect("save config");
+
+        let resets_at = Utc::now() + TimeDelta::hours(2);
+        let state = json!({
+            "account": {
+                "rate_limits": [{
+                    "limit_id": "codex",
+                    "limit_name": null,
+                    "primary_limit": {
+                        "used_percent": 100.0,
+                        "window_minutes": 300,
+                        "resets_at": resets_at.timestamp()
+                    },
+                    "secondary_limit": {
+                        "used_percent": 30.0,
+                        "window_minutes": 10080,
+                        "resets_at": (Utc::now() + TimeDelta::days(4)).timestamp()
+                    }
+                }]
+            }
+        });
+
+        let tree = render_and_record(&primary, &paths, &state, None);
+        let rendered = tree.to_string();
+        assert!(rendered.contains("limit reached"), "{rendered}");
+        assert!(rendered.contains("next run: codex-alt"), "{rendered}");
+
+        let saved = RuntimeState::load(&paths.state_file).expect("load state");
+        let cooldown = saved
+            .status_for(&primary)
+            .and_then(|status| status.active_cooldown(&ModelBucket::default_bucket(), Utc::now()))
+            .expect("codex cooldown recorded");
+        assert_eq!(cooldown.reason, "detected-rate-limit:codex");
+        assert_eq!(cooldown.resets_at.timestamp(), resets_at.timestamp());
+
+        // Second render with same exhausted snapshot does not rewrite `state.json`.
+        let inode_before = std::fs::metadata(&paths.state_file)
+            .expect("metadata before")
+            .ino();
+        let _ = render_and_record(&primary, &paths, &state, None);
+        let inode_after = std::fs::metadata(&paths.state_file)
+            .expect("metadata after")
+            .ino();
+        assert_eq!(inode_before, inode_after);
     }
 }

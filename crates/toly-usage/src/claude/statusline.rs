@@ -136,9 +136,11 @@ pub fn parse_claude_statusline(input: &Value) -> Vec<QuotaWindow> {
         .filter(|(key, ..)| STATUSLINE_METERS.contains(key))
         .filter_map(|(key, label, _)| {
             let meter = &limits[*key];
-            let used = meter["used_percentage"].as_f64()?;
+            let used = meter["used_percentage"]
+                .as_f64()
+                .filter(|used| used.is_finite() && *used >= 0.0)?;
             let resets_at = chrono::DateTime::from_timestamp(meter["resets_at"].as_i64()?, 0)?;
-            let left = percent_left(f64::from(MAX_REMAINING_PERCENT) - used).ok()?;
+            let left = percent_left((f64::from(MAX_REMAINING_PERCENT) - used).max(0.0)).ok()?;
             Some(QuotaWindow {
                 window_name: (*label).to_owned(),
                 bucket: ModelBucket::default_bucket(),
@@ -270,9 +272,19 @@ mod tests {
         for absent in [
             json!({}),
             json!({"rate_limits": {"five_hour": {"used_percentage": 5}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": -1, "resets_at": 1_798_876_800}}}),
         ] {
             assert_eq!(parse_claude_statusline(&absent), Vec::new());
         }
+
+        let exhausted = json!({"rate_limits": {
+            "five_hour": {"used_percentage": 100, "resets_at": 1_798_876_800},
+            "seven_day": {"used_percentage": 104.5, "resets_at": 1_799_481_600}
+        }});
+        let clamped = parse_claude_statusline(&exhausted);
+        assert_eq!(clamped.len(), 2);
+        assert_eq!(clamped[0].remaining.map(RemainingPercent::value), Some(0));
+        assert_eq!(clamped[1].remaining.map(RemainingPercent::value), Some(0));
     }
 
     #[test]

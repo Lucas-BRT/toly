@@ -39,7 +39,7 @@ impl WindowState {
 }
 
 /// Largest difference between two reports of one reset time: sources round it differently.
-const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
+pub(in crate::quota) const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
 
 /// Names providers give the five hour window: `agy`, `codex` in minutes, and `OpenCode`
 /// Go. The `claude` label is matched by its start.

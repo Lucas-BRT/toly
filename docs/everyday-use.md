@@ -378,6 +378,10 @@ Copilot CLI has no status bar hook.
 - Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
   percentage is `left` or `used` and, with `statusline-reset on`, shows
   `(resets in ...)`.
+- When a live reading hits a usage limit (0% left / 100% used), toly records a
+  cooldown immediately without interrupting the session and shows
+  `limit reached · resets HH:MM · next run: <id>` in the status bar (omitting
+  `next run` when no other account is eligible).
 - Optional session telemetry (`statusline-telemetry on`) uses plain labels:
   `cache`, `context`, `turns`, and `cost`.
 - When `autocompact` is `observe` or `adaptive`, all status bar providers show

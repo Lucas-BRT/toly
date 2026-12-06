@@ -5,7 +5,7 @@ mod codex;
 pub(crate) mod format;
 
 pub(crate) use codex::{CODEX_COMMAND_NAME, CodexStatusline, codex_profile_line};
-use format::{StatusLineModel, account_coat_rgb};
+use format::{LimitNotice, StatusLineModel, account_coat_rgb};
 use toly_mascot::ColorMode;
 
 use anyhow::{Context, Result};
@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use toly_core::{AccountConfig, AccountId, ProviderKind, QuotaWindow};
+use toly_core::{AccountConfig, AccountId, AccountRouter, ModelBucket, ProviderKind, QuotaWindow};
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 use toly_usage::{AgyStatusLine, parse_agy_statusline, parse_claude_statusline};
@@ -206,9 +206,46 @@ impl Statusline {
             .find(|account| account.id == self.account)
             .and_then(|account| Some((account, Report::read(&paths, account, &input)?)))
             .with_context(|| format!("no status line for account '{}'", self.account))?;
+        let now = Utc::now();
+        let mut recorded = false;
+        let (changed, state) = if config.effective_statusline().enabled_for(account.provider) {
+            match record(
+                &paths.state_file,
+                &account.id,
+                account.provider,
+                &report.windows,
+                now,
+            ) {
+                Ok(outcome) => {
+                    recorded = true;
+                    (outcome.changed, Some(outcome.state))
+                }
+                Err(error) => {
+                    tracing::debug!(account = %account.id, %error, "status line quota not saved");
+                    (false, None)
+                }
+            }
+        } else {
+            let state = report
+                .windows
+                .iter()
+                .any(|window| window.is_exhausted_at(now))
+                .then(|| RuntimeState::load(&paths.state_file).ok())
+                .flatten();
+            (false, state)
+        };
         let code = if let Some(command) = &report.users_command {
             show(command, &input)?
         } else {
+            let notice_windows = recorded
+                .then(|| {
+                    state
+                        .as_ref()
+                        .and_then(|runtime| runtime.status_for(&account.id))
+                        .map(|status| status.windows.as_slice())
+                })
+                .flatten()
+                .unwrap_or(&report.windows);
             writeln!(
                 out,
                 "{}",
@@ -217,26 +254,21 @@ impl Statusline {
                     &config,
                     account,
                     &report.windows,
-                    report.scope(session_started_at_from_env())
+                    notice_windows,
+                    report.scope(session_started_at_from_env()),
+                    state.as_ref(),
+                    now,
                 )
             )?;
             0
         };
-        if config.effective_statusline().enabled_for(account.provider) {
-            match record(&paths.state_file, &account.id, report.windows) {
-                Ok(true) => {
-                    let _ = crate::ops::telemetry::collect_telemetry_for(
-                        &config,
-                        &paths,
-                        Some(&account.id),
-                        crate::ops::telemetry::default_max_sessions(),
-                    );
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::debug!(account = %account.id, %error, "status line quota not saved");
-                }
-            }
+        if changed {
+            let _ = crate::ops::telemetry::collect_telemetry_for(
+                &config,
+                &paths,
+                Some(&account.id),
+                crate::ops::telemetry::default_max_sessions(),
+            );
         }
         Ok(code)
     }
@@ -289,9 +321,14 @@ impl StatuslineJson {
             )?;
             return Ok(());
         }
-        let windows = RuntimeState::load(&state_file)
-            .ok()
-            .and_then(|state| state.status_for(&account.id).map(|s| s.windows.clone()))
+        let now = Utc::now();
+        let state = RuntimeState::load(&state_file).ok();
+        let windows = state
+            .as_ref()
+            .and_then(|s| {
+                s.status_for(&account.id)
+                    .map(|status| status.windows.clone())
+            })
             .unwrap_or_default();
         let coat = account_coat_rgb(&config, &account.id, account.provider);
         let paths = XdgPaths::from_env().ok();
@@ -318,14 +355,22 @@ impl StatuslineJson {
         let model_profile = config
             .autocompact
             .resolve_model_profile(account.provider, model_name);
+        let notice = limit_notice(
+            &config,
+            state.as_ref(),
+            &account.id,
+            account.provider,
+            &windows,
+            now,
+        );
         let model = StatusLineModel::build_with_profile(
             &account.id,
             coat,
             &windows,
-            telemetry.as_ref(),
-            &model_profile,
+            telemetry.as_ref().map(|session| (session, &model_profile)),
+            notice.as_ref(),
             settings,
-            Utc::now(),
+            now,
         );
         serde_json::to_writer(&mut *out, &model.render_json_payload())?;
         writeln!(out)?;
@@ -506,13 +551,84 @@ pub(super) fn apply_model_compaction_advice(
     }
 }
 
+/// Computes a live rate-limit notice when the active account is exhausted or under a
+/// detected cooldown, along with the next account routing would choose right now.
+pub(super) fn limit_notice(
+    config: &AppConfig,
+    state: Option<&RuntimeState>,
+    account: &AccountId,
+    provider: ProviderKind,
+    windows: &[QuotaWindow],
+    now: DateTime<Utc>,
+) -> Option<LimitNotice> {
+    let exhausted: Vec<&QuotaWindow> = windows
+        .iter()
+        .filter(|window| window.is_exhausted_at(now))
+        .collect();
+    let default_bucket = ModelBucket::default_bucket();
+    let (bucket, resets_at) = if exhausted.is_empty() {
+        let cooldown = state
+            .and_then(|runtime| runtime.status_for(account))
+            .and_then(|status| status.active_cooldown(&default_bucket, now))
+            .filter(|entry| entry.is_detected())?;
+        (default_bucket, Some(cooldown.resets_at))
+    } else {
+        let default_exhausted: Vec<&QuotaWindow> = exhausted
+            .iter()
+            .copied()
+            .filter(|window| window.bucket == default_bucket)
+            .collect();
+        if default_exhausted.is_empty() {
+            let first_bucket = &exhausted[0].bucket;
+            let same_bucket = exhausted
+                .iter()
+                .all(|window| &window.bucket == first_bucket);
+            let bucket = if same_bucket {
+                first_bucket.clone()
+            } else {
+                default_bucket
+            };
+            let resets_at = exhausted.iter().filter_map(|window| window.resets_at).max();
+            (bucket, resets_at)
+        } else {
+            let resets_at = default_exhausted
+                .iter()
+                .filter_map(|window| window.resets_at)
+                .max();
+            (default_bucket, resets_at)
+        }
+    };
+
+    let others: Vec<AccountConfig> = config
+        .accounts
+        .iter()
+        .filter(|candidate| &candidate.id != account)
+        .cloned()
+        .collect();
+    let statuses = state.map_or(&[][..], |runtime| runtime.statuses.as_slice());
+    let next_account = AccountRouter::new(config.default_policy)
+        .select(&others, statuses, provider, &bucket, now)
+        .ok()
+        .map(|selected| selected.id.clone());
+
+    Some(LimitNotice {
+        bucket,
+        resets_at,
+        next_account,
+    })
+}
+
 /// What is shown when the user has no status line of their own.
+#[allow(clippy::too_many_arguments)]
 fn own_line(
     paths: &XdgPaths,
     config: &AppConfig,
     account: &AccountConfig,
     windows: &[QuotaWindow],
+    notice_windows: &[QuotaWindow],
     scope: SessionScope<'_>,
+    state: Option<&RuntimeState>,
+    now: DateTime<Utc>,
 ) -> String {
     let mut settings = effective_statusline_for_account(config, &account.id, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
@@ -528,52 +644,74 @@ fn own_line(
     let model_profile = config
         .autocompact
         .resolve_model_profile(account.provider, model_name);
+    let notice = limit_notice(
+        config,
+        state,
+        &account.id,
+        account.provider,
+        notice_windows,
+        now,
+    );
     let model = StatusLineModel::build_with_profile(
         &account.id,
         coat,
         windows,
-        telemetry.as_ref(),
-        &model_profile,
+        telemetry.as_ref().map(|session| (session, &model_profile)),
+        notice.as_ref(),
         settings,
-        Utc::now(),
+        now,
     );
     let mode = ColorMode::detect(|name| std::env::var_os(name));
     model.render_ansi(mode)
 }
 
-/// Saves what moved forward, without writing when nothing did.
+/// Outcome of applying a live status-line reading against `state.json`.
+pub(super) struct RecordOutcome {
+    /// Whether `state.json` was written (window moved forward or cooldown recorded).
+    pub(super) changed: bool,
+    /// Latest runtime state after applying the reading.
+    pub(super) state: RuntimeState,
+}
+
+/// Saves what moved forward (and any new exhausted-window cooldown), without writing when
+/// nothing changed.
 pub(super) fn record(
     state_file: &Path,
     account: &AccountId,
-    windows: Vec<QuotaWindow>,
-) -> Result<bool> {
-    if windows.is_empty() {
-        return Ok(false);
-    }
-    let now = Utc::now();
+    provider: ProviderKind,
+    windows: &[QuotaWindow],
+    now: DateTime<Utc>,
+) -> Result<RecordOutcome> {
     let mut preview = RuntimeState::load(state_file)?;
-    if !preview
-        .status_for_mut(account)
-        .advance_windows(windows.clone(), now)
+    if windows.is_empty()
+        || !preview
+            .status_for_mut(account)
+            .apply_live_windows(provider, windows, now)
     {
-        return Ok(false);
+        return Ok(RecordOutcome {
+            changed: false,
+            state: preview,
+        });
     }
-    RuntimeState::update_locked(state_file, |state| {
-        state.status_for_mut(account).advance_windows(windows, now)
+    let (state, changed) = RuntimeState::update_locked(state_file, |state| {
+        state
+            .status_for_mut(account)
+            .apply_live_windows(provider, windows, now)
     })?;
-    Ok(true)
+    Ok(RecordOutcome { changed, state })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Report, SessionScope, effective_statusline_for, own_line, scoped_session_telemetry,
+        Report, SessionScope, effective_statusline_for, own_line, record, scoped_session_telemetry,
     };
-    use chrono::DateTime;
+    use chrono::{DateTime, Local, TimeDelta};
+    use std::os::unix::fs::MetadataExt;
     use tempfile::TempDir;
-    use toly_core::{AccountConfig, AccountId, AutocompactMode, ProviderKind};
+    use toly_core::{AccountConfig, AccountId, AutocompactMode, ModelBucket, ProviderKind};
     use toly_providers::AdapterRegistry;
-    use toly_store::{AppConfig, StatuslineSettings, XdgPaths};
+    use toly_store::{AppConfig, RuntimeState, StatuslineSettings, XdgPaths};
 
     #[test]
     fn all_statusline_providers_enable_compact_advice_when_autocompact_is_active() {
@@ -673,7 +811,10 @@ mod tests {
             &config,
             &account,
             &report.windows,
+            &report.windows,
             report.scope(Some(started_at)),
+            None,
+            started_at,
         );
         assert!(!line.contains("181k"), "{line}");
         assert!(!line.contains("t=1"), "{line}");
@@ -699,8 +840,219 @@ mod tests {
             &config,
             &account,
             &resumed_report.windows,
+            &resumed_report.windows,
             resumed_report.scope(Some(started_at)),
+            None,
+            started_at,
         );
         assert!(resumed_line.contains("181k"), "{resumed_line}");
+    }
+
+    #[test]
+    fn exhausted_claude_statusline_records_cooldown_and_shows_next_account() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let primary = AccountConfig::new(
+            "claude-work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Claude Work".parse().expect("label"),
+        );
+        let backup = AccountConfig::new(
+            "claude-alt".parse().expect("id"),
+            ProviderKind::Claude,
+            "Claude Alt".parse().expect("label"),
+        );
+        let config = AppConfig {
+            accounts: vec![primary.clone(), backup],
+            statusline_bridge: true,
+            ..AppConfig::default()
+        };
+
+        let now = DateTime::parse_from_rfc3339("2026-12-06T12:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let resets_at = now + TimeDelta::hours(3);
+        let input = serde_json::json!({
+            "rate_limits": {
+                "five_hour": {"used_percentage": 100.0, "resets_at": resets_at.timestamp()},
+                "seven_day": {"used_percentage": 42.0, "resets_at": (now + TimeDelta::days(3)).timestamp()}
+            }
+        });
+        let report =
+            Report::read(&paths, &primary, input.to_string().as_bytes()).expect("claude report");
+
+        let first = record(
+            &paths.state_file,
+            &primary.id,
+            ProviderKind::Claude,
+            &report.windows,
+            now,
+        )
+        .expect("first record");
+        assert!(first.changed);
+        let saved = RuntimeState::load(&paths.state_file).expect("load state");
+        let cooldown = saved
+            .status_for(&primary.id)
+            .and_then(|status| status.active_cooldown(&ModelBucket::default_bucket(), now))
+            .expect("cooldown recorded");
+        assert_eq!(cooldown.resets_at, resets_at);
+        assert_eq!(cooldown.reason, "detected-rate-limit:claude");
+
+        let recorded_windows = &first.state.status_for(&primary.id).expect("status").windows;
+        let expected_reset = format!("resets {}", resets_at.with_timezone(&Local).format("%H:%M"));
+        let line = own_line(
+            &paths,
+            &config,
+            &primary,
+            &report.windows,
+            recorded_windows,
+            SessionScope::default(),
+            Some(&first.state),
+            now,
+        );
+        assert!(
+            line.contains(&format!(
+                "limit reached · {expected_reset} · next run: claude-alt"
+            )),
+            "{line}"
+        );
+
+        let solo_config = AppConfig {
+            accounts: vec![primary.clone()],
+            statusline_bridge: true,
+            ..AppConfig::default()
+        };
+        let solo_line = own_line(
+            &paths,
+            &solo_config,
+            &primary,
+            &report.windows,
+            recorded_windows,
+            SessionScope::default(),
+            Some(&first.state),
+            now,
+        );
+        assert!(
+            solo_line.contains(&format!("limit reached · {expected_reset}")),
+            "{solo_line}"
+        );
+        assert!(!solo_line.contains("next run:"), "{solo_line}");
+    }
+
+    #[test]
+    fn already_recorded_exhausted_statusline_skips_state_write() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let primary = AccountConfig::new(
+            "claude-work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Claude Work".parse().expect("label"),
+        );
+        let now = DateTime::parse_from_rfc3339("2026-12-06T12:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let resets_at = now + TimeDelta::hours(3);
+        let input = serde_json::json!({
+            "rate_limits": {
+                "five_hour": {"used_percentage": 100.0, "resets_at": resets_at.timestamp()}
+            }
+        });
+        let report =
+            Report::read(&paths, &primary, input.to_string().as_bytes()).expect("claude report");
+
+        let first = record(
+            &paths.state_file,
+            &primary.id,
+            ProviderKind::Claude,
+            &report.windows,
+            now,
+        )
+        .expect("first record");
+        assert!(first.changed);
+
+        let inode_before = std::fs::metadata(&paths.state_file)
+            .expect("metadata before")
+            .ino();
+        let second = record(
+            &paths.state_file,
+            &primary.id,
+            ProviderKind::Claude,
+            &report.windows,
+            now,
+        )
+        .expect("second record");
+        assert!(!second.changed);
+        let inode_after = std::fs::metadata(&paths.state_file)
+            .expect("metadata after")
+            .ino();
+        assert_eq!(inode_before, inode_after);
+    }
+
+    #[test]
+    fn exhausted_agy_family_records_bucket_cooldown_and_names_bucket() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let primary = AccountConfig::new(
+            "agy-main".parse().expect("id"),
+            ProviderKind::Agy,
+            "AGY Main".parse().expect("label"),
+        );
+        let backup = AccountConfig::new(
+            "agy-alt".parse().expect("id"),
+            ProviderKind::Agy,
+            "AGY Alt".parse().expect("label"),
+        );
+        let config = AppConfig {
+            accounts: vec![primary.clone(), backup],
+            statusline_bridge: true,
+            ..AppConfig::default()
+        };
+        let now = DateTime::parse_from_rfc3339("2026-12-06T12:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let resets_at = now + TimeDelta::hours(2);
+        let input = serde_json::json!({
+            "quota": {
+                "3p-5h": {"remaining_fraction": 0.0, "reset_time": resets_at.to_rfc3339()},
+                "gemini-5h": {"remaining_fraction": 0.8, "reset_time": resets_at.to_rfc3339()}
+            }
+        });
+        let report =
+            Report::read(&paths, &primary, input.to_string().as_bytes()).expect("agy report");
+
+        let outcome = record(
+            &paths.state_file,
+            &primary.id,
+            ProviderKind::Agy,
+            &report.windows,
+            now,
+        )
+        .expect("record");
+        assert!(outcome.changed);
+        let claude_bucket: ModelBucket = "claude".parse().expect("bucket");
+        let cooldown = outcome
+            .state
+            .status_for(&primary.id)
+            .and_then(|status| status.active_cooldown(&claude_bucket, now))
+            .expect("claude family cooldown");
+        assert_eq!(cooldown.bucket, claude_bucket);
+        assert_eq!(cooldown.reason, "detected-rate-limit:agy");
+
+        let line = own_line(
+            &paths,
+            &config,
+            &primary,
+            &report.windows,
+            &outcome
+                .state
+                .status_for(&primary.id)
+                .expect("status")
+                .windows,
+            SessionScope::default(),
+            Some(&outcome.state),
+            now,
+        );
+        assert!(line.contains("claude limit reached"), "{line}");
+        assert!(line.contains("next run: agy-alt"), "{line}");
     }
 }

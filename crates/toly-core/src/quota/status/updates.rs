@@ -1,11 +1,15 @@
 //! How new facts change what is recorded.
 
-use crate::account::ModelBucket;
-use crate::quota::cooldown::{AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry};
+use crate::account::{ModelBucket, ProviderKind};
+use crate::quota::cooldown::{
+    AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS,
+    PASSIVE_COOLDOWN_REASON_PREFIX,
+};
 use crate::quota::failure::ProbeFailure;
 use crate::quota::status::{AGY_MODEL_FAMILIES, AccountStatus, bucket_covers};
-use crate::quota::window::QuotaWindow;
-use chrono::{DateTime, Utc};
+use crate::quota::window::{QuotaWindow, SAME_RESET_TOLERANCE};
+use chrono::{DateTime, TimeDelta, Utc};
+use std::collections::BTreeMap;
 
 impl AccountStatus {
     /// Records a failed probe.
@@ -129,6 +133,74 @@ impl AccountStatus {
                 && judged.iter().any(|window| among(&advanced, window))
         });
         true
+    }
+
+    /// Applies live status-line `readings`, advancing quota windows and recording detected
+    /// cooldowns for any exhausted, not-yet-reset windows.
+    ///
+    /// Returns `true` if either windows or cooldowns changed.
+    pub fn apply_live_windows(
+        &mut self,
+        provider: ProviderKind,
+        readings: &[QuotaWindow],
+        now: DateTime<Utc>,
+    ) -> bool {
+        let advanced = self.advance_windows(readings.to_vec(), now);
+        let limited = self.record_exhausted_cooldowns(provider, readings, now);
+        advanced || limited
+    }
+
+    /// Records detected cooldowns for exhausted windows present in `readings`.
+    ///
+    /// Inspects the post-update windows in `self.windows` that match `readings`, so stale
+    /// readings rejected by [`Self::advance_windows`] cannot trigger a cooldown. Skips
+    /// buckets already covered by an active cooldown lasting at least as long.
+    pub fn record_exhausted_cooldowns(
+        &mut self,
+        provider: ProviderKind,
+        readings: &[QuotaWindow],
+        now: DateTime<Utc>,
+    ) -> bool {
+        let mut exhausted_by_bucket: BTreeMap<ModelBucket, Option<DateTime<Utc>>> = BTreeMap::new();
+        for window in &self.windows {
+            if !readings
+                .iter()
+                .any(|reading| reading.is_same_window(window))
+                || !window.is_exhausted_at(now)
+            {
+                continue;
+            }
+            exhausted_by_bucket
+                .entry(window.bucket.clone())
+                .and_modify(|latest| {
+                    if let Some(reset) = window.resets_at {
+                        *latest = Some(latest.map_or(reset, |known| known.max(reset)));
+                    }
+                })
+                .or_insert(window.resets_at);
+        }
+        let mut changed = false;
+        for (bucket, reported_reset) in exhausted_by_bucket {
+            let already_covered = self.cooldowns.iter().any(|entry| {
+                entry.bucket == bucket
+                    && entry.is_active(now)
+                    && reported_reset
+                        .is_none_or(|reset| entry.resets_at + SAME_RESET_TOLERANCE >= reset)
+            });
+            if already_covered {
+                continue;
+            }
+            let resets_at = reported_reset
+                .unwrap_or_else(|| now + TimeDelta::seconds(DEFAULT_FALLBACK_COOLDOWN_SECS));
+            self.set_cooldown(CooldownEntry {
+                bucket,
+                resets_at,
+                reason: format!("{PASSIVE_COOLDOWN_REASON_PREFIX}:{provider}"),
+                ran_model: None,
+            });
+            changed = true;
+        }
+        changed
     }
 
     /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
@@ -260,6 +332,51 @@ mod advance_tests {
         status.windows = vec![window("session", 30, None)];
         assert!(!status.advance_windows(vec![window("session", 30, Some(60))], now()));
         assert!(status.advance_windows(vec![window("session", 29, Some(60))], now()));
+    }
+
+    #[test]
+    fn live_windows_record_cooldown_once_and_reject_stale_exhaustion() {
+        let mut status = recorded(vec![window("current session", 25, Some(3600))]);
+        let exhausted = vec![window("current session", 0, Some(3600))];
+
+        assert!(status.apply_live_windows(ProviderKind::Claude, &exhausted, now()));
+        assert_eq!(status.cooldowns.len(), 1);
+        assert_eq!(
+            status.cooldowns[0].reason,
+            format!("{PASSIVE_COOLDOWN_REASON_PREFIX}:claude")
+        );
+        assert_eq!(
+            status.cooldowns[0].resets_at,
+            now() + TimeDelta::seconds(3600)
+        );
+
+        // Same reading again or within reset tolerance does not signal a change.
+        assert!(!status.apply_live_windows(ProviderKind::Claude, &exhausted, now()));
+        let slightly_shifted = vec![window("current session", 0, Some(3630))];
+        assert!(!status.apply_live_windows(ProviderKind::Claude, &slightly_shifted, now()));
+
+        // A second exhausted window with a later reset extends the cooldown.
+        let weekly_exhausted = vec![window("current week (all models)", 0, Some(86_400))];
+        assert!(status.apply_live_windows(ProviderKind::Claude, &weekly_exhausted, now()));
+        assert_eq!(status.cooldowns.len(), 1);
+        assert_eq!(
+            status.cooldowns[0].resets_at,
+            now() + TimeDelta::seconds(86_400)
+        );
+
+        // A stale exhausted reading rejected by `advance_windows` never adds a cooldown.
+        let mut healthy = recorded(vec![window("current session", 80, Some(7200))]);
+        let stale_zero = vec![window("current session", 0, Some(3600))];
+        assert!(!healthy.apply_live_windows(ProviderKind::Claude, &stale_zero, now()));
+        assert_eq!(healthy.cooldowns, Vec::new());
+
+        // Fresh post-reset readings lift the detected cooldown.
+        let reset = vec![
+            window("current session", 100, Some(21_600)),
+            window("current week (all models)", 100, Some(604_800)),
+        ];
+        assert!(status.apply_live_windows(ProviderKind::Claude, &reset, now()));
+        assert_eq!(status.cooldowns, Vec::new());
     }
 }
 
