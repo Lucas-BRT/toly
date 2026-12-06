@@ -10,24 +10,26 @@ description = "Release mirror and quota telemetry server for toly"
 
 [dependencies]
 anyhow.workspace = true
-askama = "0.16.1"
 chrono.workspace = true
-rusqlite.workspace = true
-axum = "0.8.4"
 hex = "0.4.3"
+sqlx.workspace = true
+schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle = "=2.6.1"
-tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
-tower-http = { version = "0.6.4", features = ["cors", "limit", "trace"] }
+tokio = { version = "1.51.1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+topcoat = { git = "https://github.com/tokio-rs/topcoat", rev = "f749336e2e65c4478252ccc5d865486653cdd7ff", features = ["anyhow", "font-fontsource", "icon-iconify", "openapi", "tailwind", "ui"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+tracing-subscriber.workspace = true
 ureq.workspace = true
 
+[build-dependencies]
+topcoat = { git = "https://github.com/tokio-rs/topcoat", rev = "f749336e2e65c4478252ccc5d865486653cdd7ff", default-features = false, features = ["tailwind", "icon-iconify"] }
+
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
-tower = { version = "=0.5.3", features = ["util"] }
 
 [lints]
 workspace = true

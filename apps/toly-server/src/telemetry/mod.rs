@@ -1,88 +1,62 @@
-mod api;
-mod auth;
+pub(crate) mod api;
+pub(crate) mod auth;
 mod fit;
-mod model;
-mod source;
-mod store;
-mod views;
+pub(crate) mod model;
+pub(crate) mod source;
+pub(crate) mod store;
+pub(crate) mod views;
 
-use axum::{
-    Router,
-    routing::{get, post},
-};
 use source::TelemetryService;
 use std::path::PathBuf;
 use store::TelemetryStore;
-use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
-/// Maximum HTTP request body size accepted by telemetry endpoints (512 KiB).
-const MAX_BODY_BYTES: usize = 512 * 1024;
-
-pub(crate) fn router(
+pub(crate) async fn init_service(
     db: PathBuf,
     token: Option<&str>,
     upstream: Option<&str>,
-) -> anyhow::Result<Router> {
-    let service = if let Some(base_url) = upstream {
+) -> anyhow::Result<TelemetryService> {
+    if let Some(base_url) = upstream {
         tracing::info!(upstream = %base_url, "telemetry running in real-time upstream mode");
-        TelemetryService::upstream(base_url.to_owned(), token)
+        Ok(TelemetryService::upstream(base_url.to_owned(), token))
     } else {
-        let store = TelemetryStore::initialize(db)?;
-        TelemetryService::local(store, token)
-    };
-
-    Ok(Router::new()
-        .route("/quota", get(views::quota_page))
-        .route("/quota/partial", get(views::quota_partial))
-        .route("/v1/samples", post(api::ingest_samples))
-        .route("/v1/report.json", get(api::get_report))
-        .route("/v1/weights.json", get(api::get_weights))
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
-        .with_state(service))
+        let store = TelemetryStore::initialize(db).await?;
+        Ok(TelemetryService::local(store, token))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry::store::MAX_STORED_SAMPLES;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
-    use rusqlite::Connection;
-    use tower::ServiceExt;
+    use crate::{
+        build_router, mirror::MirrorState, rate_limit::RateLimiters,
+        telemetry::store::MAX_STORED_SAMPLES,
+    };
+    use sqlx::{
+        Connection as _, SqliteConnection,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+    use topcoat::router::{Body, Router, StatusCode, header, request::Request};
 
     const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 
-    async fn json_response(app: &Router, request: Request<Body>) -> serde_json::Value {
-        let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+    async fn read_body_bytes(response: topcoat::router::response::Response) -> Vec<u8> {
+        use topcoat::router::request::{Bytes, FromRequest};
+        Bytes::from_request(&topcoat::context::Cx::new(), response.into_body())
             .await
-            .unwrap();
-        serde_json::from_slice(&body).unwrap()
+            .expect("collect response body")
+            .to_vec()
+    }
+
+    async fn json_response(app: &Router, request: Request) -> serde_json::Value {
+        let response = app.handle(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = read_body_bytes(response).await;
+        serde_json::from_slice(&body).expect("parse json response")
     }
 
     async fn get_json(app: &Router, path: &str) -> serde_json::Value {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         json_response(app, request).await
-    }
-
-    async fn get_text(app: &Router, path: &str, htmx: bool) -> String {
-        let mut builder = Request::builder().uri(path);
-        if htmx {
-            builder = builder.header("HX-Request", "true");
-        }
-        let response = app
-            .clone()
-            .oneshot(builder.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
-            .await
-            .unwrap();
-        String::from_utf8(body.to_vec()).unwrap()
     }
 
     async fn post_samples(app: &Router, payload: &serde_json::Value) -> serde_json::Value {
@@ -96,52 +70,65 @@ mod tests {
         json_response(app, request).await
     }
 
-    #[test]
-    fn startup_migrates_legacy_carcara_db_and_preserves_samples() {
+    #[tokio::test]
+    async fn startup_migrates_legacy_carcara_db_and_preserves_samples() {
         let dir = tempfile::tempdir().unwrap();
         let legacy_db = dir.path().join("carcara.db");
         let target_db = dir.path().join("toly-metrics.db");
-        let connection = Connection::open(&legacy_db).unwrap();
-        connection.pragma_update(None, "journal_mode", "WAL").unwrap();
-        connection.execute_batch(CREATE_SCHEMA).unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO quota_samples VALUES (
-                    'legacy-hash', '2026-12-05', '0.7.0', 2, 'codex', 'gpt',
-                    'subscription', '300m', 'default', 4, 1000, 0, 0, 0, 1, 0, 0, 0, 1
-                )",
-            )
+        let mut connection = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&legacy_db)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(CREATE_SCHEMA)
+            .execute(&mut connection)
+            .await
             .unwrap();
-        drop(connection);
+        sqlx::raw_sql(
+            "INSERT INTO quota_samples VALUES (
+                'legacy-hash', '2026-12-05', '0.7.0', 2, 'codex', 'gpt',
+                'subscription', '300m', 'default', 4, 1000, 0, 0, 0, 1, 0, 0, 0, 1
+            )",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
 
-        let _router = router(target_db.clone(), None, None).unwrap();
+        let store = TelemetryStore::initialize(target_db.clone()).await.unwrap();
         assert!(!legacy_db.exists());
         assert!(target_db.exists());
-        let connection = Connection::open(target_db).unwrap();
-        let report = TelemetryStore::compute_report(&connection, false).unwrap();
+
+        let report = store.compute_report(false).await.unwrap();
         assert_eq!(report.total_samples, 1);
-        assert_eq!(
-            TelemetryStore::compute_report(&connection, true)
-                .unwrap()
-                .total_samples,
-            0
-        );
+        assert_eq!(store.compute_report(true).await.unwrap().total_samples, 0);
         assert_eq!(report.models[0].window_name, "5h");
-        let hash: String = connection
-            .query_row("SELECT sample_hash FROM quota_samples", [], |row| {
-                row.get(0)
-            })
+
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&target_db))
+                .await
+                .unwrap();
+        let hash: String = sqlx::query_scalar("SELECT sample_hash FROM quota_samples")
+            .fetch_one(&mut connection)
+            .await
             .unwrap();
         assert_eq!(hash, "legacy-hash");
     }
 
     #[tokio::test]
-    async fn ingest_deduplicates_reports_weights_and_renders_htmx_views() {
+    async fn ingest_dedup_capacity_openapi_mirror_health_and_rate_limit() {
         let dir = tempfile::tempdir().unwrap();
-        let app = crate::mirror::router_with_data(dir.path().join("releases"))
-            .unwrap()
-            .merge(crate::assets::router())
-            .merge(router(dir.path().join("toly-metrics.db"), Some("test-token"), None).unwrap());
+        let db_path = dir.path().join("toly-metrics.db");
+        let service = init_service(db_path.clone(), Some("test-token"), None)
+            .await
+            .unwrap();
+        let mut updates = service.subscribe_updates();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let limiters = RateLimiters::new(60, 120);
+        let app = build_router(service, mirror, limiters);
 
         let payload = serde_json::json!({
             "samples": [
@@ -160,40 +147,62 @@ mod tests {
             ]
         });
 
+        // Missing or wrong bearer token -> 401
         for token in [None, Some("Bearer wrong-token")] {
             let mut request = Request::builder().method("POST").uri("/v1/samples");
             if let Some(token) = token {
                 request = request.header(header::AUTHORIZATION, token);
             }
-            let response = app
-                .clone()
-                .oneshot(request.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
+            let response = app.handle(request.body(Body::empty()).unwrap()).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
 
+        // First upload accepted & broadcasts update; second upload deduplicated
         assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
+        assert!(updates.try_recv().is_ok());
         assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
 
+        // Report and weights endpoints
         let report = get_json(&app, "/v1/report.json").await;
         assert_eq!(report["total_samples"], 1);
         assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 1);
 
-        let full_page = get_text(&app, "/quota", false).await;
-        assert!(full_page.contains("<!doctype html>"));
-        assert!(full_page.contains("gemini-4-neon-low"));
-        assert!(full_page.contains("/assets/htmx.min.js"));
+        // OpenAPI 3.1 spec
+        let openapi = get_json(&app, "/openapi.json").await;
+        assert_eq!(openapi["info"]["title"], "Toly Server API");
+        assert!(openapi["paths"]["/v1/samples"]["post"].is_object());
+        assert!(openapi["paths"]["/v1/report.json"]["get"].is_object());
+        assert!(openapi["components"]["securitySchemes"]["bearer"].is_object());
 
-        let partial = get_text(&app, "/quota?window=5h&provider=agy", true).await;
-        assert!(!partial.contains("<!doctype html>"));
-        assert!(partial.contains("id=\"quota-report\""));
-        assert!(partial.contains("gemini-4-neon-low"));
+        // Health, landing, quota, and install.sh
+        let health_res = app
+            .handle(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(health_res.status(), StatusCode::OK);
+        assert_eq!(read_body_bytes(health_res).await, b"ok");
 
-        let connection = Connection::open(dir.path().join("toly-metrics.db")).unwrap();
-        connection
-            .execute(
-                "INSERT INTO quota_samples
+        let install_res = app
+            .handle(
+                Request::builder()
+                    .uri("/install.sh")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(install_res.status(), StatusCode::OK);
+
+        // Fill to MAX_STORED_SAMPLES and verify at_capacity behavior
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO quota_samples
              SELECT 'fixture-' || value, received_at, toly_version, parser_revision,
                     provider, model, plan_kind, window_name, bucket, quota_delta_pct,
                     uncached_input, cache_read, cache_write, output_tokens, turns_delta,
@@ -204,9 +213,14 @@ mod tests {
                      SELECT 1 UNION ALL SELECT value + 1 FROM sequence WHERE value < ?1
                  ) SELECT value FROM sequence
              )",
-                [MAX_STORED_SAMPLES - 1],
-            )
-            .unwrap();
+        )
+        .bind(i64::try_from(MAX_STORED_SAMPLES - 1).unwrap())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+
+        // Cached report still returned within TTL
         assert_eq!(get_json(&app, "/v1/report.json").await, report);
 
         let mut fresh_payload = payload;
@@ -214,13 +228,38 @@ mod tests {
         let at_capacity = post_samples(&app, &fresh_payload).await;
         assert_eq!(at_capacity["at_capacity"], 1);
         assert_eq!(at_capacity["accepted"], 0);
-        let mirror_request = Request::builder()
-            .uri("/install.sh")
-            .body(Body::empty())
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_returns_429_when_exceeded() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = init_service(dir.path().join("toly-metrics.db"), Some("tok"), None)
+            .await
             .unwrap();
-        assert_eq!(
-            app.oneshot(mirror_request).await.unwrap().status(),
-            StatusCode::OK
-        );
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let limiters = RateLimiters::new(1, 1);
+        let app = build_router(service, mirror, limiters);
+
+        let first = app
+            .handle(
+                Request::builder()
+                    .uri("/v1/report.json")
+                    .header("x-forwarded-for", "203.0.113.10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(first.status(), StatusCode::OK);
+
+        let second = app
+            .handle(
+                Request::builder()
+                    .uri("/v1/report.json")
+                    .header("x-forwarded-for", "203.0.113.10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

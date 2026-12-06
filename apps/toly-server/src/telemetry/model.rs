@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -16,13 +17,13 @@ const MAX_MODEL_BYTES: usize = 128;
 const MAX_WINDOW_BYTES: usize = 32;
 const MAX_QUOTA_DELTA_PCT: i64 = 100;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
     pub samples: Vec<QuotaSampleIn>,
 }
 
 /// Anonymized numeric quota-drop sample sent by opt-in `toly` clients.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct QuotaSampleIn {
     pub toly_version: String,
     #[serde(default = "default_parser_revision")]
@@ -147,7 +148,7 @@ impl QuotaSampleIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct IngestResponse {
     pub accepted: usize,
     pub duplicates: usize,
@@ -155,7 +156,7 @@ pub struct IngestResponse {
     pub at_capacity: usize,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ModelWeightReport {
     pub provider: String,
     pub model: String,
@@ -173,6 +174,7 @@ pub struct ModelWeightReport {
     pub confidence: String,
 }
 
+#[allow(dead_code)]
 impl ModelWeightReport {
     /// Stable identifier used to preserve open disclosure state across HTMX updates.
     pub fn key(&self) -> String {
@@ -203,7 +205,7 @@ impl ModelWeightReport {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PublicReport {
     pub generated_at: String,
     pub total_samples: usize,
@@ -220,5 +222,92 @@ pub fn confidence_label(samples: usize) -> &'static str {
         "early"
     } else {
         "low"
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn valid_sample_strategy() -> impl Strategy<Value = QuotaSampleIn> {
+        (
+            "[a-z0-9._-]{1,16}",
+            "[a-z0-9._-]{1,32}",
+            prop_oneof![
+                Just("5h".to_owned()),
+                Just("weekly".to_owned()),
+                Just("300m".to_owned())
+            ],
+            1_i64..=100,
+            1_i64..=1_000_000,
+            0_i64..=1_000_000,
+            0_i64..=1_000_000,
+            0_i64..=1_000_000,
+            1_i64..=500,
+            "[0-9T:-]{0,20}",
+        )
+            .prop_map(
+                |(
+                    provider,
+                    model,
+                    window_name,
+                    quota_delta_pct,
+                    uncached_input,
+                    cache_read,
+                    cache_write,
+                    output_tokens,
+                    turns_delta,
+                    interval_key,
+                )| QuotaSampleIn {
+                    toly_version: "0.7.0".to_owned(),
+                    parser_revision: 2,
+                    provider,
+                    model,
+                    plan_kind: "subscription".to_owned(),
+                    window_name,
+                    bucket: "default".to_owned(),
+                    quota_delta_pct,
+                    uncached_input,
+                    cache_read,
+                    cache_write,
+                    output_tokens,
+                    turns_delta,
+                    peak_context_tokens: 0,
+                    cold_miss_turns: 0,
+                    compactions_in_interval: 0,
+                    single_model: true,
+                    interval_key,
+                },
+            )
+    }
+
+    proptest! {
+        #[test]
+        fn valid_samples_always_pass_validation_and_hash_deterministically(
+            sample in valid_sample_strategy()
+        ) {
+            prop_assert!(sample.validate().is_ok());
+            let h1 = sample.dedup_hash();
+            let h2 = sample.dedup_hash();
+            prop_assert_eq!(&h1, &h2);
+            prop_assert_eq!(h1.len(), 64);
+        }
+
+        #[test]
+        fn out_of_range_quota_delta_is_rejected(
+            mut sample in valid_sample_strategy(),
+            bad_delta in prop_oneof![i64::MIN..=0_i64, 101_i64..=i64::MAX],
+        ) {
+            sample.quota_delta_pct = bad_delta;
+            prop_assert!(sample.validate().is_err());
+        }
+
+        #[test]
+        fn normalize_window_is_idempotent_and_canonical(raw in "\\PC{0,32}") {
+            let once = normalize_window(&raw);
+            let twice = normalize_window(&once);
+            prop_assert_eq!(once, twice);
+        }
     }
 }

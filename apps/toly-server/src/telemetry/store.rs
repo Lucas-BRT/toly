@@ -7,7 +7,10 @@ use crate::telemetry::{
 };
 use anyhow::Context;
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
+use sqlx::{
+    Connection as _, SqliteConnection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -19,9 +22,9 @@ const TELEMETRY_DB_FILE: &str = "toly-metrics.db";
 const LEGACY_TELEMETRY_DB_FILE: &str = "carcara.db";
 
 /// Maximum retained rows before fresh uploads are rejected.
-pub(crate) const MAX_STORED_SAMPLES: i64 = 10_000;
+pub(crate) const MAX_STORED_SAMPLES: usize = 10_000;
 /// Total number of newest eligible rows used by each report.
-const MAX_REPORT_SAMPLES: i64 = 1_000;
+const MAX_REPORT_SAMPLES: usize = 1_000;
 /// Threshold below which uncached weight is treated as zero for ratio calculation.
 const RATIO_EPSILON: f64 = 1e-6;
 /// Scale factor converting raw token counts into millions of tokens.
@@ -30,139 +33,131 @@ const TOKENS_PER_MILLION: f64 = 1e6;
 const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 
+type ReportRow = (String, String, String, i64, i64, i64, i64, i64);
+
 /// SQLite-backed store for anonymized quota samples.
 #[derive(Clone)]
 pub(crate) struct TelemetryStore {
-    path: PathBuf,
+    pool: SqlitePool,
 }
 
 impl TelemetryStore {
-    pub(crate) fn initialize(path: PathBuf) -> anyhow::Result<Self> {
+    pub(crate) async fn initialize(path: PathBuf) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .with_context(|| format!("create telemetry directory {}", parent.display()))?;
         }
-        migrate_legacy_db_if_needed(&path)?;
-        let mut connection = Connection::open(&path)
-            .with_context(|| format!("open telemetry database {}", path.display()))?;
-        connection
-            .pragma_update(None, "journal_mode", "WAL")
-            .context("enable telemetry WAL")?;
-        let transaction = connection
-            .transaction()
-            .context("begin telemetry schema setup")?;
-        transaction
-            .execute_batch(CREATE_SCHEMA)
-            .context("create telemetry schema")?;
-        transaction
-            .execute_batch(NORMALIZE_WINDOWS)
-            .context("normalize telemetry windows")?;
-        let has_authenticated = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'authenticated')",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .context("check telemetry schema")?;
-        if !has_authenticated {
-            transaction
-                .execute_batch(
-                    "ALTER TABLE quota_samples ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0",
-                )
-                .context("record authenticated telemetry provenance")?;
-        }
-        transaction.commit().context("commit telemetry schema")?;
-        Ok(Self { path })
+        migrate_legacy_db_if_needed(&path).await?;
+
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePool::connect_with(options)
+            .await
+            .with_context(|| format!("connect SQLite telemetry store at {}", path.display()))?;
+        ensure_sqlite_schema(&pool).await?;
+
+        Ok(Self { pool })
     }
 
-    pub(crate) fn open_read_write(&self) -> rusqlite::Result<Connection> {
-        Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-    }
-
-    pub(crate) fn insert_batch(
-        connection: &mut Connection,
-        batch: &IngestBatch,
-    ) -> rusqlite::Result<IngestResponse> {
+    pub(crate) async fn insert_batch(&self, batch: &IngestBatch) -> anyhow::Result<IngestResponse> {
         let now = Utc::now().to_rfc3339();
         let mut accepted = 0_usize;
         let mut duplicates = 0_usize;
         let mut rejected = 0_usize;
-
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut remaining = MAX_STORED_SAMPLES.saturating_sub(transaction.query_row(
-            "SELECT count(*) FROM quota_samples",
-            [],
-            |row| row.get(0),
-        )?);
         let mut at_capacity = 0_usize;
-        {
-            let mut insert = transaction.prepare(
-                r"
-                INSERT INTO quota_samples (
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("begin telemetry ingest transaction")?;
+        let existing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quota_samples")
+            .fetch_one(&mut *tx)
+            .await
+            .context("count stored quota samples")?;
+        let existing_count = usize::try_from(existing_count).unwrap_or(0);
+        let mut remaining = MAX_STORED_SAMPLES.saturating_sub(existing_count);
+
+        for sample in &batch.samples {
+            if sample.validate().is_err() {
+                rejected += 1;
+                continue;
+            }
+            let hash = sample.dedup_hash();
+            let existing: Option<i64> = sqlx::query_scalar(
+                "SELECT authenticated FROM quota_samples WHERE sample_hash = ?1",
+            )
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("lookup existing quota sample")?;
+
+            match existing {
+                Some(authenticated) if authenticated != 0 => {
+                    duplicates += 1;
+                    continue;
+                }
+                Some(_) => {
+                    sqlx::query("DELETE FROM quota_samples WHERE sample_hash = ?1")
+                        .bind(&hash)
+                        .execute(&mut *tx)
+                        .await
+                        .context("replace unauthenticated quota sample")?;
+                    remaining += 1;
+                }
+                None if remaining == 0 => {
+                    at_capacity += 1;
+                    continue;
+                }
+                None => {}
+            }
+
+            sqlx::query(
+                "INSERT INTO quota_samples (
                     sample_hash, received_at, toly_version, parser_revision,
                     provider, model, plan_kind, window_name, bucket,
                     quota_delta_pct, uncached_input, cache_read, cache_write,
                     output_tokens, turns_delta, peak_context_tokens,
                     cold_miss_turns, compactions_in_interval, single_model, authenticated
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                ",
-            )?;
-            for sample in &batch.samples {
-                if sample.validate().is_err() {
-                    rejected += 1;
-                    continue;
-                }
-                let hash = sample.dedup_hash();
-                match transaction
-                    .query_row(
-                        "SELECT authenticated FROM quota_samples WHERE sample_hash = ?",
-                        [&hash],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .optional()?
-                {
-                    Some(true) => {
-                        duplicates += 1;
-                        continue;
-                    }
-                    Some(false) => {
-                        transaction
-                            .execute("DELETE FROM quota_samples WHERE sample_hash = ?", [&hash])?;
-                        remaining += 1;
-                    }
-                    None if remaining <= 0 => {
-                        at_capacity += 1;
-                        continue;
-                    }
-                    None => {}
-                }
-                insert.execute(params![
-                    &hash,
-                    &now,
-                    sample.toly_version.trim(),
-                    sample.parser_revision,
-                    sample.provider.trim().to_ascii_lowercase(),
-                    sample.model.trim(),
-                    sample.plan_kind.trim().to_ascii_lowercase(),
-                    normalize_window(&sample.window_name),
-                    sample.bucket.trim().to_ascii_lowercase(),
-                    sample.quota_delta_pct,
-                    sample.uncached_input,
-                    sample.cache_read,
-                    sample.cache_write,
-                    sample.output_tokens,
-                    sample.turns_delta,
-                    sample.peak_context_tokens,
-                    sample.cold_miss_turns,
-                    sample.compactions_in_interval,
-                    i64::from(sample.single_model),
-                ])?;
-                remaining -= 1;
-                accepted += 1;
-            }
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+                )",
+            )
+            .bind(&hash)
+            .bind(&now)
+            .bind(sample.toly_version.trim())
+            .bind(sample.parser_revision)
+            .bind(sample.provider.trim().to_ascii_lowercase())
+            .bind(sample.model.trim())
+            .bind(sample.plan_kind.trim().to_ascii_lowercase())
+            .bind(normalize_window(&sample.window_name))
+            .bind(sample.bucket.trim().to_ascii_lowercase())
+            .bind(sample.quota_delta_pct)
+            .bind(sample.uncached_input)
+            .bind(sample.cache_read)
+            .bind(sample.cache_write)
+            .bind(sample.output_tokens)
+            .bind(sample.turns_delta)
+            .bind(sample.peak_context_tokens)
+            .bind(sample.cold_miss_turns)
+            .bind(sample.compactions_in_interval)
+            .bind(i64::from(sample.single_model))
+            .bind(1_i64)
+            .execute(&mut *tx)
+            .await
+            .context("insert quota sample")?;
+
+            remaining = remaining.saturating_sub(1);
+            accepted += 1;
         }
-        transaction.commit()?;
+
+        tx.commit()
+            .await
+            .context("commit telemetry ingest transaction")?;
+
         Ok(IngestResponse {
             accepted,
             duplicates,
@@ -172,33 +167,29 @@ impl TelemetryStore {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    pub(crate) fn compute_report(
-        connection: &Connection,
-        trusted_only: bool,
-    ) -> rusqlite::Result<PublicReport> {
+    pub(crate) async fn compute_report(&self, trusted_only: bool) -> anyhow::Result<PublicReport> {
         type FitGroup = Vec<(FitRow, i64, i64)>;
 
-        let mut query = connection.prepare(
-            "SELECT provider, model, window_name, quota_delta_pct,
-                    uncached_input, cache_read, output_tokens, turns_delta
+        let sql = if trusted_only {
+            "SELECT provider, model, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
              FROM quota_samples
-             WHERE single_model = 1 AND (NOT ? OR authenticated = 1)
-             ORDER BY rowid DESC LIMIT ?",
-        )?;
-        let rows = query
-            .query_map(params![trusted_only, MAX_REPORT_SAMPLES], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+             WHERE single_model = 1 AND authenticated = 1
+             ORDER BY received_at DESC
+             LIMIT ?1"
+        } else {
+            "SELECT provider, model, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
+             FROM quota_samples
+             WHERE single_model = 1
+             ORDER BY received_at DESC
+             LIMIT ?1"
+        };
+
+        let limit = i64::try_from(MAX_REPORT_SAMPLES).unwrap_or(i64::MAX);
+        let rows: Vec<ReportRow> = sqlx::query_as(sql)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .context("query quota samples for report")?;
 
         let mut grouped: BTreeMap<_, FitGroup> = BTreeMap::new();
         let mut total_turns = 0_i64;
@@ -282,7 +273,35 @@ impl TelemetryStore {
     }
 }
 
-fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
+async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await.context("begin telemetry schema setup")?;
+    sqlx::raw_sql(CREATE_SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .context("create telemetry schema")?;
+    sqlx::raw_sql(NORMALIZE_WINDOWS)
+        .execute(&mut *tx)
+        .await
+        .context("normalize telemetry windows")?;
+    let has_authenticated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'authenticated')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry schema")?;
+    if !has_authenticated {
+        sqlx::raw_sql(
+            "ALTER TABLE quota_samples ADD COLUMN authenticated INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *tx)
+        .await
+        .context("record authenticated telemetry provenance")?;
+    }
+    tx.commit().await.context("commit telemetry schema")?;
+    Ok(())
+}
+
+async fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
     if target.exists() || target.file_name() != Some(OsStr::new(TELEMETRY_DB_FILE)) {
         return Ok(());
     }
@@ -291,12 +310,18 @@ fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let connection = Connection::open(&legacy)
+    let options = SqliteConnectOptions::new().filename(&legacy);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
         .with_context(|| format!("open legacy telemetry database {}", legacy.display()))?;
-    connection
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+    sqlx::raw_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+        .execute(&mut connection)
+        .await
         .with_context(|| format!("checkpoint legacy telemetry database {}", legacy.display()))?;
-    drop(connection);
+    connection
+        .close()
+        .await
+        .with_context(|| format!("close legacy telemetry database {}", legacy.display()))?;
 
     fs::rename(&legacy, target).with_context(|| {
         format!(

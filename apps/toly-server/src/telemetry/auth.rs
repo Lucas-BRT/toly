@@ -1,6 +1,6 @@
-use axum::http::{HeaderMap, header};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use topcoat::router::{HeaderMap, header};
 
 /// Constant-time bearer token verifier for telemetry uploads.
 #[derive(Clone, Copy)]

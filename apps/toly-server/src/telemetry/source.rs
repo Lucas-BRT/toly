@@ -3,15 +3,12 @@ use crate::telemetry::{
     model::{IngestBatch, IngestResponse, MAX_BATCH_SIZE, MIN_SAMPLES_FOR_WEIGHTS, PublicReport},
     store::TelemetryStore,
 };
-use axum::{
-    body::Bytes,
-    http::{HeaderMap, StatusCode},
-};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, broadcast};
+use topcoat::router::{HeaderMap, StatusCode};
 
 /// Minimum interval between local SQLite report fits.
 const LOCAL_REPORT_TTL: Duration = Duration::from_secs(60);
@@ -19,14 +16,17 @@ const LOCAL_REPORT_TTL: Duration = Duration::from_secs(60);
 const UPSTREAM_REPORT_TTL: Duration = Duration::from_secs(10);
 /// HTTP timeout when fetching reports from the upstream production API.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(8);
+/// Broadcast channel capacity for live `/quota` subscribers.
+const UPDATE_CHANNEL_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub(crate) struct ReportSnapshot {
     generated: Instant,
     pub(crate) report: PublicReport,
-    pub(crate) report_json: Bytes,
-    pub(crate) weights_json: Bytes,
+    pub(crate) report_json: Vec<u8>,
+    pub(crate) weights_json: Vec<u8>,
     pub(crate) stale: bool,
+    #[allow(dead_code)]
     pub(crate) upstream_live: bool,
 }
 
@@ -44,27 +44,38 @@ pub(crate) struct TelemetryService {
     token: Option<UploadToken>,
     upload: Arc<Semaphore>,
     snapshot: Arc<Mutex<Option<ReportSnapshot>>>,
+    updates: broadcast::Sender<()>,
 }
 
 impl TelemetryService {
     pub(crate) fn local(store: TelemetryStore, token: Option<&str>) -> Self {
+        let (updates, _) = broadcast::channel(UPDATE_CHANNEL_CAPACITY);
         Self {
             source: ReportSource::Local(store.clone()),
             store: Some(store),
             token: UploadToken::from_raw(token),
             upload: Arc::new(Semaphore::new(1)),
             snapshot: Arc::new(Mutex::new(None)),
+            updates,
         }
     }
 
     pub(crate) fn upstream(base_url: String, token: Option<&str>) -> Self {
+        let (updates, _) = broadcast::channel(UPDATE_CHANNEL_CAPACITY);
         Self {
             source: ReportSource::Upstream { base_url },
             store: None,
             token: UploadToken::from_raw(token),
             upload: Arc::new(Semaphore::new(1)),
             snapshot: Arc::new(Mutex::new(None)),
+            updates,
         }
+    }
+
+    /// Subscribes to live notifications emitted whenever new telemetry samples are accepted.
+    #[allow(dead_code)]
+    pub(crate) fn subscribe_updates(&self) -> broadcast::Receiver<()> {
+        self.updates.subscribe()
     }
 
     pub(crate) async fn snapshot(&self, force_refresh: bool) -> Result<ReportSnapshot, StatusCode> {
@@ -85,17 +96,10 @@ impl TelemetryService {
 
         match &self.source {
             ReportSource::Local(store) => {
-                let store = store.clone();
-                let next = tokio::task::spawn_blocking(move || build_local_snapshot(&store))
-                    .await
-                    .map_err(|error| {
-                        tracing::error!(%error, "telemetry snapshot task failed");
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    })?
-                    .map_err(|error| {
-                        tracing::error!(%error, "telemetry snapshot query failed");
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    })?;
+                let next = build_local_snapshot(store).await.map_err(|error| {
+                    tracing::error!(%error, "telemetry snapshot query failed");
+                    StatusCode::INTERNAL_SERVER_ERROR
+                })?;
                 Ok(cache.insert(next).clone())
             }
             ReportSource::Upstream { base_url } => {
@@ -149,37 +153,26 @@ impl TelemetryService {
                 format!("batch exceeds max {MAX_BATCH_SIZE} samples"),
             ));
         }
-        let permit = Arc::clone(&self.upload)
+        let _permit = Arc::clone(&self.upload)
             .try_acquire_owned()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
-        let response = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let mut connection = store.open_read_write()?;
-            TelemetryStore::insert_batch(&mut connection, &batch)
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "telemetry ingest task failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "telemetry database unavailable".to_owned(),
-            )
-        })?
-        .map_err(|error| {
+        let response = store.insert_batch(&batch).await.map_err(|error| {
             tracing::error!(%error, "telemetry ingest write failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "telemetry database unavailable".to_owned(),
             )
         })?;
+        if response.accepted > 0 {
+            let _ = self.updates.send(());
+        }
         Ok(response)
     }
 }
 
-fn build_local_snapshot(store: &TelemetryStore) -> anyhow::Result<ReportSnapshot> {
-    let connection = store.open_read_write()?;
-    let report = TelemetryStore::compute_report(&connection, false)?;
-    let mut weights = TelemetryStore::compute_report(&connection, true)?;
+async fn build_local_snapshot(store: &TelemetryStore) -> anyhow::Result<ReportSnapshot> {
+    let report = store.compute_report(false).await?;
+    let mut weights = store.compute_report(true).await?;
     weights
         .models
         .retain(|model| model.samples >= MIN_SAMPLES_FOR_WEIGHTS);
@@ -188,8 +181,8 @@ fn build_local_snapshot(store: &TelemetryStore) -> anyhow::Result<ReportSnapshot
     Ok(ReportSnapshot {
         generated: Instant::now(),
         report,
-        report_json: report_json.into(),
-        weights_json: weights_json.into(),
+        report_json,
+        weights_json,
         stale: false,
         upstream_live: false,
     })
@@ -218,8 +211,8 @@ fn fetch_upstream_snapshot(base_url: &str) -> anyhow::Result<ReportSnapshot> {
     Ok(ReportSnapshot {
         generated: Instant::now(),
         report,
-        report_json: report_body.into(),
-        weights_json: weights_body.into(),
+        report_json: report_body,
+        weights_json: weights_body,
         stale: false,
         upstream_live: true,
     })

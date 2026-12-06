@@ -103,12 +103,30 @@ test *args:
 [group('develop')]
 lint:
     cargo fmt --check
+    topcoat fmt --check apps/toly-server/src
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
 # Format the code.
 [group('develop')]
 fmt:
     cargo fmt
+    topcoat fmt apps/toly-server/src
+
+# Run the Topcoat server in dev mode.
+[group('develop')]
+server-dev:
+    cd apps/toly-server && topcoat dev
+
+# Run headless browser E2E checks against the server (skips if Playwright is unavailable).
+[group('develop')]
+server-e2e url="http://127.0.0.1:38746":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v node >/dev/null 2>&1 || ! node -e "import('playwright')" >/dev/null 2>&1; then
+      echo "Skipping browser E2E: node/playwright not available."
+      exit 0
+    fi
+    TOLY_SERVER_URL="{{ url }}" node apps/toly-server/tests/e2e-browser.mjs
 
 # Everything CI checks.
 [group('develop')]

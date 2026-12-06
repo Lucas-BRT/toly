@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@source "./src/**/*.rs";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Geist", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+}
+
+:root,
+.dark {
+  --background: #0b0c0e;
+  --foreground: #eceae4;
+  --card: #111316;
+  --card-foreground: #eceae4;
+  --popover: #111316;
+  --popover-foreground: #eceae4;
+  --muted-foreground: #8b8d93;
+  --primary: #d9b98e;
+  --primary-foreground: #0b0c0e;
+  --accent: #a8825c;
+  --destructive: #d46a6a;
+  --destructive-foreground: #0b0c0e;
+  --border: #22252a;
+  --ring: #d9b98e;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 0 #0000;
+}
+
+@layer base {
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+}
+
+th[aria-sort="ascending"] .sort-indicator::after {
+  content: " ↑";
+}
+
+th[aria-sort="descending"] .sort-indicator::after {
+  content: " ↓";
+}

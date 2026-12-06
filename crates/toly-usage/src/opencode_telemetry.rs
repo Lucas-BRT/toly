@@ -1,8 +1,8 @@
 //! Direct read-only SQLite telemetry reader for `OpenCode` (`opencode.db`).
 
 use chrono::DateTime;
-use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
+use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -150,35 +150,64 @@ pub(crate) fn collect_sessions_from_db(
     let Some(db_path) = find_db_path(state_root) else {
         return Vec::new();
     };
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+    block_on_sqlite(collect_sessions_from_db_async(db_path, max_sessions)).unwrap_or_default()
+}
+
+fn block_on_sqlite<F, T>(fut: F) -> Option<T>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let run = move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .ok()
+            .map(|rt| rt.block_on(fut))
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(run).join().ok().flatten()
+    } else {
+        run()
+    }
+}
+
+async fn collect_sessions_from_db_async(
+    db_path: PathBuf,
+    max_sessions: usize,
+) -> Vec<SessionTelemetrySummary> {
+    let options = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .read_only(true)
+        .busy_timeout(SQLITE_BUSY_TIMEOUT);
+    let Ok(mut conn) = SqliteConnection::connect_with(&options).await else {
         return Vec::new();
     };
-    let _ = conn.busy_timeout(SQLITE_BUSY_TIMEOUT);
-    let tables = list_tables(&conn);
+    let tables = list_tables(&mut conn).await;
 
     if tables.contains("session_v2") && tables.contains("session_message") {
         let part_sql = tables.contains("session_part").then_some(
             "SELECT data FROM session_part WHERE session_id = ?1 AND type = 'tool' ORDER BY ordinal ASC",
         );
         read_sessions(
-            &conn,
+            &mut conn,
             "SELECT id FROM session_v2 ORDER BY time_updated DESC LIMIT ?1",
             "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'assistant' ORDER BY seq ASC, time_created ASC",
             part_sql,
             max_sessions,
         )
+        .await
     } else if tables.contains("session") && tables.contains("message") {
         let part_sql = tables
             .contains("part")
             .then_some("SELECT data FROM part WHERE session_id = ?1 ORDER BY time_created ASC");
         read_sessions(
-            &conn,
+            &mut conn,
             "SELECT id FROM session ORDER BY time_updated DESC LIMIT ?1",
             "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_created ASC",
             part_sql,
             max_sessions,
         )
+        .await
     } else {
         Vec::new()
     }
@@ -191,18 +220,15 @@ fn find_db_path(state_root: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn list_tables(conn: &Connection) -> HashSet<String> {
-    let Ok(mut stmt) = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'") else {
-        return HashSet::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return HashSet::new();
-    };
-    rows.flatten().collect()
+async fn list_tables(conn: &mut SqliteConnection) -> HashSet<String> {
+    sqlx::query_scalar::<_, String>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(conn)
+        .await
+        .map_or_default(|rows| rows.into_iter().collect())
 }
 
-fn read_sessions(
-    conn: &Connection,
+async fn read_sessions(
+    conn: &mut SqliteConnection,
     session_sql: &str,
     message_sql: &str,
     part_sql: Option<&str>,
@@ -211,35 +237,37 @@ fn read_sessions(
     let Ok(limit) = i64::try_from(max_sessions) else {
         return Vec::new();
     };
-    let Ok(mut ses_stmt) = conn.prepare(session_sql) else {
+    let Ok(ses_ids) = sqlx::query_scalar::<_, String>(session_sql)
+        .bind(limit)
+        .fetch_all(&mut *conn)
+        .await
+    else {
         return Vec::new();
     };
-    let Ok(ses_ids) = ses_stmt.query_map(params![limit], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    let Ok(mut msg_stmt) = conn.prepare(message_sql) else {
-        return Vec::new();
-    };
-    let mut part_stmt = part_sql.and_then(|sql| conn.prepare(sql).ok());
 
     let mut out = Vec::new();
-    for session_id in ses_ids.flatten() {
-        let Ok(rows) = msg_stmt.query_map(params![&session_id], |row| row.get::<_, String>(0))
+    for session_id in ses_ids {
+        let Ok(rows) = sqlx::query_scalar::<_, String>(message_sql)
+            .bind(&session_id)
+            .fetch_all(&mut *conn)
+            .await
         else {
             continue;
         };
         let mut acc = OpencodeAccumulator::new(&session_id);
-        for raw in rows.flatten() {
+        for raw in rows {
             if let Ok(msg) = serde_json::from_str::<Value>(&raw) {
                 acc.push_message(&msg);
             }
         }
         if let Some(mut summary) = acc.finish() {
-            if let Some(stmt) = part_stmt.as_mut()
-                && let Ok(part_rows) =
-                    stmt.query_map(params![&session_id], |row| row.get::<_, String>(0))
+            if let Some(sql) = part_sql
+                && let Ok(part_rows) = sqlx::query_scalar::<_, String>(sql)
+                    .bind(&session_id)
+                    .fetch_all(&mut *conn)
+                    .await
             {
-                for raw in part_rows.flatten() {
+                for raw in part_rows {
                     if let Ok(part) = serde_json::from_str::<Value>(&raw) {
                         record_opencode_tool_part(&part, &mut summary.attribution);
                     }
@@ -294,6 +322,25 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn seed_db(db_path: &Path, sql: &str) -> SqliteConnection {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("seed runtime")
+            .block_on(async {
+                let options = SqliteConnectOptions::new()
+                    .filename(db_path)
+                    .create_if_missing(true);
+                let mut conn = SqliteConnection::connect_with(&options)
+                    .await
+                    .expect("open writer");
+                sqlx::raw_sql(sql)
+                    .execute(&mut conn)
+                    .await
+                    .expect("seed db");
+                conn
+            })
+    }
+
     #[test]
     fn reads_v2_wal_database_concurrently_without_blocking() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -301,31 +348,29 @@ mod tests {
         fs::create_dir_all(&db_dir).expect("mkdir");
         let db_path = db_dir.join("opencode.db");
 
-        let writer = Connection::open(&db_path).expect("open writer");
-        writer
-            .execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_updated INTEGER);
-                 CREATE TABLE session_message (
-                     id TEXT PRIMARY KEY,
-                     session_id TEXT,
-                     type TEXT,
-                     seq INTEGER,
-                     time_created INTEGER,
-                     data TEXT
-                 );
-                 INSERT INTO session_v2 (id, time_updated) VALUES ('ses_v2', 2000);
-                 INSERT INTO session_message (id, session_id, type, seq, time_created, data)
-                 VALUES (
-                     'msg_1',
-                     'ses_v2',
-                     'assistant',
-                     1,
-                     1500,
-                     '{\"model\":{\"id\":\"nvidia/nemotron:free\"},\"cost\":0.02,\"tokens\":{\"input\":1200,\"output\":80,\"reasoning\":30,\"cache\":{\"read\":400,\"write\":100}},\"time\":{\"created\":1000,\"firstToken\":1450,\"completed\":1500}}'
-                 );",
-            )
-            .expect("seed v2");
+        let writer = seed_db(
+            &db_path,
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_updated INTEGER);
+             CREATE TABLE session_message (
+                 id TEXT PRIMARY KEY,
+                 session_id TEXT,
+                 type TEXT,
+                 seq INTEGER,
+                 time_created INTEGER,
+                 data TEXT
+             );
+             INSERT INTO session_v2 (id, time_updated) VALUES ('ses_v2', 2000);
+             INSERT INTO session_message (id, session_id, type, seq, time_created, data)
+             VALUES (
+                 'msg_1',
+                 'ses_v2',
+                 'assistant',
+                 1,
+                 1500,
+                 '{\"model\":{\"id\":\"nvidia/nemotron:free\"},\"cost\":0.02,\"tokens\":{\"input\":1200,\"output\":80,\"reasoning\":30,\"cache\":{\"read\":400,\"write\":100}},\"time\":{\"created\":1000,\"firstToken\":1450,\"completed\":1500}}'
+             );",
+        );
 
         let sessions = collect_sessions_from_db(dir.path(), 5);
         assert_eq!(sessions.len(), 1);
@@ -347,26 +392,24 @@ mod tests {
         fs::create_dir_all(&db_dir).expect("mkdir");
         let db_path = db_dir.join("opencode.db");
 
-        let writer = Connection::open(&db_path).expect("open writer");
-        writer
-            .execute_batch(
-                "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
-                 CREATE TABLE message (
-                     id TEXT PRIMARY KEY,
-                     session_id TEXT,
-                     time_created INTEGER,
-                     data TEXT
-                 );
-                 INSERT INTO session (id, time_updated) VALUES ('ses_v1', 3000);
-                 INSERT INTO message (id, session_id, time_created, data)
-                 VALUES (
-                     'm1',
-                     'ses_v1',
-                     3000,
-                     '{\"modelID\":\"claude-sonnet\",\"cost\":0.01,\"tokens\":{\"input\":500,\"output\":50,\"reasoning\":0,\"cache\":{\"read\":1000,\"write\":0}},\"time\":{\"created\":2000,\"firstToken\":2300,\"completed\":3000}}'
-                 );",
-            )
-            .expect("seed v1");
+        let _writer = seed_db(
+            &db_path,
+            "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);
+             CREATE TABLE message (
+                 id TEXT PRIMARY KEY,
+                 session_id TEXT,
+                 time_created INTEGER,
+                 data TEXT
+             );
+             INSERT INTO session (id, time_updated) VALUES ('ses_v1', 3000);
+             INSERT INTO message (id, session_id, time_created, data)
+             VALUES (
+                 'm1',
+                 'ses_v1',
+                 3000,
+                 '{\"modelID\":\"claude-sonnet\",\"cost\":0.01,\"tokens\":{\"input\":500,\"output\":50,\"reasoning\":0,\"cache\":{\"read\":1000,\"write\":0}},\"time\":{\"created\":2000,\"firstToken\":2300,\"completed\":3000}}'
+             );",
+        );
 
         let sessions = collect_sessions_from_db(dir.path(), 5);
         assert_eq!(sessions.len(), 1);
