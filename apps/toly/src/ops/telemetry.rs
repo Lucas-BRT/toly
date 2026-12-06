@@ -89,8 +89,8 @@ pub(crate) fn collect_telemetry_for(
     });
     let ledger = TelemetryLedger::for_telemetry_file(&paths.telemetry_file);
     if !summaries.is_empty() {
-        let statuses: BTreeMap<_, _> = RuntimeState::load(&paths.state_file)
-            .map_or_default(|state| {
+        let statuses: BTreeMap<_, _> =
+            RuntimeState::load(&paths.state_file).map_or_default(|state| {
                 state
                     .statuses
                     .into_iter()
@@ -703,11 +703,12 @@ mod tests {
         );
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn upload_payload_and_cursor_send_numbers_only_and_each_sample_once() {
-        let now = Utc::now();
-        let make_sample = |account: &str, delta_pct: u8| QuotaBurnSample {
+    fn upload_test_sample(
+        now: chrono::DateTime<Utc>,
+        account: &str,
+        delta_pct: u8,
+    ) -> QuotaBurnSample {
+        QuotaBurnSample {
             provenance: TelemetryProvenance {
                 toly_version: "0.9.0".to_owned(),
                 harness_version: Some("claude-code-2.1".to_owned()),
@@ -754,12 +755,14 @@ mod tests {
             reported_cost_usd_delta: Some(0.42),
             quota_before_hundredths: None,
             quota_after_hundredths: None,
-        };
+        }
+    }
 
-        let a = make_sample("claude-a", 5);
-        let b = make_sample("claude-b", 5);
-        let zero_drop = make_sample("claude-a", 0);
-
+    #[test]
+    fn upload_cursor_batches_each_sample_once_with_opaque_ids() {
+        let now = Utc::now();
+        let a = upload_test_sample(now, "claude-a", 5);
+        let b = upload_test_sample(now, "claude-b", 5);
         assert_eq!(sample_record_id(&a), sample_record_id(&b));
         assert_eq!(sample_record_id(&a).len(), 16);
 
@@ -767,7 +770,7 @@ mod tests {
         let history: Vec<_> = (1..=MAX_UPLOAD_SAMPLES + 5)
             .map(|turns| QuotaBurnSample {
                 turns_delta: u64::try_from(turns).expect("small"),
-                ..make_sample("claude-a", 5)
+                ..upload_test_sample(now, "claude-a", 5)
             })
             .collect();
         let first = samples_to_upload(&history, None);
@@ -785,6 +788,13 @@ mod tests {
             samples_to_upload(&history, Some("gone")).len(),
             MAX_UPLOAD_SAMPLES
         );
+    }
+
+    #[test]
+    fn upload_payload_sends_numbers_only_and_precise_sub_percent_drops() {
+        let now = Utc::now();
+        let a = upload_test_sample(now, "claude-a", 5);
+        let zero_drop = upload_test_sample(now, "claude-a", 0);
 
         let payload = build_sample_payload(&[a, zero_drop]);
         assert_eq!(payload.len(), 1);
@@ -810,7 +820,7 @@ mod tests {
         assert_eq!(row["quota_delta_hundredths"], 500);
 
         // A precise drop under one whole point is still sent, with the tier.
-        let mut precise = make_sample("claude-a", 0);
+        let mut precise = upload_test_sample(now, "claude-a", 0);
         precise.quota_before_hundredths = Some(5_000);
         precise.quota_after_hundredths = Some(4_963);
         precise.plan_tier = Some("max".to_owned());

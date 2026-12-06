@@ -350,7 +350,8 @@ impl StatusLineModel {
             .push(StyledSegment::new("·", sep_tone));
         self.compact_segments
             .push(StyledSegment::new(text.clone(), tone));
-        self.sidebar_lines.push(vec![StyledSegment::new(text, tone)]);
+        self.sidebar_lines
+            .push(vec![StyledSegment::new(text, tone)]);
     }
 
     /// Emits conservative plain compaction advice (or opted-in diagnostics/details).

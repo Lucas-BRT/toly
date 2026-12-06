@@ -160,18 +160,8 @@ mod tests {
         assert_eq!(hash, "legacy-hash");
     }
 
-    #[tokio::test]
-    #[allow(clippy::too_many_lines, reason = "one end-to-end scenario")]
-    async fn ingest_dedup_capacity_openapi_mirror_health_and_rate_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("toly-metrics.db");
-        let service = init_service(db_path.clone(), None).await.unwrap();
-        let mut updates = service.subscribe_updates();
-        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
-        let limiters = RateLimiters::new(60, 120, 1_000);
-        let app = build_router(service, mirror, limiters);
-
-        let payload = serde_json::json!({
+    fn sample_agy_payload(interval_key: &str) -> serde_json::Value {
+        serde_json::json!({
             "samples": [
                 {
                     "toly_version": "0.7.0",
@@ -183,77 +173,15 @@ mod tests {
                     "cache_read": 1_880_000,
                     "output_tokens": 14_100,
                     "turns_delta": 33,
-                    "interval_key": "2026-12-05T07:00"
+                    "interval_key": interval_key
                 }
             ]
-        });
+        })
+    }
 
-        // Anonymous opt-in upload (no Authorization header) -> 200
-        let anon_payload = serde_json::json!({
-            "samples": [{
-                "record_id": "rec-anon",
-                "toly_version": "0.7.0",
-                "provider": "agy",
-                "model": "gemini-4-neon-high",
-                "plan_kind": "pro",
-                "window_name": "5h",
-                "bucket": "default",
-                "quota_before_pct": 100,
-                "quota_after_pct": 98,
-                "quota_delta_pct": 2,
-                "uncached_input": 500,
-                "cache_read": 2_000,
-                "cache_write": 0,
-                "output_tokens": 300,
-                "turns_delta": 1,
-                "single_model": true
-            }]
-        });
-        assert_eq!(post_samples(&app, &anon_payload).await["accepted"], 1);
-        assert!(updates.try_recv().is_ok());
-
-        // First upload accepted & broadcasts update; second upload deduplicated
-        assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
-        assert!(updates.try_recv().is_ok());
-        assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
-
-        // Report and weights both count accepted samples
-        let report = get_json(&app, "/v1/report.json").await;
-        assert_eq!(report["total_samples"], 2);
-        assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 2);
-
-        // OpenAPI 3.1 spec
-        let openapi = get_json(&app, "/openapi.json").await;
-        assert_eq!(openapi["info"]["title"], "Toly Server API");
-        assert!(openapi["paths"]["/v1/samples"]["post"].is_object());
-        assert!(openapi["paths"]["/v1/report.json"]["get"].is_object());
-        assert!(openapi["components"]["securitySchemes"]["bearer"].is_object());
-
-        // Health, landing, quota, and install.sh
-        let health_res = app
-            .handle(
-                Request::builder()
-                    .uri("/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(health_res.status(), StatusCode::OK);
-        assert_eq!(read_body_bytes(health_res).await, b"ok");
-
-        let install_res = app
-            .handle(
-                Request::builder()
-                    .uri("/install.sh")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(install_res.status(), StatusCode::OK);
-
-        // Fill the store to its limit: a new sample still gets in and the oldest goes.
+    async fn seed_capacity_rows(db_path: &std::path::Path) {
         let mut connection =
-            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db_path))
                 .await
                 .unwrap();
         sqlx::query(
@@ -282,13 +210,103 @@ mod tests {
         .await
         .unwrap();
         connection.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ingest_dedup_updates_report_openapi_health_and_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("toly-metrics.db");
+        let service = init_service(db_path, None).await.unwrap();
+        let mut updates = service.subscribe_updates();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 1_000));
+
+        // Anonymous opt-in upload (no Authorization header) -> 200
+        let anon_payload = serde_json::json!({
+            "samples": [{
+                "record_id": "rec-anon",
+                "toly_version": "0.7.0",
+                "provider": "agy",
+                "model": "gemini-4-neon-high",
+                "plan_kind": "pro",
+                "window_name": "5h",
+                "bucket": "default",
+                "quota_before_pct": 100,
+                "quota_after_pct": 98,
+                "quota_delta_pct": 2,
+                "uncached_input": 500,
+                "cache_read": 2_000,
+                "cache_write": 0,
+                "output_tokens": 300,
+                "turns_delta": 1,
+                "single_model": true
+            }]
+        });
+        assert_eq!(post_samples(&app, &anon_payload).await["accepted"], 1);
+        assert!(updates.try_recv().is_ok());
+
+        // First upload accepted & broadcasts update; second upload deduplicated
+        let payload = sample_agy_payload("2026-12-05T07:00");
+        assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
+        assert!(updates.try_recv().is_ok());
+        assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
+
+        // Report and weights both count accepted samples
+        let report = get_json(&app, "/v1/report.json").await;
+        assert_eq!(report["total_samples"], 2);
+        assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 2);
+
+        // OpenAPI 3.1 spec
+        let openapi = get_json(&app, "/openapi.json").await;
+        assert_eq!(openapi["info"]["title"], "Toly Server API");
+        assert!(openapi["paths"]["/v1/samples"]["post"].is_object());
+        assert!(openapi["paths"]["/v1/report.json"]["get"].is_object());
+        assert!(openapi["components"]["securitySchemes"]["bearer"].is_object());
+
+        // Health and install.sh
+        let health_res = app
+            .handle(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(health_res.status(), StatusCode::OK);
+        assert_eq!(read_body_bytes(health_res).await, b"ok");
+
+        let install_res = app
+            .handle(
+                Request::builder()
+                    .uri("/install.sh")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(install_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn capacity_rotation_keeps_newest_samples_and_serves_cached_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("toly-metrics.db");
+        let service = init_service(db_path.clone(), None).await.unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 1_000));
+
+        assert_eq!(
+            post_samples(&app, &sample_agy_payload("2026-12-05T07:00")).await["accepted"],
+            1
+        );
+        let report = get_json(&app, "/v1/report.json").await;
+
+        // Fill the store to its limit: a new sample still gets in and the oldest goes.
+        seed_capacity_rows(&db_path).await;
 
         // Cached report still returned within TTL
         assert_eq!(get_json(&app, "/v1/report.json").await, report);
 
-        let mut fresh_payload = payload;
-        fresh_payload["samples"][0]["interval_key"] = serde_json::json!("2026-12-05T08:00");
-        let full = post_samples(&app, &fresh_payload).await;
+        let full = post_samples(&app, &sample_agy_payload("2026-12-05T08:00")).await;
         assert_eq!(full["accepted"], 1);
         assert_eq!(full["at_capacity"], 0);
         let mut connection =

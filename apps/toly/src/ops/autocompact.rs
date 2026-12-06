@@ -298,8 +298,7 @@ fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
     if !samples.is_empty() {
         return samples;
     }
-    store
-        .map_or_default(|store| store.quota_burn_samples)
+    store.map_or_default(|store| store.quota_burn_samples)
 }
 
 #[cfg(test)]

@@ -2493,11 +2493,61 @@ mod tests {
         assert_eq!(TelemetryStore::load(&file).expect("load").sessions.len(), 1);
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)]
-    fn mixed_model_turns_within_one_session_are_never_verified() {
+    fn mixed_model_account(
+        account_id: &AccountId,
+        t0: DateTime<Utc>,
+        turn_models: &[Option<&str>],
+    ) -> AccountTelemetrySummary {
         use chrono::TimeDelta;
         use toly_core::{CURRENT_PARSER_REVISION, TurnDetail};
+
+        let mut ses = SessionTelemetrySummary {
+            session_id: "ses-mix".to_owned(),
+            model: turn_models
+                .iter()
+                .rev()
+                .flatten()
+                .next()
+                .map(|m| (*m).to_owned()),
+            parser_revision: CURRENT_PARSER_REVISION,
+            ..SessionTelemetrySummary::default()
+        };
+        for (i, model) in turn_models.iter().enumerate() {
+            ses.record_turn(
+                Some(t0 + TimeDelta::seconds(i64::try_from(i * 10).unwrap_or(0))),
+                TokenUsage {
+                    uncached_input: 500,
+                    cache_read: 50_000,
+                    output: 200,
+                    ..TokenUsage::default()
+                },
+                None,
+            );
+            if let Some(point) = ses.turn_history.last_mut() {
+                point.detail = TurnDetail {
+                    model: model.map(str::to_owned),
+                    ..TurnDetail::default()
+                };
+            }
+        }
+        AccountTelemetrySummary {
+            account_id: account_id.clone(),
+            provider: ProviderKind::Claude,
+            sessions_scanned: 1,
+            turns: ses.turns,
+            usage: ses.usage,
+            latest_context: ses.latest_context,
+            avg_ttft_ms: None,
+            reported_cost_usd: None,
+            last_activity: ses.last_activity,
+            recent_sessions: vec![ses],
+            static_overhead: StaticContextOverhead::default(),
+        }
+    }
+
+    #[test]
+    fn mixed_model_turns_within_one_session_are_never_verified() {
+        use chrono::TimeDelta;
 
         let mut store = TelemetryStore::default();
         let account_id: AccountId = "claude-mix".parse().expect("account");
@@ -2508,57 +2558,13 @@ mod tests {
             machine_id: None,
         };
 
-        let build_account = |turn_models: &[Option<&str>]| {
-            let mut ses = SessionTelemetrySummary {
-                session_id: "ses-mix".to_owned(),
-                model: turn_models
-                    .iter()
-                    .rev()
-                    .flatten()
-                    .next()
-                    .map(|m| (*m).to_owned()),
-                parser_revision: CURRENT_PARSER_REVISION,
-                ..SessionTelemetrySummary::default()
-            };
-            for (i, model) in turn_models.iter().enumerate() {
-                ses.record_turn(
-                    Some(t0 + TimeDelta::seconds(i64::try_from(i * 10).unwrap_or(0))),
-                    TokenUsage {
-                        uncached_input: 500,
-                        cache_read: 50_000,
-                        output: 200,
-                        ..TokenUsage::default()
-                    },
-                    None,
-                );
-                if let Some(point) = ses.turn_history.last_mut() {
-                    point.detail = TurnDetail {
-                        model: model.map(str::to_owned),
-                        ..TurnDetail::default()
-                    };
-                }
-            }
-            AccountTelemetrySummary {
-                account_id: account_id.clone(),
-                provider: ProviderKind::Claude,
-                sessions_scanned: 1,
-                turns: ses.turns,
-                usage: ses.usage,
-                latest_context: ses.latest_context,
-                avg_ttft_ms: None,
-                reported_cost_usd: None,
-                last_activity: ses.last_activity,
-                recent_sessions: vec![ses],
-                static_overhead: StaticContextOverhead::default(),
-            }
-        };
-
         // Seed checkpoint with 2 opus turns.
         let _ = store.record_accounts_with_quotas(
-            &[build_account(&[
-                Some("claude-opus-4-6"),
-                Some("claude-opus-4-6"),
-            ])],
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[Some("claude-opus-4-6"), Some("claude-opus-4-6")],
+            )],
             &quota_fixture_status(&account_id, 90, resets_at),
             &capture,
             t0,
@@ -2567,12 +2573,16 @@ mod tests {
         // Next interval adds a haiku turn and returns to opus: latest model is still opus,
         // yet the interval used two models and must be Mixed (never Verified).
         let _ = store.record_accounts_with_quotas(
-            &[build_account(&[
-                Some("claude-opus-4-6"),
-                Some("claude-opus-4-6"),
-                Some("claude-haiku-4-5"),
-                Some("claude-opus-4-6"),
-            ])],
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                ],
+            )],
             &quota_fixture_status(&account_id, 85, resets_at),
             &capture,
             t0 + TimeDelta::minutes(5),
@@ -2585,14 +2595,18 @@ mod tests {
 
         // Following interval adds only sonnet turns: pure sonnet is Verified.
         let _ = store.record_accounts_with_quotas(
-            &[build_account(&[
-                Some("claude-opus-4-6"),
-                Some("claude-opus-4-6"),
-                Some("claude-haiku-4-5"),
-                Some("claude-opus-4-6"),
-                Some("claude-sonnet-4-6"),
-                Some("claude-sonnet-4-6"),
-            ])],
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    Some("claude-sonnet-4-6"),
+                ],
+            )],
             &quota_fixture_status(&account_id, 80, resets_at),
             &capture,
             t0 + TimeDelta::minutes(10),
@@ -2609,16 +2623,20 @@ mod tests {
 
         // Interval with an unattributed turn alongside sonnet is Unknown (never Verified).
         let _ = store.record_accounts_with_quotas(
-            &[build_account(&[
-                Some("claude-opus-4-6"),
-                Some("claude-opus-4-6"),
-                Some("claude-haiku-4-5"),
-                Some("claude-opus-4-6"),
-                Some("claude-sonnet-4-6"),
-                Some("claude-sonnet-4-6"),
-                None,
-                Some("claude-sonnet-4-6"),
-            ])],
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    None,
+                    Some("claude-sonnet-4-6"),
+                ],
+            )],
             &quota_fixture_status(&account_id, 75, resets_at),
             &capture,
             t0 + TimeDelta::minutes(15),
