@@ -64,9 +64,11 @@ Carcara samples include provider, model attribution, CLI versions, quota and
 timing, token counts, context bands, compaction counts, and reported cost when
 available. Uploads exclude account IDs, session IDs, prompts, and credentials.
 Carcara can identify intervals attributed to a single model from the upload.
-To upload, save the server-issued bearer token in a private file named
-`telemetry-upload-token` beside `config.toml` (mode `0600` on Unix).
-Toly only sends it over HTTPS and skips uploads when the file is missing.
+Uploads are anonymous and need no token. Toly only sends them over HTTPS.
+A server-issued bearer token saved in a private file named
+`telemetry-upload-token` beside `config.toml` (mode `0600` on Unix) is sent
+when present. It only marks where samples came from; it is not required.
+Local telemetry is always recorded; `telemetry_share` only controls uploads.
 Community weights remain publicly readable.
 
 ### refresh

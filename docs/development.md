@@ -107,13 +107,23 @@ automatically. Before upgrading an existing Dokploy deployment, take a backup
 copy of `/data/carcara.db` and remove any explicit `TOLY_TELEMETRY_DB=/data/carcara.db`
 override so the new default path takes effect.
 
-Set `TOLY_TELEMETRY_UPLOAD_TOKEN` on the server to a randomly generated secret
-and give authorized clients the matching token file described in
-[Configuration](configuration.md#top-level-keys). Without the secret, uploads
-are disabled. Historical samples remain visible on the dashboard. Only samples
-submitted with the token contribute to downloadable weights.
+Uploads are anonymous: a request without an `Authorization` header is accepted.
+`TOLY_TELEMETRY_UPLOAD_TOKEN` is optional. When it is set, uploads that present
+the matching token (the client's
+[token file](configuration.md#top-level-keys)) are stored as authenticated, and a
+wrong token is refused. Authenticated and anonymous samples both count in the
+report and the downloadable weights; the flag is kept as provenance only,
+because a token shipped with an open-source client cannot stay secret.
+
+Each client IP may add 1,000 accepted samples per day
+(`TOLY_RATE_LIMIT_SAMPLES_PER_DAY`). Duplicates and rejected samples do not
+count; the rest are reported in the upload response's `over_daily_limit` field,
+and clients send them again later. Requests are also limited per minute
+(`TOLY_RATE_LIMIT_SAMPLES_PER_MIN`, `TOLY_RATE_LIMIT_REPORT_PER_MIN`).
 
 The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
 samples per report. Uploads cannot grow the database past 10,000 sample rows.
 At capacity, new rows are counted in the upload response's `at_capacity` field.
-Existing rows remain available for review or archiving.
+Existing rows remain available for review or archiving. Window names are
+stored in canonical form (`5h`, `weekly`, `weekly-<model>` for Claude's
+per-model weeks), and existing rows are renamed at startup.
