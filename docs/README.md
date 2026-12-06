@@ -12,6 +12,7 @@ Pick the page that matches what you need.
 | Fix something that does not work | [Troubleshooting](troubleshooting.md) |
 | Know what is isolated, what is shared and what deletes data | [Safety](safety.md) |
 | Build, test or release toly | [Development](development.md) |
+| See what is planned next | [Roadmap](roadmap.md) |
 
 ## Versions
 
