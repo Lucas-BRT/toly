@@ -12,15 +12,14 @@ use store::TelemetryStore;
 
 pub(crate) async fn init_service(
     db: PathBuf,
-    token: Option<&str>,
     upstream: Option<&str>,
 ) -> anyhow::Result<TelemetryService> {
     if let Some(base_url) = upstream {
         tracing::info!(upstream = %base_url, "telemetry running in real-time upstream mode");
-        Ok(TelemetryService::upstream(base_url.to_owned(), token))
+        Ok(TelemetryService::upstream(base_url.to_owned()))
     } else {
         let store = TelemetryStore::initialize(db).await?;
-        Ok(TelemetryService::local(store, token))
+        Ok(TelemetryService::local(store))
     }
 }
 
@@ -63,7 +62,6 @@ mod tests {
         let request = Request::builder()
             .method("POST")
             .uri("/v1/samples")
-            .header(header::AUTHORIZATION, "Bearer test-token")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(payload.to_string()))
             .unwrap();
@@ -167,9 +165,7 @@ mod tests {
     async fn ingest_dedup_capacity_openapi_mirror_health_and_rate_limit() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("toly-metrics.db");
-        let service = init_service(db_path.clone(), Some("test-token"), None)
-            .await
-            .unwrap();
+        let service = init_service(db_path.clone(), None).await.unwrap();
         let mut updates = service.subscribe_updates();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let limiters = RateLimiters::new(60, 120, 1_000);
@@ -192,18 +188,6 @@ mod tests {
             ]
         });
 
-        // Wrong bearer token -> 401
-        let bad_auth = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header(header::AUTHORIZATION, "Bearer wrong-token")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.handle(bad_auth).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
-
         // Anonymous opt-in upload (no Authorization header) -> 200
         let anon_payload = serde_json::json!({
             "samples": [{
@@ -225,13 +209,7 @@ mod tests {
                 "single_model": true
             }]
         });
-        let anon_req = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(anon_payload.to_string()))
-            .unwrap();
-        assert_eq!(app.handle(anon_req).await.status(), StatusCode::OK);
+        assert_eq!(post_samples(&app, &anon_payload).await["accepted"], 1);
         assert!(updates.try_recv().is_ok());
 
         // First upload accepted & broadcasts update; second upload deduplicated
@@ -239,7 +217,7 @@ mod tests {
         assert!(updates.try_recv().is_ok());
         assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
 
-        // Report and weights both count anonymous + authenticated samples
+        // Report and weights both count accepted samples
         let report = get_json(&app, "/v1/report.json").await;
         assert_eq!(report["total_samples"], 2);
         assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 2);
@@ -279,7 +257,14 @@ mod tests {
                 .await
                 .unwrap();
         sqlx::query(
-            "INSERT INTO quota_samples
+            "INSERT INTO quota_samples (
+                    sample_hash, received_at, toly_version, parser_revision,
+                    provider, model, plan_kind, window_name, bucket, quota_delta_pct,
+                    uncached_input, cache_read, cache_write, output_tokens, turns_delta,
+                    peak_context_tokens, cold_miss_turns, compactions_in_interval,
+                    single_model, authenticated, effort,
+                    quota_delta_hundredths, reasoning_output, plan_tier
+             )
              SELECT 'fixture-' || value, received_at, toly_version, parser_revision,
                     provider, model, plan_kind, window_name, bucket, quota_delta_pct,
                     uncached_input, cache_read, cache_write, output_tokens, turns_delta,
@@ -326,7 +311,7 @@ mod tests {
     #[tokio::test]
     async fn rate_limiter_returns_429_when_exceeded() {
         let dir = tempfile::tempdir().unwrap();
-        let service = init_service(dir.path().join("toly-metrics.db"), Some("tok"), None)
+        let service = init_service(dir.path().join("toly-metrics.db"), None)
             .await
             .unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
@@ -360,9 +345,7 @@ mod tests {
     async fn a_precise_sub_percent_drop_is_kept_with_tier_and_only_the_arrival_day() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("toly-metrics.db");
-        let service = init_service(db_path.clone(), Some("test-token"), None)
-            .await
-            .unwrap();
+        let service = init_service(db_path.clone(), None).await.unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let app = build_router(service, mirror, RateLimiters::new(60, 120, 1_000));
         let payload = serde_json::json!({"samples": [{
@@ -394,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn daily_budget_counts_accepted_samples_per_client_and_resends_are_free() {
         let dir = tempfile::tempdir().unwrap();
-        let service = init_service(dir.path().join("toly-metrics.db"), None, None)
+        let service = init_service(dir.path().join("toly-metrics.db"), None)
             .await
             .unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
@@ -439,5 +422,196 @@ mod tests {
         assert_eq!(other["duplicates"], 1);
         assert_eq!(other["accepted"], 1);
         assert_eq!(get_json(&app, "/v1/report.json").await["total_samples"], 3);
+    }
+
+    fn test_window_key(provider_id: &str, window: &str, reset_secs: i64) -> String {
+        use sha2::Digest as _;
+        let rounded = (reset_secs + 300).div_euclid(600) * 600;
+        let mut h = sha2::Sha256::new();
+        h.update(format!("toly-window-v1|claude|{provider_id}|{window}|{rounded}").as_bytes());
+        hex::encode(h.finalize())
+    }
+
+    fn window_drop_row(
+        window_key: &str,
+        before: i64,
+        after: i64,
+        uncached: i64,
+        turns: i64,
+        key: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "toly_version": "0.9.0",
+            "provider": "claude",
+            "model": "claude-sonnet-4-6",
+            "effort": "",
+            "plan_kind": "subscription",
+            "window_name": "5h",
+            "bucket": "default",
+            "quota_before_hundredths": before,
+            "quota_after_hundredths": after,
+            "quota_delta_pct": (before - after) / 100,
+            "quota_delta_hundredths": before - after,
+            "uncached_input": uncached,
+            "cache_read": 10_000,
+            "cache_write": 0,
+            "output_tokens": 500,
+            "turns_delta": turns,
+            "single_model": true,
+            "interval_key": key,
+            "window_key": window_key,
+        })
+    }
+
+    #[tokio::test]
+    async fn window_key_merges_same_reset_period_and_isolates_distinct_reset_periods() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("toly-metrics.db");
+        let service = init_service(db.clone(), None).await.unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
+
+        let reset_p1 = 1_800_000_000_i64;
+        let key_p1_m1 = test_window_key("acct-1", "5h", reset_p1 - 120);
+        let key_p1_m2 = test_window_key("acct-1", "5h", reset_p1 + 180);
+        let key_p2 = test_window_key("acct-1", "5h", reset_p1 + 5 * 3_600);
+        let key_p3 = test_window_key("acct-1", "5h", reset_p1 + 10 * 3_600);
+        assert_eq!(key_p1_m1, key_p1_m2);
+        assert_ne!(key_p1_m1, key_p2);
+        assert_ne!(key_p1_m1, key_p3);
+        assert_ne!(key_p2, key_p3);
+
+        let machine_a = window_drop_row(&key_p1_m1, 9_000, 8_500, 1_000, 3, "m1-drop1");
+        let machine_b = window_drop_row(&key_p1_m2, 9_000, 8_500, 2_000, 4, "m2-drop1");
+        let adjacent = window_drop_row(&key_p1_m1, 8_500, 8_000, 1_500, 2, "m1-drop2");
+        let overlap_1 = window_drop_row(&key_p1_m1, 7_000, 6_500, 1_000, 3, "m1-ov1");
+        let overlap_2 = window_drop_row(&key_p1_m1, 6_800, 6_200, 1_200, 3, "m2-ov2");
+        let next_period_same = window_drop_row(&key_p2, 9_000, 8_500, 900, 2, "p2-drop1");
+        let third_period_overlap = window_drop_row(&key_p3, 8_800, 8_200, 700, 2, "p3-drop1");
+        let mut standalone = window_drop_row("", 9_000, 8_500, 800, 2, "standalone-1");
+        standalone["account_hash"] = serde_json::json!("c".repeat(64));
+
+        let resp = post_samples(
+            &app,
+            &serde_json::json!({
+                "samples": [
+                    machine_a,
+                    machine_b.clone(),
+                    adjacent,
+                    overlap_1,
+                    overlap_2,
+                    next_period_same,
+                    third_period_overlap,
+                    standalone,
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(resp["accepted"], 8);
+
+        // Retrying machine_b must be detected as a duplicate and not merged a second time.
+        let retry = post_samples(&app, &serde_json::json!({ "samples": [machine_b] })).await;
+        assert_eq!(retry["duplicates"], 1);
+        assert_eq!(retry["accepted"], 0);
+
+        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap();
+        let query_drop = "SELECT uncached_input, turns_delta, overlap_excluded
+             FROM quota_samples
+             WHERE window_key = ?1 AND quota_before_hundredths = 9000 AND quota_after_hundredths = 8500";
+        let p1_row: (i64, i64, i64) = sqlx::query_as(query_drop)
+            .bind(&key_p1_m1)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(p1_row, (3_000, 7, 0));
+
+        let p2_row: (i64, i64, i64) = sqlx::query_as(query_drop)
+            .bind(&key_p2)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(p2_row, (900, 2, 0));
+
+        let excluded_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM quota_samples WHERE overlap_excluded = 1")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(excluded_count, 2);
+
+        let report = get_json(&app, "/v1/report.json").await;
+        assert_eq!(report["total_samples"], 5);
+        assert_eq!(report["total_turns"], 15);
+    }
+
+    #[tokio::test]
+    async fn fits_weighted_median_factor_excludes_outliers_and_keeps_weights_json_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("toly-metrics.db");
+        let service = init_service(db, None).await.unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
+
+        let priced = |delta_h: i64, cost: f64, key: &str| {
+            serde_json::json!({
+                "toly_version": "0.9.0",
+                "provider": "claude",
+                "model": "claude-sonnet-4-6",
+                "effort": "high",
+                "plan_kind": "subscription",
+                "window_name": "5h",
+                "bucket": "default",
+                "quota_delta_pct": delta_h / 100,
+                "quota_delta_hundredths": delta_h,
+                "uncached_input": 10_000,
+                "cache_read": 50_000,
+                "cache_write": 0,
+                "output_tokens": 1_000,
+                "turns_delta": 4,
+                "single_model": true,
+                "interval_key": key,
+                "api_cost_usd": cost,
+            })
+        };
+
+        // Ratios: 200, 210, 220, and one outlier at 1500 (> 3 * median).
+        let resp = post_samples(
+            &app,
+            &serde_json::json!({
+                "samples": [
+                    priced(200, 1.0, "s1"),
+                    priced(420, 2.0, "s2"),
+                    priced(220, 1.0, "s3"),
+                    priced(1_500, 1.0, "s4-outlier"),
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(resp["accepted"], 4);
+
+        let weights = get_json(&app, "/v1/weights.json").await;
+        let model = &weights["models"][0];
+        // Backward-compatible fields are preserved and legacy 3-weight ratios marked unready.
+        assert_eq!(model["weights_ready"], false);
+        assert!(model["cache_read_ratio"].is_number());
+        assert!(model["output_ratio"].is_number());
+        assert!(model["uncached_pct_per_mtok"].is_number());
+        // Weighted median of inliers (200 w=1, 210 w=2, 220 w=1) is 210 hundredths/$.
+        assert!((model["quota_hundredths_per_usd"].as_f64().unwrap() - 210.0).abs() < 1e-6);
+        assert_eq!(model["factor_samples"], 3);
+        assert_eq!(model["outliers_excluded"], 1);
+
+        let report = get_json(&app, "/v1/report.json").await;
+        assert!(
+            (report["models"][0]["quota_hundredths_per_usd"]
+                .as_f64()
+                .unwrap()
+                - 210.0)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(report["models"][0]["outliers_excluded"], 1);
     }
 }

@@ -18,6 +18,11 @@ const MAX_WINDOW_BYTES: usize = 32;
 /// Longest accepted reasoning-effort label (`minimal`, `xhigh`, ...).
 const MAX_EFFORT_BYTES: usize = 16;
 const MAX_QUOTA_DELTA_PCT: i64 = 100;
+const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
+/// Length of a lowercase hex-encoded SHA-256 per-window key.
+const WINDOW_KEY_HEX_LEN: usize = 64;
+/// Upper bound for a single interval's API-rate cost in USD.
+const MAX_API_COST_USD: f64 = 10_000.0;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
@@ -69,6 +74,21 @@ pub struct QuotaSampleIn {
     /// Optional client-side timestamp bucket (minute precision) for deduplication.
     #[serde(default)]
     pub interval_key: String,
+    /// Opaque lowercase hex SHA-256 of
+    /// `("toly-window-v1" | provider | provider account id | canonical window | rounded reset)`.
+    #[serde(default)]
+    pub window_key: String,
+    #[serde(default)]
+    pub quota_before_pct: i64,
+    #[serde(default)]
+    pub quota_after_pct: i64,
+    #[serde(default)]
+    pub quota_before_hundredths: i64,
+    #[serde(default)]
+    pub quota_after_hundredths: i64,
+    /// Interval token cost priced at API rates in USD; absent when the model has no price.
+    #[serde(default)]
+    pub api_cost_usd: Option<f64>,
 }
 
 fn default_parser_revision() -> i64 {
@@ -141,9 +161,35 @@ impl QuotaSampleIn {
             return Err("invalid window_name");
         }
         if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_delta_pct)
-            || !(1..=MAX_QUOTA_DELTA_PCT * 100).contains(&self.quota_hundredths())
+            || !(1..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_hundredths())
         {
             return Err("quota delta must be above 0 and at most 100%");
+        }
+        if !self.window_key.is_empty()
+            && (self.window_key.len() != WINDOW_KEY_HEX_LEN
+                || !self
+                    .window_key
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        {
+            return Err("invalid window_key");
+        }
+        if !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_before_pct)
+            || !(0..=MAX_QUOTA_DELTA_PCT).contains(&self.quota_after_pct)
+            || !(0..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_before_hundredths)
+            || !(0..=MAX_QUOTA_HUNDREDTHS).contains(&self.quota_after_hundredths)
+        {
+            return Err("quota bounds out of range");
+        }
+        if (self.quota_before_hundredths > 0 || self.quota_after_hundredths > 0)
+            && self.quota_after_hundredths >= self.quota_before_hundredths
+        {
+            return Err("invalid quota_before_hundredths/quota_after_hundredths range");
+        }
+        if let Some(cost) = self.api_cost_usd
+            && (!cost.is_finite() || cost <= 0.0 || cost > MAX_API_COST_USD)
+        {
+            return Err("invalid api_cost_usd");
         }
         if self.plan_tier.len() > MAX_EFFORT_BYTES
             || !self
@@ -183,6 +229,22 @@ impl QuotaSampleIn {
         } else {
             self.quota_delta_pct.saturating_mul(100)
         }
+    }
+
+    /// Remaining quota `(before, after)` in hundredths when the sample reports bounds.
+    pub fn quota_range_hundredths(&self) -> Option<(i64, i64)> {
+        let (before, after) = if self.quota_before_hundredths > 0 || self.quota_after_hundredths > 0
+        {
+            (self.quota_before_hundredths, self.quota_after_hundredths)
+        } else if self.quota_before_pct > 0 || self.quota_after_pct > 0 {
+            (
+                self.quota_before_pct.saturating_mul(100),
+                self.quota_after_pct.saturating_mul(100),
+            )
+        } else {
+            return None;
+        };
+        (after >= 0 && before > after && before <= MAX_QUOTA_HUNDREDTHS).then_some((before, after))
     }
 
     /// Deterministic deduplication hash without storing any client identity.
@@ -248,6 +310,18 @@ pub struct ModelWeightReport {
     pub output_pct_per_mtok: f64,
     pub cache_read_ratio: f64,
     pub output_ratio: f64,
+    /// Legacy 3-weight ratios are no longer fitted; relative token weights come from API prices.
+    #[serde(default)]
+    pub weights_ready: bool,
+    /// Fitted quota hundredths per API dollar (weighted median after >3x outlier exclusion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_hundredths_per_usd: Option<f64>,
+    /// Priced samples kept to fit `quota_hundredths_per_usd`.
+    #[serde(default)]
+    pub factor_samples: usize,
+    /// Priced samples excluded because their ratio exceeded 3x the median.
+    #[serde(default)]
+    pub outliers_excluded: usize,
     pub mae_pct: f64,
     pub confidence: String,
 }
@@ -372,6 +446,12 @@ mod proptests {
                     compactions_in_interval: 0,
                     single_model: true,
                     interval_key,
+                    window_key: String::new(),
+                    quota_before_pct: 0,
+                    quota_after_pct: 0,
+                    quota_before_hundredths: 0,
+                    quota_after_hundredths: 0,
+                    api_cost_usd: None,
                 },
             )
     }

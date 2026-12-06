@@ -1,180 +1,200 @@
-/// Below this, a system of normal equations counts as singular: those token kinds cannot
-/// be told apart in the data.
-const SINGULAR: f64 = 1e-12;
+/// Ratios above this multiple of the weighted median are excluded as outliers
+/// (e.g. quota burned outside toly, which adds quota drop without local tokens).
+pub const OUTLIER_MEDIAN_MULTIPLIER: f64 = 3.0;
+
+/// Scale converting quota hundredths of a percent into whole percent.
+const HUNDREDTHS_PER_PCT: f64 = 100.0;
 
 #[derive(Debug, Clone, Copy)]
-pub struct FitRow {
-    pub quota_pct: f64,
-    pub uncached_mtok: f64,
-    pub cache_read_mtok: f64,
-    pub output_mtok: f64,
+pub struct FactorRow {
+    pub quota_delta_hundredths: i64,
+    pub api_cost_usd: f64,
 }
 
-impl FitRow {
-    const fn features(&self) -> [f64; 3] {
-        [self.uncached_mtok, self.cache_read_mtok, self.output_mtok]
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FactorFit {
+    /// Weighted median of `quota_delta_hundredths / api_cost_usd` on inlier samples.
+    pub quota_hundredths_per_usd: Option<f64>,
+    /// Priced samples kept after excluding `> 3x median` outliers.
+    pub factor_samples: usize,
+    /// Priced samples excluded because their ratio exceeded `3x` the weighted median.
+    pub outliers_excluded: usize,
+    /// Mean absolute error in quota percent across inlier samples.
+    pub mae_pct: f64,
 }
 
-/// Exact non-negative least squares for `% quota / 1M tokens` of
-/// `[uncached, cache_read, output]`, with the mean absolute error of the fit.
-///
-/// With three weights every set of weights allowed to be non-zero can be tried: each is
-/// solved by its normal equations, solutions with a negative weight are dropped, and the
-/// one with the smallest squared error wins. The all-zero fit is always a candidate.
+#[derive(Debug, Clone, Copy)]
+struct WeightedRatio {
+    ratio: f64,
+    weight: f64,
+    quota_hundredths: f64,
+}
+
+/// Fits one factor (`quota_delta_hundredths / api_cost_usd`) per model group as the
+/// cost-weighted median of sample ratios, excluding samples with ratio `> 3x` the median.
 #[allow(clippy::cast_precision_loss)]
-pub fn fit_nnls_weights(rows: &[FitRow]) -> ([f64; 3], f64) {
-    if rows.is_empty() {
-        return ([0.0, 0.0, 0.0], 0.0);
-    }
-    // Normal equations: gram = XᵀX, moment = Xᵀy.
-    let mut gram = [[0.0_f64; 3]; 3];
-    let mut moment = [0.0_f64; 3];
-    for row in rows {
-        let x = row.features();
-        for i in 0..3 {
-            moment[i] += x[i] * row.quota_pct;
-            for j in 0..3 {
-                gram[i][j] += x[i] * x[j];
-            }
-        }
-    }
-    let squared_error = |w: &[f64; 3]| -> f64 {
-        rows.iter()
-            .map(|row| {
-                let x = row.features();
-                let err = w[0] * x[0] + w[1] * x[1] + w[2] * x[2] - row.quota_pct;
-                err * err
-            })
-            .sum()
-    };
-    let mut best = ([0.0; 3], squared_error(&[0.0; 3]));
-    for mask in 1_u8..8 {
-        let active: Vec<usize> = (0..3).filter(|i| mask & (1 << i) != 0).collect();
-        let Some(solved) = solve(&gram, &moment, &active) else {
-            continue;
-        };
-        if solved.iter().any(|w| *w < 0.0) {
-            continue;
-        }
-        let mut w = [0.0; 3];
-        for (&i, value) in active.iter().zip(solved) {
-            w[i] = value;
-        }
-        let error = squared_error(&w);
-        if error < best.1 {
-            best = (w, error);
-        }
-    }
-    let w = best.0;
-    let mae = rows
+pub fn fit_quota_factor(rows: &[FactorRow]) -> FactorFit {
+    let items: Vec<WeightedRatio> = rows
         .iter()
-        .map(|row| {
-            let x = row.features();
-            (w[0] * x[0] + w[1] * x[1] + w[2] * x[2] - row.quota_pct).abs()
+        .filter(|row| {
+            row.quota_delta_hundredths > 0 && row.api_cost_usd.is_finite() && row.api_cost_usd > 0.0
         })
-        .sum::<f64>()
-        / rows.len() as f64;
-    (w, mae)
-}
-
-/// Solves the normal equations restricted to `active` by Gaussian elimination with partial
-/// pivoting; `None` when they are singular.
-fn solve(gram: &[[f64; 3]; 3], moment: &[f64; 3], active: &[usize]) -> Option<Vec<f64>> {
-    let n = active.len();
-    let mut a: Vec<Vec<f64>> = active
-        .iter()
-        .map(|&i| {
-            let mut row: Vec<f64> = active.iter().map(|&j| gram[i][j]).collect();
-            row.push(moment[i]);
-            row
+        .map(|row| {
+            let quota = row.quota_delta_hundredths as f64;
+            WeightedRatio {
+                ratio: quota / row.api_cost_usd,
+                weight: row.api_cost_usd,
+                quota_hundredths: quota,
+            }
         })
         .collect();
-    let scale = a
+
+    let Some(initial_median) = weighted_median(&items) else {
+        return FactorFit::default();
+    };
+    let cutoff = initial_median * OUTLIER_MEDIAN_MULTIPLIER;
+    let mut inliers = Vec::with_capacity(items.len());
+    let mut outliers_excluded = 0_usize;
+    for item in items {
+        if item.ratio > cutoff {
+            outliers_excluded += 1;
+        } else {
+            inliers.push(item);
+        }
+    }
+    let Some(factor) = weighted_median(&inliers) else {
+        return FactorFit {
+            outliers_excluded,
+            ..FactorFit::default()
+        };
+    };
+    let mae_pct = inliers
         .iter()
-        .flat_map(|row| row[..n].iter())
-        .fold(0.0_f64, |max, v| max.max(v.abs()));
-    if scale == 0.0 {
+        .map(|item| (factor * item.weight - item.quota_hundredths).abs() / HUNDREDTHS_PER_PCT)
+        .sum::<f64>()
+        / inliers.len() as f64;
+
+    FactorFit {
+        quota_hundredths_per_usd: Some(factor),
+        factor_samples: inliers.len(),
+        outliers_excluded,
+        mae_pct,
+    }
+}
+
+fn weighted_median(items: &[WeightedRatio]) -> Option<f64> {
+    if items.is_empty() {
         return None;
     }
-    for col in 0..n {
-        let pivot = (col..n).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
-        if a[pivot][col].abs() <= SINGULAR * scale {
-            return None;
+    let mut sorted = items.to_vec();
+    sorted.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
+    let total_weight: f64 = sorted.iter().map(|it| it.weight).sum();
+    if !total_weight.is_finite() || total_weight <= 0.0 {
+        return None;
+    }
+    let half = total_weight * 0.5;
+    let eps = f64::EPSILON * total_weight;
+    let mut cumulative = 0.0;
+    for (idx, item) in sorted.iter().enumerate() {
+        cumulative += item.weight;
+        if (cumulative - half).abs() <= eps {
+            return match sorted.get(idx + 1) {
+                Some(next) => Some(f64::midpoint(item.ratio, next.ratio)),
+                None => Some(item.ratio),
+            };
         }
-        a.swap(col, pivot);
-        for row in col + 1..n {
-            let factor = a[row][col] / a[col][col];
-            for k in col..=n {
-                a[row][k] -= factor * a[col][k];
-            }
+        if cumulative > half {
+            return Some(item.ratio);
         }
     }
-    let mut x = vec![0.0; n];
-    for row in (0..n).rev() {
-        let tail: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
-        x[row] = (a[row][n] - tail) / a[row][row];
-    }
-    Some(x)
+    sorted.last().map(|it| it.ratio)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(weights: [f64; 3], x: [f64; 3]) -> FitRow {
-        FitRow {
-            quota_pct: weights[0] * x[0] + weights[1] * x[1] + weights[2] * x[2],
-            uncached_mtok: x[0],
-            cache_read_mtok: x[1],
-            output_mtok: x[2],
-        }
+    #[test]
+    fn empty_or_unpriced_rows_yield_no_factor() {
+        assert_eq!(fit_quota_factor(&[]), FactorFit::default());
+        assert_eq!(
+            fit_quota_factor(&[FactorRow {
+                quota_delta_hundredths: 100,
+                api_cost_usd: 0.0,
+            }]),
+            FactorFit::default()
+        );
     }
 
     #[test]
-    fn empty_rows_yield_zero_weights() {
-        assert_eq!(fit_nnls_weights(&[]), ([0.0, 0.0, 0.0], 0.0));
+    fn exact_proportional_samples_recover_factor_with_zero_mae() {
+        // 250 hundredths (2.5%) per API dollar.
+        let rows = [
+            FactorRow {
+                quota_delta_hundredths: 250,
+                api_cost_usd: 1.0,
+            },
+            FactorRow {
+                quota_delta_hundredths: 500,
+                api_cost_usd: 2.0,
+            },
+            FactorRow {
+                quota_delta_hundredths: 125,
+                api_cost_usd: 0.5,
+            },
+        ];
+        let fit = fit_quota_factor(&rows);
+        assert_eq!(fit.factor_samples, 3);
+        assert_eq!(fit.outliers_excluded, 0);
+        assert!((fit.quota_hundredths_per_usd.unwrap() - 250.0).abs() < 1e-9);
+        assert!(fit.mae_pct < 1e-9);
     }
 
     #[test]
-    fn exact_data_gives_back_its_weights_whatever_their_scale() {
-        // An output weight far from any starting guess, which gradient descent never reached.
-        let truth = [2.0, 0.1, 150.0];
-        let rows: Vec<_> = [
-            [0.5, 8.0, 0.02],
-            [1.2, 3.0, 0.05],
-            [0.1, 12.0, 0.01],
-            [2.0, 1.0, 0.08],
-        ]
-        .into_iter()
-        .map(|x| row(truth, x))
-        .collect();
-        let (w, mae) = fit_nnls_weights(&rows);
-        for (got, want) in w.iter().zip(truth) {
-            assert!((got - want).abs() < 1e-6 * want.max(1.0), "{w:?}");
-        }
-        assert!(mae < 1e-9, "{mae}");
+    fn weighted_median_favors_higher_cost_intervals() {
+        let rows = [
+            FactorRow {
+                quota_delta_hundredths: 100,
+                api_cost_usd: 1.0, // ratio 100, weight 1
+            },
+            FactorRow {
+                quota_delta_hundredths: 2_000,
+                api_cost_usd: 10.0, // ratio 200, weight 10
+            },
+            FactorRow {
+                quota_delta_hundredths: 300,
+                api_cost_usd: 1.0, // ratio 300, weight 1
+            },
+        ];
+        let fit = fit_quota_factor(&rows);
+        assert!((fit.quota_hundredths_per_usd.unwrap() - 200.0).abs() < 1e-9);
+        assert_eq!(fit.outliers_excluded, 0);
     }
 
     #[test]
-    fn a_weight_the_data_wants_negative_is_held_at_zero() {
-        let rows: Vec<_> = [[1.0, 1.0, 0.0], [2.0, 1.0, 0.0], [3.0, 4.0, 0.0]]
-            .into_iter()
-            .map(|x| row([1.0, -0.5, 0.0], x))
-            .collect();
-        let (w, _) = fit_nnls_weights(&rows);
-        assert!(w.iter().all(|v| *v >= 0.0), "{w:?}");
-        assert_eq!(w[1], 0.0, "{w:?}");
-    }
-
-    #[test]
-    fn a_token_kind_that_never_occurs_gets_no_weight() {
-        let rows: Vec<_> = [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.5, 4.0, 0.0]]
-            .into_iter()
-            .map(|x| row([3.0, 0.2, 0.0], x))
-            .collect();
-        let (w, mae) = fit_nnls_weights(&rows);
-        assert_eq!(w[2], 0.0, "{w:?}");
-        assert!(mae < 1e-9, "{mae}");
+    fn excludes_ratios_above_three_times_median_and_counts_them() {
+        let rows = [
+            FactorRow {
+                quota_delta_hundredths: 100,
+                api_cost_usd: 1.0, // ratio 100
+            },
+            FactorRow {
+                quota_delta_hundredths: 120,
+                api_cost_usd: 1.0, // ratio 120
+            },
+            FactorRow {
+                quota_delta_hundredths: 110,
+                api_cost_usd: 1.0, // ratio 110
+            },
+            // Usage outside toly inflated quota drop -> ratio 1000 > 3 * 115
+            FactorRow {
+                quota_delta_hundredths: 1_000,
+                api_cost_usd: 1.0,
+            },
+        ];
+        let fit = fit_quota_factor(&rows);
+        assert_eq!(fit.outliers_excluded, 1);
+        assert_eq!(fit.factor_samples, 3);
+        assert!((fit.quota_hundredths_per_usd.unwrap() - 110.0).abs() < 1e-9);
     }
 }

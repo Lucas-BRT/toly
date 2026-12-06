@@ -1,5 +1,4 @@
 use crate::telemetry::{
-    auth::UploadToken,
     model::{IngestBatch, IngestResponse, MAX_BATCH_SIZE, MIN_SAMPLES_FOR_WEIGHTS, PublicReport},
     store::TelemetryStore,
 };
@@ -8,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, Semaphore, broadcast};
-use topcoat::router::{HeaderMap, StatusCode};
+use topcoat::router::StatusCode;
 
 /// Minimum interval between local SQLite report fits.
 const LOCAL_REPORT_TTL: Duration = Duration::from_secs(60);
@@ -41,31 +40,28 @@ enum ReportSource {
 pub(crate) struct TelemetryService {
     source: ReportSource,
     store: Option<TelemetryStore>,
-    token: Option<UploadToken>,
     upload: Arc<Semaphore>,
     snapshot: Arc<Mutex<Option<ReportSnapshot>>>,
     updates: broadcast::Sender<()>,
 }
 
 impl TelemetryService {
-    pub(crate) fn local(store: TelemetryStore, token: Option<&str>) -> Self {
+    pub(crate) fn local(store: TelemetryStore) -> Self {
         let (updates, _) = broadcast::channel(UPDATE_CHANNEL_CAPACITY);
         Self {
             source: ReportSource::Local(store.clone()),
             store: Some(store),
-            token: UploadToken::from_raw(token),
             upload: Arc::new(Semaphore::new(1)),
             snapshot: Arc::new(Mutex::new(None)),
             updates,
         }
     }
 
-    pub(crate) fn upstream(base_url: String, token: Option<&str>) -> Self {
+    pub(crate) fn upstream(base_url: String) -> Self {
         let (updates, _) = broadcast::channel(UPDATE_CHANNEL_CAPACITY);
         Self {
             source: ReportSource::Upstream { base_url },
             store: None,
-            token: UploadToken::from_raw(token),
             upload: Arc::new(Semaphore::new(1)),
             snapshot: Arc::new(Mutex::new(None)),
             updates,
@@ -126,27 +122,9 @@ impl TelemetryService {
         }
     }
 
-    pub(crate) fn authorize_upload(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<bool, (StatusCode, String)> {
-        if !headers.contains_key(topcoat::router::header::AUTHORIZATION) {
-            return Ok(false);
-        }
-        let Some(expected) = self.token else {
-            return Err((StatusCode::UNAUTHORIZED, String::new()));
-        };
-        if expected.verify_headers(headers) {
-            Ok(true)
-        } else {
-            Err((StatusCode::UNAUTHORIZED, String::new()))
-        }
-    }
-
     pub(crate) async fn ingest_batch(
         &self,
         batch: IngestBatch,
-        authenticated: bool,
         budget: u32,
     ) -> Result<IngestResponse, (StatusCode, String)> {
         let Some(store) = self.store.clone() else {
@@ -164,16 +142,13 @@ impl TelemetryService {
         let _permit = Arc::clone(&self.upload)
             .try_acquire_owned()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
-        let response = store
-            .insert_batch(&batch, authenticated, budget)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "telemetry ingest write failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "telemetry database unavailable".to_owned(),
-                )
-            })?;
+        let response = store.insert_batch(&batch, budget).await.map_err(|error| {
+            tracing::error!(%error, "telemetry ingest write failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "telemetry database unavailable".to_owned(),
+            )
+        })?;
         if response.accepted > 0 {
             let _ = self.updates.send(());
         }

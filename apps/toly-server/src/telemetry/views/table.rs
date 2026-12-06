@@ -21,6 +21,7 @@ struct TableRowData {
     model: String,
     window_name: String,
     samples: usize,
+    factor: String,
     avg_burn: String,
     est_turns: String,
     mae_pct: String,
@@ -43,6 +44,10 @@ fn prepare_rows(models: Vec<ModelWeightReport>) -> Vec<TableRowData> {
             let est_turns = item
                 .estimated_turns_per_window()
                 .map_or_else(|| "—".to_owned(), |v| v.to_string());
+            let factor = item.quota_hundredths_per_usd.map_or_else(
+                || "—".to_owned(),
+                |hundredths_per_usd| format!("{:.2}%", hundredths_per_usd / 100.0),
+            );
             let badge_variant = match item.confidence.as_str() {
                 "high" => BadgeVariant::Primary,
                 "medium" => BadgeVariant::Secondary,
@@ -54,6 +59,7 @@ fn prepare_rows(models: Vec<ModelWeightReport>) -> Vec<TableRowData> {
                 model,
                 window_name: item.window_name,
                 samples: item.samples,
+                factor,
                 avg_burn: format!("{:.3}%", item.avg_quota_per_turn),
                 est_turns,
                 mae_pct: format!("{:.2}%", item.mae_pct),
@@ -109,7 +115,7 @@ pub(crate) async fn models_table(
                 attrs: attributes! { id="quota-models-table" class="border-y border-border" },
                 table_caption(
                     attrs: attributes! { class="pb-2 text-left font-mono text-xs" },
-                    "Observed quota burn rates and fitted token weights per provider and window."
+                    "Observed quota burn rates and fitted quota-per-API-dollar factors per provider and window."
                 )
                 table_headers(
                     column: sort_col,
@@ -160,6 +166,14 @@ async fn table_headers(
                 sortable_head(
                     label: "Samples",
                     col: "samples",
+                    align_right: true,
+                    sort_col: column.clone(),
+                    sort_asc: ascending.clone(),
+                    sort_announcement: announcement.clone()
+                )
+                sortable_head(
+                    label: "% / $",
+                    col: "factor",
                     align_right: true,
                     sort_col: column.clone(),
                     sort_asc: ascending.clone(),
@@ -234,6 +248,10 @@ async fn table_rows(
                     )
                     table_cell(
                         attrs: attributes! { class="text-right font-mono text-primary tabular-nums" },
+                        (item.factor.clone())
+                    )
+                    table_cell(
+                        attrs: attributes! { class="text-right font-mono text-primary tabular-nums" },
                         (item.avg_burn.clone())
                     )
                     table_cell(
@@ -304,7 +322,7 @@ async fn sortable_head(
                             const table = document.getElementById('quota-models-table');\
                             if (!table || !table.tBodies[0]) return;\
                             const tbody = table.tBodies[0];\
-                            const colMap = { provider: 0, model: 1, window: 2, samples: 3, burn: 4, est_turns: 5, mae: 6 };\
+                            const colMap = { provider: 0, model: 1, window: 2, samples: 3, factor: 4, burn: 5, est_turns: 6, mae: 7 };\
                             const idx = colMap[${col_str}];\
                             if (idx === undefined) return;\
                             const numeric = idx >= 3;\
@@ -335,4 +353,43 @@ async fn sortable_head(
             </button>
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_rows_formats_quota_factor_as_pct_per_dollar_or_dash() {
+        let base = ModelWeightReport {
+            provider: "claude".to_owned(),
+            model: "claude-sonnet-4-6".to_owned(),
+            effort: String::new(),
+            window_name: "5h".to_owned(),
+            samples: 5,
+            total_turns: 20,
+            total_quota_pct: 10.0,
+            avg_quota_per_turn: 0.5,
+            uncached_pct_per_mtok: 0.0,
+            cache_read_pct_per_mtok: 0.0,
+            output_pct_per_mtok: 0.0,
+            cache_read_ratio: 0.0,
+            output_ratio: 0.0,
+            weights_ready: false,
+            quota_hundredths_per_usd: Some(210.0),
+            factor_samples: 4,
+            outliers_excluded: 1,
+            mae_pct: 0.15,
+            confidence: "early".to_owned(),
+        };
+        let unpriced = ModelWeightReport {
+            model: "custom".to_owned(),
+            samples: 3,
+            quota_hundredths_per_usd: None,
+            ..base.clone()
+        };
+        let rows = prepare_rows(vec![base, unpriced]);
+        assert_eq!(rows[0].factor, "2.10%");
+        assert_eq!(rows[1].factor, "—");
+    }
 }

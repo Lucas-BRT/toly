@@ -365,9 +365,24 @@ impl LaunchRules for CodexAdapter {
     }
 }
 
+/// Profile-relative JSON file holding Codex CLI OAuth tokens and account id.
+const CODEX_AUTH_JSON: &str = "auth.json";
+
 impl ProviderAdapter for CodexAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CODEX_SPEC
+    }
+
+    fn stable_account_id(&self, profile: &ProfileEnvironment) -> Option<String> {
+        let raw = std::fs::read_to_string(profile.state_root().join(CODEX_AUTH_JSON)).ok()?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        parsed
+            .get("tokens")?
+            .get("account_id")?
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
 }
 

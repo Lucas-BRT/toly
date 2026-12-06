@@ -50,8 +50,8 @@ sharing = "allowlist"
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
 | `update_channel` | `"stable"` | Release channel tracked by `toly update` and background checks: `stable` (tagged releases from `main`) or `preview` (alias `dev`, rolling builds from `develop`). |
-| `telemetry_share` | `false` | Share quota and token-usage samples with the telemetry server and fetch community quota weights. |
-| `telemetry_endpoint` | `"https://toly.lucasbrt.dev"` | Base URL for telemetry server uploads and weight requests when sharing is enabled. |
+| `telemetry_share` | `false` | Share anonymized quota and token-usage samples with the telemetry server and fetch community quota weights. |
+| `telemetry_endpoint` | `"https://toly.lucasbrt.dev"` | Base URL for telemetry uploads and weight requests when sharing is enabled. |
 | `animations` | `"auto"` | `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
 | `statusline_bridge` | `false` | Legacy shorthand for `[statusline] enabled = true` ([status bar](everyday-use.md#quota-from-claude-code-sessions)). |
@@ -61,14 +61,15 @@ sharing = "allowlist"
 | `model_equivalents` | none | [Names of one model in each CLI](#model-names-on-other-providers). |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 
-Uploaded telemetry samples include provider, model attribution, CLI versions, quota and
-timing, token counts, context bands, compaction counts, and reported cost when
-available. Uploads exclude account IDs, session IDs, prompts, and credentials.
-The telemetry server can identify intervals attributed to a single model from the upload.
+Shared telemetry samples include provider, model attribution, CLI versions,
+quota and timing, token counts, context bands, compaction counts, and reported
+cost when available. When a provider exposes a stable account ID and window
+reset time, uploads also include an opaque per-window SHA-256 `window_key` that
+hides the provider account ID and reset time while letting the server merge
+multi-machine drops within one reset period without linking separate windows or
+accounts. Uploads exclude account names, session IDs, prompts, and credentials.
+The server can identify intervals attributed to a single model from the upload.
 Uploads are anonymous and need no token. Toly only sends them over HTTPS.
-A server-issued bearer token saved in a private file named
-`telemetry-upload-token` beside `config.toml` (mode `0600` on Unix) is sent
-when present. It only marks where samples came from; it is not required.
 Local telemetry is always recorded; `telemetry_share` only controls uploads.
 Community weights remain publicly readable.
 

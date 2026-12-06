@@ -107,13 +107,7 @@ automatically. Before upgrading an existing Dokploy deployment, take a backup
 copy of `/data/carcara.db` and remove any explicit `TOLY_TELEMETRY_DB=/data/carcara.db`
 override so the new default path takes effect.
 
-Uploads are anonymous: a request without an `Authorization` header is accepted.
-`TOLY_TELEMETRY_UPLOAD_TOKEN` is optional. When it is set, uploads that present
-the matching token (the client's
-[token file](configuration.md#top-level-keys)) are stored as authenticated, and a
-wrong token is refused. Authenticated and anonymous samples both count in the
-report and the downloadable weights; the flag is kept as provenance only,
-because a token shipped with an open-source client cannot stay secret.
+Uploads are anonymous and take no authentication token.
 
 Each client IP may add 1,000 accepted samples per day
 (`TOLY_RATE_LIMIT_SAMPLES_PER_DAY`). Duplicates and rejected samples do not
@@ -122,8 +116,10 @@ and clients send them again later. Requests are also limited per minute
 (`TOLY_RATE_LIMIT_SAMPLES_PER_MIN`, `TOLY_RATE_LIMIT_REPORT_PER_MIN`).
 
 The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
-samples per report. Uploads cannot grow the database past 10,000 sample rows.
-At capacity, new rows are counted in the upload response's `at_capacity` field.
-Existing rows remain available for review or archiving. Window names are
-stored in canonical form (`5h`, `weekly`, `weekly-<model>` for Claude's
-per-model weeks), and existing rows are renamed at startup.
+samples per report. The database keeps the newest 50,000 sample rows and rotates
+out the oldest on ingest (`at_capacity` remains `0` for older clients). Window
+names are stored in canonical form (`5h`, `weekly`, `weekly-<model>` for
+Claude's per-model weeks), and existing rows are renamed at startup. Multi-machine
+drops sharing an opaque `window_key` (hiding the provider account ID and reset
+time) and identical quota bounds merge within that reset period, while differing
+overlapping ranges in the same window period are excluded from fits.

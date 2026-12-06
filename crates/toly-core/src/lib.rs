@@ -54,7 +54,7 @@ pub use telemetry::{
     ContextOccupancy, CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride,
     ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnDetail,
     TurnQuota, TurnRecord, TurnTiming, default_model_profile, evaluate_compaction,
-    model_profile_key,
+    known_model_profile, model_profile_key,
 };
 pub use telemetry_calibration::{
     AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,

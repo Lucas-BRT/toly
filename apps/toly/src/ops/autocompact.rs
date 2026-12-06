@@ -1,7 +1,7 @@
 //! Shared quota-first autocompact calibration workflow used by both CLI and dashboard.
 
 use crate::app::App;
-use crate::ops::telemetry::{CarcaraWeightPrior, collect_telemetry_for, pull_carcara_weights};
+use crate::ops::telemetry::{CommunityWeightPrior, collect_telemetry_for, pull_community_weights};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
@@ -63,7 +63,7 @@ pub(crate) fn calibrate_all(
 ) -> CalibrationBatchReport {
     let summaries = collect_telemetry_for(config, paths, account_filter, max_sessions);
     let quota_samples = load_quota_samples(paths);
-    let community_priors = pull_carcara_weights(config);
+    let community_priors = pull_community_weights(config);
     calibrate_from_summaries(&summaries, &quota_samples, &community_priors, preset)
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn calibrate_all(
 pub(crate) fn calibrate_from_summaries(
     summaries: &[AccountTelemetrySummary],
     quota_samples: &[QuotaBurnSample],
-    community_priors: &BTreeMap<String, CarcaraWeightPrior>,
+    community_priors: &BTreeMap<String, CommunityWeightPrior>,
     preset: AutocompactPreset,
 ) -> CalibrationBatchReport {
     let mut grouped: BTreeMap<(ProviderKind, String), Vec<&SessionTelemetrySummary>> =

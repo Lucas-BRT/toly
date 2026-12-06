@@ -12,7 +12,7 @@ use topcoat::{
         Body, BodyLimit, HeaderValue, Next, OriginPolicy, StatusCode,
         content::Json,
         header, layer,
-        request::{Bytes, headers},
+        request::Bytes,
         response::{IntoResponse, Response},
         route, router,
     },
@@ -47,11 +47,9 @@ async fn v1_cors(cx: &Cx, body: Body, next: Next<'_>) -> topcoat::Result<Respons
     with(Operation::new()
         .summary("Ingest quota telemetry samples")
         .tag("telemetry")
-        .security("bearer")
         .request::<Json<IngestBatch>>()
         .response_with::<Json<IngestResponse>>(StatusCode::OK, "Ingest summary")
         .response(StatusCode::BAD_REQUEST, "Invalid JSON payload")
-        .response(StatusCode::UNAUTHORIZED, "Missing or invalid bearer token")
         .response(StatusCode::PAYLOAD_TOO_LARGE, "Batch exceeds maximum size")
         .response(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded"))
 )]
@@ -62,10 +60,6 @@ pub(crate) async fn ingest_samples(cx: &Cx, body: Bytes) -> topcoat::Result<Resp
     }
 
     let service = context::<TelemetryService>(cx);
-    let authenticated = match service.authorize_upload(headers(cx)) {
-        Ok(authenticated) => authenticated,
-        Err(err) => return err.into_response(cx),
-    };
 
     let batch: IngestBatch = match serde_json::from_slice(&body) {
         Ok(batch) => batch,
@@ -77,7 +71,7 @@ pub(crate) async fn ingest_samples(cx: &Cx, body: Bytes) -> topcoat::Result<Resp
     if budget == 0 {
         return (StatusCode::TOO_MANY_REQUESTS, "daily sample limit reached").into_response(cx);
     }
-    match service.ingest_batch(batch, authenticated, budget).await {
+    match service.ingest_batch(batch, budget).await {
         Ok(res) => {
             limiters
                 .daily_samples

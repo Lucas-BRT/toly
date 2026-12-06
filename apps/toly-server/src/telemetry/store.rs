@@ -1,5 +1,5 @@
 use crate::telemetry::{
-    fit::{FitRow, fit_nnls_weights},
+    fit::{FactorRow, fit_quota_factor},
     model::{
         IngestBatch, IngestResponse, ModelWeightReport, PublicReport, QuotaSampleIn,
         confidence_label, normalize_window,
@@ -25,17 +25,16 @@ const LEGACY_TELEMETRY_DB_FILE: &str = "carcara.db";
 pub(crate) const MAX_STORED_SAMPLES: usize = 50_000;
 /// Total number of newest eligible rows used by each report.
 const MAX_REPORT_SAMPLES: usize = 1_000;
-/// Threshold below which uncached weight is treated as zero for ratio calculation.
-const RATIO_EPSILON: f64 = 1e-6;
-/// Scale factor converting raw token counts into millions of tokens.
-const TOKENS_PER_MILLION: f64 = 1e6;
 
 const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 const PRECISE_QUOTA_AND_DAY_ONLY: &str =
     include_str!("../../migrations/0003_precise_quota_and_day_only.sql");
+const WINDOW_KEY_AND_OVERLAP: &str =
+    include_str!("../../migrations/0004_window_key_and_overlap.sql");
+const API_COST_USD: &str = include_str!("../../migrations/0005_api_cost_usd.sql");
 
-type ReportRow = (String, String, String, String, i64, i64, i64, i64, i64);
+type ReportRow = (String, String, String, String, i64, i64, Option<f64>);
 
 /// SQLite-backed store for anonymized quota samples.
 #[derive(Clone)]
@@ -66,7 +65,6 @@ impl TelemetryStore {
     pub(crate) async fn insert_batch(
         &self,
         batch: &IngestBatch,
-        authenticated: bool,
         mut budget: u32,
     ) -> anyhow::Result<IngestResponse> {
         // The day only: an exact arrival time would show when people work.
@@ -87,36 +85,24 @@ impl TelemetryStore {
                 continue;
             }
             let hash = sample.dedup_hash();
-            let existing: Option<i64> = sqlx::query_scalar(
-                "SELECT authenticated FROM quota_samples WHERE sample_hash = ?1",
+            let already_seen: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM quota_samples WHERE sample_hash = ?1)
+                     OR EXISTS(SELECT 1 FROM merged_sample_hashes WHERE sample_hash = ?1)",
             )
             .bind(&hash)
-            .fetch_optional(&mut *tx)
+            .fetch_one(&mut *tx)
             .await
             .context("lookup existing quota sample")?;
-
-            match existing {
-                // Only an authenticated copy replaces a stored anonymous one; anything
-                // else is a re-send, which clients do on every upload.
-                Some(stored) if stored != 0 || !authenticated => {
-                    duplicates += 1;
-                    continue;
-                }
-                _ if budget == 0 => {
-                    over_daily_limit += 1;
-                    continue;
-                }
-                Some(_) => {
-                    sqlx::query("DELETE FROM quota_samples WHERE sample_hash = ?1")
-                        .bind(&hash)
-                        .execute(&mut *tx)
-                        .await
-                        .context("replace unauthenticated quota sample")?;
-                }
-                None => {}
+            if already_seen {
+                duplicates += 1;
+                continue;
+            }
+            if budget == 0 {
+                over_daily_limit += 1;
+                continue;
             }
 
-            insert_sample(&mut tx, &hash, &now, sample, authenticated).await?;
+            store_sample_with_window_dedup(&mut tx, &hash, &now, sample).await?;
 
             budget -= 1;
             accepted += 1;
@@ -131,6 +117,13 @@ impl TelemetryStore {
             .execute(&mut *tx)
             .await
             .context("rotate out the oldest quota samples")?;
+            sqlx::query(
+                "DELETE FROM merged_sample_hashes
+                 WHERE target_hash NOT IN (SELECT sample_hash FROM quota_samples)",
+            )
+            .execute(&mut *tx)
+            .await
+            .context("prune rotated merged sample hashes")?;
         }
 
         tx.commit()
@@ -147,14 +140,13 @@ impl TelemetryStore {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    /// Fits every single-model sample, anonymous or not: in an open-source client an upload token
-    /// cannot stay secret, so `authenticated` is kept as provenance only.
+    /// Fits every eligible single-model sample into one quota-per-API-dollar factor per group.
     pub(crate) async fn compute_report(&self) -> anyhow::Result<PublicReport> {
-        type FitGroup = Vec<(FitRow, i64, i64)>;
+        type FitGroup = Vec<(i64, i64, Option<f64>)>;
 
-        let sql = "SELECT provider, model, effort, window_name, quota_delta_hundredths, uncached_input, cache_read, output_tokens, turns_delta
+        let sql = "SELECT provider, model, effort, window_name, quota_delta_hundredths, turns_delta, api_cost_usd
              FROM quota_samples
-             WHERE single_model = 1
+             WHERE single_model = 1 AND overlap_excluded = 0
              ORDER BY rowid DESC
              LIMIT ?1";
 
@@ -174,26 +166,15 @@ impl TelemetryStore {
             effort,
             window_name,
             quota_delta_hundredths,
-            uncached_input,
-            cache_read,
-            output_tokens,
             turns_delta,
+            api_cost_usd,
         ) in rows
         {
             total_turns = total_turns.saturating_add(turns_delta);
             grouped
                 .entry((provider, model, effort, window_name))
                 .or_default()
-                .push((
-                    FitRow {
-                        quota_pct: quota_delta_hundredths as f64 / 100.0,
-                        uncached_mtok: uncached_input as f64 / TOKENS_PER_MILLION,
-                        cache_read_mtok: cache_read as f64 / TOKENS_PER_MILLION,
-                        output_mtok: output_tokens as f64 / TOKENS_PER_MILLION,
-                    },
-                    turns_delta,
-                    quota_delta_hundredths,
-                ));
+                .push((quota_delta_hundredths, turns_delta, api_cost_usd));
         }
 
         let mut models = Vec::with_capacity(grouped.len());
@@ -202,22 +183,20 @@ impl TelemetryStore {
             let turns = entries
                 .iter()
                 .fold(0_i64, |sum, (_, count, _)| sum.saturating_add(*count));
-            let quota = entries.iter().fold(0_i64, |sum, (_, _, hundredths)| {
+            let quota = entries.iter().fold(0_i64, |sum, (hundredths, _, _)| {
                 sum.saturating_add(*hundredths)
             }) as f64
                 / 100.0;
-            let fit_rows: Vec<FitRow> = entries.iter().map(|(row, _, _)| *row).collect();
-            let (weights, mae) = fit_nnls_weights(&fit_rows);
-            let cache_read_ratio = if weights[0] > RATIO_EPSILON {
-                weights[1] / weights[0]
-            } else {
-                0.0
-            };
-            let output_ratio = if weights[0] > RATIO_EPSILON {
-                weights[2] / weights[0]
-            } else {
-                0.0
-            };
+            let factor_rows: Vec<FactorRow> = entries
+                .iter()
+                .filter_map(|&(quota_delta_hundredths, _, cost)| {
+                    cost.map(|api_cost_usd| FactorRow {
+                        quota_delta_hundredths,
+                        api_cost_usd,
+                    })
+                })
+                .collect();
+            let fit = fit_quota_factor(&factor_rows);
             models.push(ModelWeightReport {
                 provider,
                 model,
@@ -227,12 +206,16 @@ impl TelemetryStore {
                 total_turns: turns,
                 total_quota_pct: quota,
                 avg_quota_per_turn: if turns > 0 { quota / turns as f64 } else { 0.0 },
-                uncached_pct_per_mtok: weights[0],
-                cache_read_pct_per_mtok: weights[1],
-                output_pct_per_mtok: weights[2],
-                cache_read_ratio,
-                output_ratio,
-                mae_pct: mae,
+                uncached_pct_per_mtok: 0.0,
+                cache_read_pct_per_mtok: 0.0,
+                output_pct_per_mtok: 0.0,
+                cache_read_ratio: 0.0,
+                output_ratio: 0.0,
+                weights_ready: false,
+                quota_hundredths_per_usd: fit.quota_hundredths_per_usd,
+                factor_samples: fit.factor_samples,
+                outliers_excluded: fit.outliers_excluded,
+                mae_pct: fit.mae_pct,
                 confidence: confidence_label(samples).to_owned(),
             });
         }
@@ -294,6 +277,30 @@ async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
             .await
             .context("add precise quota, reasoning and tier; keep only arrival days")?;
     }
+    let has_window_key: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'window_key')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry window_key column")?;
+    if !has_window_key {
+        sqlx::raw_sql(WINDOW_KEY_AND_OVERLAP)
+            .execute(&mut *tx)
+            .await
+            .context("add window_key, quota bounds and overlap flag")?;
+    }
+    let has_api_cost: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'api_cost_usd')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry api_cost_usd column")?;
+    if !has_api_cost {
+        sqlx::raw_sql(API_COST_USD)
+            .execute(&mut *tx)
+            .await
+            .context("add telemetry api_cost_usd column")?;
+    }
     tx.commit().await.context("commit telemetry schema")?;
     Ok(())
 }
@@ -343,12 +350,131 @@ async fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn store_sample_with_window_dedup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    hash: &str,
+    now: &str,
+    sample: &QuotaSampleIn,
+) -> anyhow::Result<()> {
+    let window_name = normalize_window(&sample.window_name);
+    let range = sample.quota_range_hundredths();
+    if !sample.window_key.is_empty()
+        && let Some((before_h, after_h)) = range
+    {
+        let exact: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT sample_hash, model, effort FROM quota_samples
+             WHERE window_key = ?1
+               AND quota_before_hundredths = ?2
+               AND quota_after_hundredths = ?3
+             LIMIT 1",
+        )
+        .bind(&sample.window_key)
+        .bind(before_h)
+        .bind(after_h)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("lookup matching window drop for merge")?;
+
+        if let Some((target_hash, target_model, target_effort)) = exact {
+            let keep_single = sample.single_model
+                && target_model == sample.model.trim()
+                && target_effort == sample.effort.trim();
+            merge_into_existing_drop(tx, hash, &target_hash, sample, keep_single).await?;
+            return Ok(());
+        }
+
+        let overlap_updated = sqlx::query(
+            "UPDATE quota_samples
+             SET overlap_excluded = 1
+             WHERE window_key = ?1
+               AND quota_before_hundredths > quota_after_hundredths
+               AND quota_after_hundredths < ?2
+               AND ?3 < quota_before_hundredths",
+        )
+        .bind(&sample.window_key)
+        .bind(before_h)
+        .bind(after_h)
+        .execute(&mut **tx)
+        .await
+        .context("flag overlapping window intervals")?
+        .rows_affected();
+
+        return insert_sample(
+            tx,
+            hash,
+            now,
+            sample,
+            &window_name,
+            (before_h, after_h),
+            overlap_updated > 0,
+        )
+        .await;
+    }
+
+    let bounds = range.unwrap_or((0, 0));
+    insert_sample(tx, hash, now, sample, &window_name, bounds, false).await
+}
+
+async fn merge_into_existing_drop(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    hash: &str,
+    target_hash: &str,
+    sample: &QuotaSampleIn,
+    keep_single: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE quota_samples
+         SET uncached_input = uncached_input + ?1,
+             cache_read = cache_read + ?2,
+             cache_write = cache_write + ?3,
+             output_tokens = output_tokens + ?4,
+             reasoning_output = reasoning_output + ?5,
+             turns_delta = turns_delta + ?6,
+             peak_context_tokens = MAX(peak_context_tokens, ?7),
+             cold_miss_turns = cold_miss_turns + ?8,
+             compactions_in_interval = compactions_in_interval + ?9,
+             single_model = CASE WHEN ?10 = 1 THEN single_model ELSE 0 END,
+             api_cost_usd = CASE
+                 WHEN api_cost_usd IS NOT NULL AND ?11 IS NOT NULL THEN api_cost_usd + ?11
+                 ELSE NULL
+             END
+         WHERE sample_hash = ?12",
+    )
+    .bind(sample.uncached_input)
+    .bind(sample.cache_read)
+    .bind(sample.cache_write)
+    .bind(sample.output_tokens)
+    .bind(sample.reasoning_output)
+    .bind(sample.turns_delta)
+    .bind(sample.peak_context_tokens)
+    .bind(sample.cold_miss_turns)
+    .bind(sample.compactions_in_interval)
+    .bind(i64::from(keep_single))
+    .bind(sample.api_cost_usd)
+    .bind(target_hash)
+    .execute(&mut **tx)
+    .await
+    .context("merge shared-window quota drop")?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO merged_sample_hashes (sample_hash, target_hash)
+         VALUES (?1, ?2)",
+    )
+    .bind(hash)
+    .bind(target_hash)
+    .execute(&mut **tx)
+    .await
+    .context("record merged sample hash")?;
+    Ok(())
+}
+
 async fn insert_sample(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     hash: &str,
     now: &str,
     sample: &QuotaSampleIn,
-    authenticated: bool,
+    window_name: &str,
+    bounds: (i64, i64),
+    overlap_excluded: bool,
 ) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO quota_samples (
@@ -356,11 +482,14 @@ async fn insert_sample(
             provider, model, plan_kind, window_name, bucket,
             quota_delta_pct, uncached_input, cache_read, cache_write,
             output_tokens, turns_delta, peak_context_tokens,
-            cold_miss_turns, compactions_in_interval, single_model, authenticated, effort,
-            quota_delta_hundredths, reasoning_output, plan_tier
+            cold_miss_turns, compactions_in_interval, single_model, effort,
+            quota_delta_hundredths, reasoning_output, plan_tier,
+            window_key, quota_before_hundredths, quota_after_hundredths, overlap_excluded,
+            api_cost_usd
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
+            ?24, ?25, ?26, ?27, ?28
         )",
     )
     .bind(hash)
@@ -370,7 +499,7 @@ async fn insert_sample(
     .bind(sample.provider.trim().to_ascii_lowercase())
     .bind(sample.model.trim())
     .bind(sample.plan_kind.trim().to_ascii_lowercase())
-    .bind(normalize_window(&sample.window_name))
+    .bind(window_name)
     .bind(sample.bucket.trim().to_ascii_lowercase())
     .bind(sample.quota_delta_pct)
     .bind(sample.uncached_input)
@@ -382,11 +511,15 @@ async fn insert_sample(
     .bind(sample.cold_miss_turns)
     .bind(sample.compactions_in_interval)
     .bind(i64::from(sample.single_model))
-    .bind(i64::from(authenticated))
     .bind(sample.effort.trim())
     .bind(sample.quota_hundredths())
     .bind(sample.reasoning_output)
     .bind(sample.plan_tier.trim())
+    .bind(&sample.window_key)
+    .bind(bounds.0)
+    .bind(bounds.1)
+    .bind(i64::from(overlap_excluded))
+    .bind(sample.api_cost_usd)
     .execute(&mut **tx)
     .await
     .context("insert quota sample")?;
