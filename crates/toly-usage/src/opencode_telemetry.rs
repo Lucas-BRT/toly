@@ -240,9 +240,9 @@ async fn list_tables(conn: &mut SqliteConnection) -> HashSet<String> {
 
 async fn read_sessions(
     conn: &mut SqliteConnection,
-    session_sql: &str,
-    message_sql: &str,
-    part_sql: Option<&str>,
+    session_sql: &'static str,
+    message_sql: &'static str,
+    part_sql: Option<&'static str>,
     max_sessions: usize,
 ) -> Vec<SessionTelemetrySummary> {
     let Ok(limit) = i64::try_from(max_sessions) else {
@@ -344,7 +344,7 @@ mod tests {
                 let mut conn = SqliteConnection::connect_with(&options)
                     .await
                     .expect("open writer");
-                sqlx::raw_sql(sql)
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
                     .execute(&mut conn)
                     .await
                     .expect("seed db");
