@@ -61,10 +61,7 @@ Before it is supported:
   offered when a limit is hit, and optionally one shared history per provider.
   Works by hand for `agy`; Claude, Codex and Copilot need a test first. See
   [the proposal](design/session-handoff.md).
-- **Copilot status line,** for live quota from inside Copilot sessions as the
-  other providers have.
-- **Cleaner shared quota data:** count an account used from two computers once,
-  notice use outside toly (web, IDE), and stop sending one interval as both
-  `5h` and `weekly`.
+- **Quota spent outside toly** (web, IDE): notice it, since today it makes an
+  interval look more expensive than its tokens.
 - **Telemetry upload v2,** the more private format. Shelved for now; see
   [the design](design/telemetry-v2.md).
