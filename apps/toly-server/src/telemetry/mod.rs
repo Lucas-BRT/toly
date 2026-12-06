@@ -536,4 +536,73 @@ mod tests {
         assert_eq!(report["total_samples"], 3);
         assert_eq!(report["total_turns"], 11);
     }
+
+    #[tokio::test]
+    async fn fits_weighted_median_factor_excludes_outliers_and_keeps_weights_json_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("toly-metrics.db");
+        let service = init_service(db, Some("test-token"), None).await.unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
+
+        let priced = |delta_h: i64, cost: f64, key: &str| {
+            serde_json::json!({
+                "toly_version": "0.9.0",
+                "provider": "claude",
+                "model": "claude-sonnet-4-6",
+                "effort": "high",
+                "plan_kind": "subscription",
+                "window_name": "5h",
+                "bucket": "default",
+                "quota_delta_pct": delta_h / 100,
+                "quota_delta_hundredths": delta_h,
+                "uncached_input": 10_000,
+                "cache_read": 50_000,
+                "cache_write": 0,
+                "output_tokens": 1_000,
+                "turns_delta": 4,
+                "single_model": true,
+                "interval_key": key,
+                "api_cost_usd": cost,
+            })
+        };
+
+        // Ratios: 200, 210, 220, and one outlier at 1500 (> 3 * median).
+        let resp = post_samples(
+            &app,
+            &serde_json::json!({
+                "samples": [
+                    priced(200, 1.0, "s1"),
+                    priced(420, 2.0, "s2"),
+                    priced(220, 1.0, "s3"),
+                    priced(1_500, 1.0, "s4-outlier"),
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(resp["accepted"], 4);
+
+        let weights = get_json(&app, "/v1/weights.json").await;
+        let model = &weights["models"][0];
+        // Backward-compatible fields are preserved and legacy 3-weight ratios marked unready.
+        assert_eq!(model["weights_ready"], false);
+        assert!(model["cache_read_ratio"].is_number());
+        assert!(model["output_ratio"].is_number());
+        assert!(model["uncached_pct_per_mtok"].is_number());
+        // Weighted median of inliers (200 w=1, 210 w=2, 220 w=1) is 210 hundredths/$.
+        assert!((model["quota_hundredths_per_usd"].as_f64().unwrap() - 210.0).abs() < 1e-6);
+        assert_eq!(model["factor_samples"], 3);
+        assert_eq!(model["outliers_excluded"], 1);
+
+        let report = get_json(&app, "/v1/report.json").await;
+        assert!(
+            (report["models"][0]["quota_hundredths_per_usd"]
+                .as_f64()
+                .unwrap()
+                - 210.0)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(report["models"][0]["outliers_excluded"], 1);
+    }
 }

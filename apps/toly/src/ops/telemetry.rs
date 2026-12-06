@@ -409,6 +409,13 @@ fn encode_sample_payload(s: &QuotaBurnSample, account_hash: Option<&str>) -> ser
     {
         obj.insert("account_hash".to_owned(), serde_json::json!(hash));
     }
+    if let Some(cost_usd) = toly_core::known_model_profile(s.provider, s.model.as_deref())
+        .map(|profile| profile.estimated_usd(&s.tokens_delta))
+        .filter(|cost| cost.is_finite() && *cost > 0.0)
+        && let Some(obj) = row.as_object_mut()
+    {
+        obj.insert("api_cost_usd".to_owned(), serde_json::json!(cost_usd));
+    }
     row
 }
 
@@ -1015,6 +1022,54 @@ mod tests {
         );
         assert_eq!(payload[0]["quota_before_hundredths"].as_u64(), Some(9_010));
         assert_eq!(payload[0]["quota_after_hundredths"].as_u64(), Some(8_510));
+        assert!(payload[0]["api_cost_usd"].as_f64().is_some_and(|c| c > 0.0));
         assert!(!payload[0].to_string().contains("my-secret-claude-name"));
+    }
+
+    #[test]
+    fn payload_omits_api_cost_usd_when_model_has_no_known_price() {
+        let now = Utc::now();
+        let unpriced = QuotaBurnSample {
+            provenance: TelemetryProvenance {
+                toly_version: "0.9.0".to_owned(),
+                harness_version: None,
+                parser_revision: 2,
+                plan_kind: PlanKind::Subscription,
+                machine_id: None,
+                captured_at: now,
+            },
+            timestamp_start: now - Duration::minutes(10),
+            timestamp_end: now,
+            account_id: "copilot-a".parse().expect("id"),
+            provider: ProviderKind::Copilot,
+            model: Some("custom-model".to_owned()),
+            effort: None,
+            model_attribution: QuotaModelAttribution::Verified,
+            window_name: "5h".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            window_resets_at: None,
+            quota_before_pct: 90,
+            quota_after_pct: 85,
+            quota_delta_pct: 5,
+            plan_tier: None,
+            quota_before_hundredths: Some(9_000),
+            quota_after_hundredths: Some(8_500),
+            tokens_delta: TokenUsage {
+                uncached_input: 1_000,
+                cache_read: 50_000,
+                output: 2_000,
+                ..TokenUsage::default()
+            },
+            turns_delta: 3,
+            context_bands: ContextBandTokens::default(),
+            peak_context_tokens: 51_000,
+            cold_miss_turns: 0,
+            spontaneous_eviction_turns: 0,
+            compactions_in_interval: 0,
+            reported_cost_usd_delta: None,
+        };
+        let payload = build_sample_payload(&[unpriced]);
+        assert_eq!(payload.len(), 1);
+        assert!(payload[0].get("api_cost_usd").is_none());
     }
 }

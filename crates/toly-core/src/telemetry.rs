@@ -1041,6 +1041,37 @@ pub fn default_model_profile(provider: ProviderKind, model: Option<&str>) -> Mod
     }
 }
 
+/// Built-in API pricing profile when `(provider, model)` has a known entry in the price table.
+/// Returns `None` when the model is absent, `"unknown"`, or falls back to generic defaults.
+#[must_use]
+pub fn known_model_profile(
+    provider: ProviderKind,
+    model: Option<&str>,
+) -> Option<ModelTelemetryProfile> {
+    let model = model
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))?;
+    let lower = model.to_ascii_lowercase();
+    match provider {
+        ProviderKind::Claude => Some(claude_model_profile(&lower)),
+        ProviderKind::Codex => Some(codex_model_profile(&lower)),
+        ProviderKind::Agy => {
+            if lower.contains("claude")
+                || lower.contains("opus")
+                || lower.contains("sonnet")
+                || lower.contains("haiku")
+            {
+                Some(claude_model_profile(&lower))
+            } else if lower.contains("gemini") {
+                Some(agy_model_profile(&lower))
+            } else {
+                None
+            }
+        }
+        ProviderKind::Opencode | ProviderKind::Copilot => None,
+    }
+}
+
 fn claude_model_profile(lower: &str) -> ModelTelemetryProfile {
     let base = ModelTelemetryProfile {
         context_window: 1_000_000,

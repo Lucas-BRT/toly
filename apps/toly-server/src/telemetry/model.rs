@@ -21,6 +21,8 @@ const MAX_QUOTA_DELTA_PCT: i64 = 100;
 const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
 /// Length of a lowercase hex-encoded SHA-256 provider account hash.
 const ACCOUNT_HASH_HEX_LEN: usize = 64;
+/// Upper bound for a single interval's API-rate cost in USD.
+const MAX_API_COST_USD: f64 = 10_000.0;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
@@ -83,6 +85,9 @@ pub struct QuotaSampleIn {
     pub quota_before_hundredths: i64,
     #[serde(default)]
     pub quota_after_hundredths: i64,
+    /// Interval token cost priced at API rates in USD; absent when the model has no price.
+    #[serde(default)]
+    pub api_cost_usd: Option<f64>,
 }
 
 fn default_parser_revision() -> i64 {
@@ -179,6 +184,11 @@ impl QuotaSampleIn {
             && self.quota_after_hundredths >= self.quota_before_hundredths
         {
             return Err("invalid quota_before_hundredths/quota_after_hundredths range");
+        }
+        if let Some(cost) = self.api_cost_usd
+            && (!cost.is_finite() || cost <= 0.0 || cost > MAX_API_COST_USD)
+        {
+            return Err("invalid api_cost_usd");
         }
         if self.plan_tier.len() > MAX_EFFORT_BYTES
             || !self
@@ -299,6 +309,18 @@ pub struct ModelWeightReport {
     pub output_pct_per_mtok: f64,
     pub cache_read_ratio: f64,
     pub output_ratio: f64,
+    /// Legacy 3-weight ratios are no longer fitted; relative token weights come from API prices.
+    #[serde(default)]
+    pub weights_ready: bool,
+    /// Fitted quota hundredths per API dollar (weighted median after >3x outlier exclusion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_hundredths_per_usd: Option<f64>,
+    /// Priced samples kept to fit `quota_hundredths_per_usd`.
+    #[serde(default)]
+    pub factor_samples: usize,
+    /// Priced samples excluded because their ratio exceeded 3x the median.
+    #[serde(default)]
+    pub outliers_excluded: usize,
     pub mae_pct: f64,
     pub confidence: String,
 }
@@ -428,6 +450,7 @@ mod proptests {
                     quota_after_pct: 0,
                     quota_before_hundredths: 0,
                     quota_after_hundredths: 0,
+                    api_cost_usd: None,
                 },
             )
     }
