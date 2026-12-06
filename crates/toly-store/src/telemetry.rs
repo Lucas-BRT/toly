@@ -112,6 +112,9 @@ impl AccountQuotaCheckpoint {
     }
 }
 
+/// Delimiter separating model id and reasoning effort inside `model_turns` keys.
+const MODEL_EFFORT_SEP: char = '\x1f';
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct QuotaSessionCounter {
     model: Option<String>,
@@ -119,6 +122,9 @@ struct QuotaSessionCounter {
     effort: Option<String>,
     turns: u64,
     tokens: u64,
+    /// Per-`(model, effort)` turn counts observed in this session (empty key = unknown model).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    model_turns: BTreeMap<String, u64>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -223,6 +229,9 @@ pub struct RecordedSessionTelemetry {
     /// Turns of this session already written to the ledger as [`LedgerTurn`]s.
     #[serde(default)]
     pub ledger_turns: u64,
+    /// Per-`(model, effort)` turn counts observed in this session (empty key = unknown model).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_turns: BTreeMap<String, u64>,
 }
 
 /// Observed real-world aggregates for one `<provider>/<model>` pair.
@@ -845,6 +854,7 @@ impl TelemetryStore {
                     effort: ses.effort.clone(),
                     turns: ses.turns,
                     tokens: ses.usage.total_tokens(),
+                    model_turns: ses.model_turns.clone(),
                 },
             );
             out.usage.add_assign(&ses.usage);
@@ -1210,6 +1220,7 @@ impl RecordedSessionTelemetry {
             reported_cost_usd: session.reported_cost_usd,
             updated_at: now,
             ledger_turns: 0,
+            model_turns: session_model_turns(session),
         }
     }
 
@@ -1239,6 +1250,8 @@ impl RecordedSessionTelemetry {
             && self.compaction_count == new_compactions
             && self.reported_context_window == new_window
             && self.model == incoming.model
+            && self.effort == incoming.effort
+            && self.model_turns == incoming.model_turns
             && self.reported_cost_usd == incoming.reported_cost_usd
             && self.cold_miss_turns == incoming.cold_miss_turns
             && self.spontaneous_eviction_turns == incoming.spontaneous_eviction_turns
@@ -1248,6 +1261,8 @@ impl RecordedSessionTelemetry {
             return false;
         }
         self.model.clone_from(&incoming.model);
+        self.effort.clone_from(&incoming.effort);
+        self.model_turns.clone_from(&incoming.model_turns);
         if incoming.toly_version.is_some() {
             self.toly_version.clone_from(&incoming.toly_version);
         }
@@ -1298,8 +1313,46 @@ struct AccountCumulativeTotals {
     reported_cost_usd: f64,
 }
 
+fn encode_model_effort_key(model: Option<&str>, effort: Option<&str>) -> String {
+    let Some(model) = model.filter(|m| !m.is_empty()) else {
+        return String::new();
+    };
+    match effort.filter(|e| !e.is_empty()) {
+        Some(effort) => format!("{model}{MODEL_EFFORT_SEP}{effort}"),
+        None => model.to_owned(),
+    }
+}
+
+fn decode_model_effort_key(key: &str) -> Option<(&str, Option<&str>)> {
+    if key.is_empty() {
+        return None;
+    }
+    match key.split_once(MODEL_EFFORT_SEP) {
+        Some((model, effort)) => Some((model, (!effort.is_empty()).then_some(effort))),
+        None => Some((key, None)),
+    }
+}
+
+fn session_model_turns(session: &SessionTelemetrySummary) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    let has_per_turn_model = session
+        .turn_history
+        .iter()
+        .any(|pt| pt.detail.model.is_some());
+    if has_per_turn_model {
+        for pt in &session.turn_history {
+            let key = encode_model_effort_key(pt.detail.model.as_deref(), pt.detail.effort.as_deref());
+            *counts.entry(key).or_insert(0) += 1;
+        }
+    } else if session.turns > 0 {
+        let key = encode_model_effort_key(session.model.as_deref(), session.effort.as_deref());
+        counts.insert(key, session.turns);
+    }
+    counts
+}
+
 impl AccountQuotaCheckpoint {
-    /// Attributes the interval to one `(model, effort)` pair when every session that moved used it.
+    /// Attributes the interval to one `(model, effort)` pair when every turn that moved used it.
     fn model_attribution(
         &self,
         next: &Self,
@@ -1313,30 +1366,71 @@ impl AccountQuotaCheckpoint {
             return (Unknown, None);
         }
 
-        let mut models = std::collections::BTreeSet::new();
+        let mut models: std::collections::BTreeSet<(&str, Option<&str>)> =
+            std::collections::BTreeSet::new();
         let mut uncertain = false;
         for (key, current) in after {
             let previous = before.get(key);
             if previous.is_some_and(|previous| previous == current) {
                 continue;
             }
-            if let Some(previous) = previous
-                && (current.tokens < previous.tokens
-                    || current.turns < previous.turns
-                    || current.model != previous.model
-                    || current.effort != previous.effort)
-            {
-                uncertain = true;
-                continue;
+            if let Some(previous) = previous {
+                if current.tokens < previous.tokens || current.turns < previous.turns {
+                    uncertain = true;
+                    continue;
+                }
+                if !current.model_turns.is_empty() && !previous.model_turns.is_empty() {
+                    if previous.model_turns.iter().any(|(mk, &prev_n)| {
+                        current.model_turns.get(mk).copied().unwrap_or(0) < prev_n
+                    }) {
+                        uncertain = true;
+                        continue;
+                    }
+                    let mut saw_delta = false;
+                    for (mk, &after_n) in &current.model_turns {
+                        let prev_n = previous.model_turns.get(mk).copied().unwrap_or(0);
+                        if after_n > prev_n {
+                            saw_delta = true;
+                            match decode_model_effort_key(mk) {
+                                Some(pair) => {
+                                    models.insert(pair);
+                                }
+                                None => uncertain = true,
+                            }
+                        }
+                    }
+                    if !saw_delta && current.tokens > previous.tokens {
+                        uncertain = true;
+                    }
+                    continue;
+                }
+                if current.model != previous.model || current.effort != previous.effort {
+                    uncertain = true;
+                    continue;
+                }
             }
             if current.tokens == 0 {
                 continue;
             }
-            match current.model.as_deref() {
-                Some(model) => {
-                    models.insert((model, current.effort.as_deref()));
+            if !current.model_turns.is_empty() {
+                for (mk, &count) in &current.model_turns {
+                    if count == 0 {
+                        continue;
+                    }
+                    match decode_model_effort_key(mk) {
+                        Some(pair) => {
+                            models.insert(pair);
+                        }
+                        None => uncertain = true,
+                    }
                 }
-                None => uncertain = true,
+            } else {
+                match current.model.as_deref() {
+                    Some(model) => {
+                        models.insert((model, current.effort.as_deref()));
+                    }
+                    None => uncertain = true,
+                }
             }
         }
 
@@ -2396,5 +2490,133 @@ mod tests {
         // Later opens don't import again, even if the old files change.
         fs::write(&file, b"{}").expect("old toly rewrote it");
         assert_eq!(TelemetryStore::load(&file).expect("load").sessions.len(), 1);
+    }
+
+    #[test]
+    fn mixed_model_turns_within_one_session_are_never_verified() {
+        use chrono::TimeDelta;
+        use toly_core::{CURRENT_PARSER_REVISION, TurnDetail};
+
+        let mut store = TelemetryStore::default();
+        let account_id: AccountId = "claude-mix".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(4);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.9.0".to_owned(),
+            machine_id: None,
+        };
+
+        let build_account = |turn_models: &[Option<&str>]| {
+            let mut ses = SessionTelemetrySummary {
+                session_id: "ses-mix".to_owned(),
+                model: turn_models.iter().rev().flatten().next().map(|m| (*m).to_owned()),
+                parser_revision: CURRENT_PARSER_REVISION,
+                ..SessionTelemetrySummary::default()
+            };
+            for (i, model) in turn_models.iter().enumerate() {
+                ses.record_turn(
+                    Some(t0 + TimeDelta::seconds(i64::try_from(i * 10).unwrap_or(0))),
+                    TokenUsage {
+                        uncached_input: 500,
+                        cache_read: 50_000,
+                        output: 200,
+                        ..TokenUsage::default()
+                    },
+                    None,
+                );
+                if let Some(point) = ses.turn_history.last_mut() {
+                    point.detail = TurnDetail {
+                        model: model.map(str::to_owned),
+                        ..TurnDetail::default()
+                    };
+                }
+            }
+            AccountTelemetrySummary {
+                account_id: account_id.clone(),
+                provider: ProviderKind::Claude,
+                sessions_scanned: 1,
+                turns: ses.turns,
+                usage: ses.usage,
+                latest_context: ses.latest_context,
+                avg_ttft_ms: None,
+                reported_cost_usd: None,
+                last_activity: ses.last_activity,
+                recent_sessions: vec![ses],
+                static_overhead: StaticContextOverhead::default(),
+            }
+        };
+
+        // Seed checkpoint with 2 opus turns.
+        let _ = store.record_accounts_with_quotas(
+            &[build_account(&[Some("claude-opus-4-6"), Some("claude-opus-4-6")])],
+            &quota_fixture_status(&account_id, 90, resets_at),
+            &capture,
+            t0,
+        );
+
+        // Next interval adds a haiku turn and returns to opus: latest model is still opus,
+        // yet the interval used two models and must be Mixed (never Verified).
+        let _ = store.record_accounts_with_quotas(
+            &[build_account(&[
+                Some("claude-opus-4-6"),
+                Some("claude-opus-4-6"),
+                Some("claude-haiku-4-5"),
+                Some("claude-opus-4-6"),
+            ])],
+            &quota_fixture_status(&account_id, 85, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(5),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 1);
+        assert_eq!(
+            store.quota_burn_samples[0].model_attribution,
+            super::QuotaModelAttribution::Mixed
+        );
+
+        // Following interval adds only sonnet turns: pure sonnet is Verified.
+        let _ = store.record_accounts_with_quotas(
+            &[build_account(&[
+                Some("claude-opus-4-6"),
+                Some("claude-opus-4-6"),
+                Some("claude-haiku-4-5"),
+                Some("claude-opus-4-6"),
+                Some("claude-sonnet-4-6"),
+                Some("claude-sonnet-4-6"),
+            ])],
+            &quota_fixture_status(&account_id, 80, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(10),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 2);
+        assert_eq!(
+            store.quota_burn_samples[1].model_attribution,
+            super::QuotaModelAttribution::Verified
+        );
+        assert_eq!(
+            store.quota_burn_samples[1].model.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+
+        // Interval with an unattributed turn alongside sonnet is Unknown (never Verified).
+        let _ = store.record_accounts_with_quotas(
+            &[build_account(&[
+                Some("claude-opus-4-6"),
+                Some("claude-opus-4-6"),
+                Some("claude-haiku-4-5"),
+                Some("claude-opus-4-6"),
+                Some("claude-sonnet-4-6"),
+                Some("claude-sonnet-4-6"),
+                None,
+                Some("claude-sonnet-4-6"),
+            ])],
+            &quota_fixture_status(&account_id, 75, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(15),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 3);
+        assert_eq!(
+            store.quota_burn_samples[2].model_attribution,
+            super::QuotaModelAttribution::Unknown
+        );
     }
 }

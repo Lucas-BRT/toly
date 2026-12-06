@@ -19,6 +19,16 @@ const ETC_HOSTNAME_PATH: &str = "/etc/hostname";
 const TELEMETRY_UPLOAD_TIMEOUT: Duration = Duration::from_secs(3);
 /// Maximum recent quota-burn samples sent per upload batch.
 const MAX_UPLOAD_SAMPLES: usize = 100;
+/// Minimum turns required in an interval before uploading it.
+const MIN_UPLOAD_TURNS: u64 = 2;
+/// Seconds per minute, hour, and day for quota-window length checks.
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 3_600;
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Length of a 5-hour rolling quota window in seconds.
+const FIVE_HOUR_WINDOW_SECS: i64 = 5 * SECONDS_PER_HOUR;
+/// Length of a 7-day weekly quota window in seconds.
+const WEEKLY_WINDOW_SECS: i64 = 7 * SECONDS_PER_DAY;
 
 /// Builds provenance capture metadata for the running `toly` binary and host.
 #[must_use]
@@ -168,66 +178,194 @@ fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
     }
 }
 
+/// Maximum plausible duration (in seconds) of a single interval in `window_name`, when known.
+fn window_max_duration_secs(window_name: &str) -> Option<i64> {
+    let name = window_name.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "5h" | "5hr" | "5hours" | "300m" | "rolling" => return Some(FIVE_HOUR_WINDOW_SECS),
+        "weekly" | "week" | "7d" | "10080m" => return Some(WEEKLY_WINDOW_SECS),
+        "daily" | "1d" | "24h" => return Some(SECONDS_PER_DAY),
+        _ => {}
+    }
+    if name.starts_with("current session") {
+        return Some(FIVE_HOUR_WINDOW_SECS);
+    }
+    if name.starts_with("current week") || name.starts_with("weekly-") {
+        return Some(WEEKLY_WINDOW_SECS);
+    }
+    if name.ends_with("-daily") {
+        return Some(SECONDS_PER_DAY);
+    }
+    for (suffix, unit) in [
+        ("hours", SECONDS_PER_HOUR),
+        ("hr", SECONDS_PER_HOUR),
+        ("h", SECONDS_PER_HOUR),
+        ("m", SECONDS_PER_MINUTE),
+        ("d", SECONDS_PER_DAY),
+    ] {
+        if let Some(prefix) = name.strip_suffix(suffix)
+            && !prefix.is_empty()
+            && let Ok(value) = prefix.parse::<i64>()
+            && value > 0
+        {
+            return value.checked_mul(unit);
+        }
+    }
+    None
+}
+
+/// Returns `true` when `sample` carries a valid, upload-worthy quota burn interval.
+fn is_uploadable_sample(sample: &QuotaBurnSample) -> bool {
+    if quota_delta_hundredths(sample) == 0 || sample.turns_delta < MIN_UPLOAD_TURNS {
+        return false;
+    }
+    let duration = (sample.timestamp_end - sample.timestamp_start).num_seconds();
+    if duration < 0 {
+        return false;
+    }
+    if let Some(max_secs) = window_max_duration_secs(&sample.window_name)
+        && duration > max_secs
+    {
+        return false;
+    }
+    true
+}
+
+/// Returns `true` when two quota intervals cover overlapping wall-clock spans.
+fn intervals_overlap(a: &QuotaBurnSample, b: &QuotaBurnSample) -> bool {
+    if a.timestamp_start == a.timestamp_end && b.timestamp_start == b.timestamp_end {
+        a.timestamp_start == b.timestamp_start
+    } else if a.timestamp_start == a.timestamp_end {
+        a.timestamp_start >= b.timestamp_start && a.timestamp_start < b.timestamp_end
+    } else if b.timestamp_start == b.timestamp_end {
+        b.timestamp_start >= a.timestamp_start && b.timestamp_start < a.timestamp_end
+    } else {
+        a.timestamp_start < b.timestamp_end && b.timestamp_start < a.timestamp_end
+    }
+}
+
+/// Marks which indices in `samples` should be uploaded: filters invalid intervals and,
+/// when multiple windows of the same account cover overlapping turns, keeps the window
+/// with the larger quota drop in hundredths (better relative precision).
+fn select_uploadable_indices(samples: &[QuotaBurnSample]) -> Vec<bool> {
+    let mut keep = vec![false; samples.len()];
+    let mut by_account: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, sample) in samples.iter().enumerate() {
+        if is_uploadable_sample(sample) {
+            by_account
+                .entry(sample.account_id.as_str())
+                .or_default()
+                .push(idx);
+        }
+    }
+    for mut indices in by_account.into_values() {
+        indices.sort_by(|&a, &b| {
+            let sa = &samples[a];
+            let sb = &samples[b];
+            quota_delta_hundredths(sb)
+                .cmp(&quota_delta_hundredths(sa))
+                .then_with(|| {
+                    (sa.timestamp_end - sa.timestamp_start)
+                        .cmp(&(sb.timestamp_end - sb.timestamp_start))
+                })
+                .then_with(|| a.cmp(&b))
+        });
+        let mut chosen: Vec<usize> = Vec::with_capacity(indices.len());
+        for idx in indices {
+            if chosen
+                .iter()
+                .all(|&other| !intervals_overlap(&samples[idx], &samples[other]))
+            {
+                chosen.push(idx);
+                keep[idx] = true;
+            }
+        }
+    }
+    keep
+}
+
+/// Slice bounds of the next upload batch in `samples` after `uploaded_through`.
+fn upload_batch_range(
+    samples: &[QuotaBurnSample],
+    uploaded_through: Option<&str>,
+) -> std::ops::Range<usize> {
+    let start = uploaded_through
+        .and_then(|id| samples.iter().rposition(|s| sample_record_id(s) == id))
+        .map_or(0, |at| at + 1);
+    let end = (start + MAX_UPLOAD_SAMPLES).min(samples.len());
+    start..end
+}
+
 /// The samples after the one the server last acknowledged, oldest first, at most
 /// [`MAX_UPLOAD_SAMPLES`]. Without a known cursor every sample is still to send.
+#[cfg(test)]
 fn samples_to_upload<'a>(
     samples: &'a [QuotaBurnSample],
     uploaded_through: Option<&str>,
 ) -> &'a [QuotaBurnSample] {
-    let start = uploaded_through
-        .and_then(|id| samples.iter().rposition(|s| sample_record_id(s) == id))
-        .map_or(0, |at| at + 1);
-    let rest = &samples[start..];
-    &rest[..rest.len().min(MAX_UPLOAD_SAMPLES)]
+    &samples[upload_batch_range(samples, uploaded_through)]
+}
+
+/// Encodes one uploadable sample as an anonymized JSON object for `/v1/samples`.
+fn encode_sample_payload(s: &QuotaBurnSample) -> serde_json::Value {
+    let cache_write = s.tokens_delta.cache_write_total();
+    let record_id = sample_record_id(s);
+    serde_json::json!({
+        "record_id": record_id,
+        "toly_version": s.provenance.toly_version,
+        "harness_version": s.provenance.harness_version,
+        "parser_revision": s.provenance.parser_revision,
+        "provider": s.provider.as_str(),
+        "model": s.model.as_deref().unwrap_or("unknown"),
+        "effort": s.effort.as_deref().unwrap_or_default(),
+        "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
+        "plan_tier": s.plan_tier.as_deref().unwrap_or_default(),
+        "window_name": s.window_name,
+        "bucket": s.bucket,
+        "quota_before_pct": s.quota_before_pct,
+        "quota_after_pct": s.quota_after_pct,
+        "quota_delta_pct": s.quota_delta_pct,
+        "quota_delta_hundredths": quota_delta_hundredths(s),
+        "uncached_input": s.tokens_delta.uncached_input,
+        "cache_read": s.tokens_delta.cache_read,
+        "cache_write": cache_write,
+        "cache_write_5m": s.tokens_delta.cache_write_5m,
+        "cache_write_1h": s.tokens_delta.cache_write_1h,
+        "cache_write_unknown": s.tokens_delta.cache_write_unknown,
+        "output_tokens": s.tokens_delta.output,
+        "reasoning_output": s.tokens_delta.reasoning_output,
+        "turns_delta": s.turns_delta,
+        "peak_context_tokens": s.peak_context_tokens,
+        "context_bands": s.context_bands,
+        "cold_miss_turns": s.cold_miss_turns,
+        "spontaneous_eviction_turns": s.spontaneous_eviction_turns,
+        "compactions_in_interval": s.compactions_in_interval,
+        "reported_cost_usd_delta": s.reported_cost_usd_delta,
+        "single_model": s.model_attribution == toly_core::QuotaModelAttribution::Verified,
+        "model_attribution": s.model_attribution,
+        "duration_seconds": (s.timestamp_end - s.timestamp_start).num_seconds().max(0),
+        // The server deduplicates on this; an opaque hash, so it carries no clock time.
+        "interval_key": record_id,
+    })
+}
+
+/// Builds the anonymized JSON payload for the telemetry server's `/v1/samples`, deduplicating
+/// overlapping windows per account across `all_samples` and emitting rows in `range`.
+fn build_sample_payload_range(
+    all_samples: &[QuotaBurnSample],
+    range: std::ops::Range<usize>,
+) -> Vec<serde_json::Value> {
+    let keep = select_uploadable_indices(all_samples);
+    range
+        .filter(|&idx| keep[idx])
+        .map(|idx| encode_sample_payload(&all_samples[idx]))
+        .collect()
 }
 
 /// Builds the anonymized JSON payload for the telemetry server's `/v1/samples`.
+#[cfg(test)]
 fn build_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
-    samples
-        .iter()
-        .filter(|s| quota_delta_hundredths(s) > 0 && s.turns_delta > 0)
-        .map(|s| {
-            let cache_write = s.tokens_delta.cache_write_total();
-            let record_id = sample_record_id(s);
-            serde_json::json!({
-                "record_id": record_id,
-                "toly_version": s.provenance.toly_version,
-                "harness_version": s.provenance.harness_version,
-                "parser_revision": s.provenance.parser_revision,
-                "provider": s.provider.as_str(),
-                "model": s.model.as_deref().unwrap_or("unknown"),
-                "effort": s.effort.as_deref().unwrap_or_default(),
-                "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
-                "plan_tier": s.plan_tier.as_deref().unwrap_or_default(),
-                "window_name": s.window_name,
-                "bucket": s.bucket,
-                "quota_before_pct": s.quota_before_pct,
-                "quota_after_pct": s.quota_after_pct,
-                "quota_delta_pct": s.quota_delta_pct,
-                "quota_delta_hundredths": quota_delta_hundredths(s),
-                "uncached_input": s.tokens_delta.uncached_input,
-                "cache_read": s.tokens_delta.cache_read,
-                "cache_write": cache_write,
-                "cache_write_5m": s.tokens_delta.cache_write_5m,
-                "cache_write_1h": s.tokens_delta.cache_write_1h,
-                "cache_write_unknown": s.tokens_delta.cache_write_unknown,
-                "output_tokens": s.tokens_delta.output,
-                "reasoning_output": s.tokens_delta.reasoning_output,
-                "turns_delta": s.turns_delta,
-                "peak_context_tokens": s.peak_context_tokens,
-                "context_bands": s.context_bands,
-                "cold_miss_turns": s.cold_miss_turns,
-                "spontaneous_eviction_turns": s.spontaneous_eviction_turns,
-                "compactions_in_interval": s.compactions_in_interval,
-                "reported_cost_usd_delta": s.reported_cost_usd_delta,
-                "single_model": s.model_attribution == toly_core::QuotaModelAttribution::Verified,
-                "model_attribution": s.model_attribution,
-                "duration_seconds": (s.timestamp_end - s.timestamp_start).num_seconds().max(0),
-                // The server deduplicates on this; an opaque hash, so it carries no clock time.
-                "interval_key": record_id,
-            })
-        })
-        .collect()
+    build_sample_payload_range(samples, 0..samples.len())
 }
 
 /// Sends the anonymized quota-drop samples not uploaded yet, when the user opted in, and
@@ -236,8 +374,8 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
     if !config.telemetry_share {
         return;
     }
-    let batch = samples_to_upload(&store.quota_burn_samples, store.uploaded_through.as_deref());
-    let Some(last) = batch.last() else {
+    let range = upload_batch_range(&store.quota_burn_samples, store.uploaded_through.as_deref());
+    let Some(last) = store.quota_burn_samples[range.clone()].last() else {
         return;
     };
     let cursor = sample_record_id(last);
@@ -263,7 +401,7 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
             header.set_sensitive(true);
             Some(header)
         });
-    let payload = build_sample_payload(batch);
+    let payload = build_sample_payload_range(&store.quota_burn_samples, range);
     if payload.is_empty() {
         // Nothing in the batch is worth sending; move past it.
         save_upload_cursor(paths, cursor);
@@ -606,5 +744,100 @@ mod tests {
         // Collecting the unchanged transcript again records nothing twice.
         let _ = collect_telemetry_for(&config, &paths, None, 10);
         assert_eq!(turns(), 1);
+    }
+
+    #[test]
+    fn payload_keeps_one_window_per_interval_and_filters_short_or_oversized_spans() {
+        let t0 = Utc::now() - Duration::hours(10);
+        let sample_at = |account: &str,
+                         window: &str,
+                         start_mins: i64,
+                         end_mins: i64,
+                         delta_hundredths: u16,
+                         turns: u64| QuotaBurnSample {
+            provenance: TelemetryProvenance {
+                toly_version: "0.9.0".to_owned(),
+                harness_version: None,
+                parser_revision: 2,
+                plan_kind: PlanKind::Subscription,
+                machine_id: None,
+                captured_at: t0 + Duration::minutes(end_mins),
+            },
+            timestamp_start: t0 + Duration::minutes(start_mins),
+            timestamp_end: t0 + Duration::minutes(end_mins),
+            account_id: account.parse().expect("account id"),
+            provider: ProviderKind::Claude,
+            model: Some("claude-sonnet-4-6".to_owned()),
+            effort: None,
+            model_attribution: QuotaModelAttribution::Verified,
+            window_name: window.to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            window_resets_at: None,
+            quota_before_pct: 90,
+            quota_after_pct: 85,
+            quota_delta_pct: u8::try_from(delta_hundredths / 100).unwrap_or(0),
+            plan_tier: None,
+            quota_before_hundredths: Some(9_000),
+            quota_after_hundredths: Some(9_000 - delta_hundredths),
+            tokens_delta: TokenUsage {
+                uncached_input: 1_000,
+                cache_read: 50_000,
+                output: 2_000,
+                ..TokenUsage::default()
+            },
+            turns_delta: turns,
+            context_bands: ContextBandTokens::default(),
+            peak_context_tokens: 51_000,
+            cold_miss_turns: 0,
+            spontaneous_eviction_turns: 0,
+            compactions_in_interval: 0,
+            reported_cost_usd_delta: None,
+        };
+
+        // Two windows of the same account covering the same turns: larger drop (5h) wins.
+        let five_h_1 = sample_at("claude-a", "5h", 0, 30, 500, 4);
+        let weekly_same = sample_at("claude-a", "weekly", 0, 30, 100, 4);
+        let five_h_2 = sample_at("claude-a", "5h", 30, 60, 400, 3);
+        // A spanning weekly interval covering both 5h intervals is also dropped.
+        let weekly_span = sample_at("claude-a", "weekly", 0, 60, 180, 7);
+        // Different account at the exact same time is kept independently.
+        let other_account = sample_at("claude-b", "5h", 0, 30, 300, 2);
+        // Fewer than 2 turns is dropped.
+        let one_turn = sample_at("claude-c", "5h", 0, 15, 200, 1);
+        // Longer than the 5h window (301 min > 300 min) is dropped; exact 300 min is kept.
+        let too_long_5h = sample_at("claude-d", "300m", 0, 301, 600, 5);
+        let exact_5h = sample_at("claude-e", "current session", 0, 300, 600, 5);
+        // Longer than weekly (7d + 1m) is dropped.
+        let too_long_weekly = sample_at("claude-f", "weekly", 0, 7 * 24 * 60 + 1, 200, 5);
+
+        let payload = build_sample_payload(&[
+            five_h_1,
+            weekly_same,
+            five_h_2,
+            weekly_span,
+            other_account,
+            one_turn,
+            too_long_5h,
+            exact_5h,
+            too_long_weekly,
+        ]);
+        let kept: Vec<(&str, u64)> = payload
+            .iter()
+            .map(|row| {
+                (
+                    row["window_name"].as_str().expect("window"),
+                    row["quota_delta_hundredths"].as_u64().expect("drop"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("5h", 500),
+                ("5h", 400),
+                ("5h", 300),
+                ("current session", 600),
+            ]
+        );
     }
 }
