@@ -278,8 +278,8 @@ fn statusline_settings_round_trip_and_honor_legacy_bridge_flag() {
     let effective = legacy.effective_statusline();
     assert!(effective.enabled);
     assert!(effective.enabled_for(ProviderKind::Codex));
+    assert!(effective.enabled_for(ProviderKind::Copilot));
     assert!(effective.enabled_for(ProviderKind::Opencode));
-    assert!(!effective.enabled_for(ProviderKind::Copilot));
 
     let custom: AppConfig = toml::from_str(
         r#"
@@ -292,6 +292,7 @@ show_reset = true
 
 [statusline.providers]
 codex = false
+copilot = false
 "#,
     )
     .expect("custom");
@@ -302,6 +303,7 @@ codex = false
     assert!(effective.show_reset);
     assert!(effective.enabled_for(ProviderKind::Claude));
     assert!(!effective.enabled_for(ProviderKind::Codex));
+    assert!(!effective.enabled_for(ProviderKind::Copilot));
 
     let serialized = toml::to_string_pretty(&custom).expect("serialize");
     assert_eq!(

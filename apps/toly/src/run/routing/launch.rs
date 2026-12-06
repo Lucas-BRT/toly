@@ -386,10 +386,13 @@ impl App {
             }),
             ProviderKind::Agy => self.set_agy_status_line(account, enabled).map(|()| None),
             ProviderKind::Codex => self.set_codex_status_line(account, enabled).map(|()| None),
+            ProviderKind::Copilot => self
+                .set_copilot_status_line(account, enabled)
+                .map(|()| None),
             ProviderKind::Opencode => self
                 .set_opencode_status_line(account, enabled)
                 .map(|()| None),
-            _ => return arguments,
+            ProviderKind::Claude => return arguments,
         };
         match added {
             Ok(Some(added)) => added,
@@ -428,6 +431,21 @@ impl App {
             }
         } else {
             line.restore()?;
+        }
+        Ok(())
+    }
+
+    /// Copilot reads its custom status line from `$COPILOT_HOME/settings.json`, so the
+    /// profile gets the bridge while enabled and its previous entry back afterwards.
+    fn set_copilot_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
+        let line = statusline::copilot_profile_line(&self.paths, account);
+        if !enabled {
+            line.restore()?;
+        } else if !line.install(&statusline::bridge_command(
+            &toly_executable()?,
+            &account.id,
+        )?)? {
+            debug!(account = %account.id, "copilot settings left alone");
         }
         Ok(())
     }
