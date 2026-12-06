@@ -75,11 +75,29 @@ fn default_true() -> bool {
 
 /// Canonicalizes provider window labels (e.g. Codex `300m` -> `5h`, `10080m` -> `weekly`).
 pub fn normalize_window(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "300m" | "5h" | "5hr" | "5hours" => "5h".to_owned(),
-        "10080m" | "7d" | "week" | "weekly" => "weekly".to_owned(),
-        other => other.to_owned(),
+    let name = raw.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "300m" | "5h" | "5hr" | "5hours" | "rolling" => return "5h".to_owned(),
+        "10080m" | "7d" | "week" | "weekly" => return "weekly".to_owned(),
+        _ => {}
     }
+    // Claude Code names its windows as its usage screen does: "current session",
+    // "current week (all models)" and per-model "current week (opus)".
+    if name.starts_with("current session") {
+        return "5h".to_owned();
+    }
+    if let Some(rest) = name.strip_prefix("current week") {
+        let scope = rest
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        return match scope {
+            "" | "all models" => "weekly".to_owned(),
+            scope => format!("weekly-{scope}"),
+        };
+    }
+    name
 }
 
 impl QuotaSampleIn {
@@ -173,6 +191,9 @@ pub struct IngestResponse {
     pub duplicates: usize,
     pub rejected: usize,
     pub at_capacity: usize,
+    /// New samples refused because this client used its daily budget; the client sends
+    /// them again with a later upload.
+    pub over_daily_limit: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -317,6 +338,16 @@ mod proptests {
             )
     }
 
+    #[test]
+    fn claude_window_labels_get_canonical_names() {
+        assert_eq!(normalize_window("current session"), "5h");
+        assert_eq!(normalize_window(" Current Week (all models) "), "weekly");
+        assert_eq!(normalize_window("current week (opus)"), "weekly-opus");
+        assert_eq!(normalize_window("current week (sonnet)"), "weekly-sonnet");
+        assert_eq!(normalize_window("300m"), "5h");
+        assert_eq!(normalize_window("gemini-daily"), "gemini-daily");
+    }
+
     proptest! {
         #[test]
         fn valid_samples_always_pass_validation_and_hash_deterministically(
@@ -339,7 +370,7 @@ mod proptests {
         }
 
         #[test]
-        fn normalize_window_is_idempotent_and_canonical(raw in "\\PC{0,32}") {
+        fn normalize_window_is_idempotent_and_canonical(raw in "\\PC{0,32}|current (session|week)[ ()a-z]{0,12}") {
             let once = normalize_window(&raw);
             let twice = normalize_window(&once);
             prop_assert_eq!(once, twice);

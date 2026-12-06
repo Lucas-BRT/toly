@@ -1,5 +1,5 @@
 use crate::{
-    rate_limit::RateLimiters,
+    rate_limit::{RateLimiters, extract_client_ip},
     telemetry::{
         model::{IngestBatch, IngestResponse, PublicReport},
         source::TelemetryService,
@@ -72,8 +72,18 @@ pub(crate) async fn ingest_samples(cx: &Cx, body: Bytes) -> topcoat::Result<Resp
         Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(cx),
     };
 
-    match service.ingest_batch(batch, authenticated).await {
-        Ok(res) => Json(res).into_response(cx),
+    let client = extract_client_ip(cx);
+    let budget = limiters.daily_samples.remaining(client);
+    if budget == 0 {
+        return (StatusCode::TOO_MANY_REQUESTS, "daily sample limit reached").into_response(cx);
+    }
+    match service.ingest_batch(batch, authenticated, budget).await {
+        Ok(res) => {
+            limiters
+                .daily_samples
+                .spend(client, u32::try_from(res.accepted).unwrap_or(u32::MAX));
+            Json(res).into_response(cx)
+        }
         Err(err) => err.into_response(cx),
     }
 }

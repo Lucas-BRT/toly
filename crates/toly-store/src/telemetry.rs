@@ -77,6 +77,22 @@ pub struct AccountQuotaCheckpoint {
 }
 
 impl AccountQuotaCheckpoint {
+    /// Whether a reading with reset time `resets_at`, taken at `now`, belongs to the
+    /// window this checkpoint observed.
+    fn same_window(&self, resets_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+        match (self.resets_at, resets_at) {
+            (Some(before), Some(after)) => {
+                (before - after).num_seconds().abs() <= SAME_RESET_TOLERANCE_SECS
+            }
+            (None, None) => true,
+            // Claude gives no reset time for a window nobody has used yet; the first use
+            // starts it, so that interval is part of the window, not a reset.
+            (None, Some(_)) => self.remaining_pct == toly_core::MAX_REMAINING_PERCENT,
+            // A reading without a reset time cannot come after a reset still ahead.
+            (Some(before), None) => now < before,
+        }
+    }
+
     fn observed(
         now: DateTime<Utc>,
         remaining_pct: u8,
@@ -675,7 +691,7 @@ impl TelemetryStore {
                 window.window_name,
                 window.bucket.as_str()
             );
-            let next_cp = AccountQuotaCheckpoint::observed(now, cur_pct, window, &totals);
+            let mut next_cp = AccountQuotaCheckpoint::observed(now, cur_pct, window, &totals);
 
             let Some(prev) = self.quota_checkpoints.get(&cp_key).cloned() else {
                 self.quota_checkpoints.insert(cp_key, next_cp);
@@ -683,13 +699,14 @@ impl TelemetryStore {
                 continue;
             };
 
-            let same_window = resets_match(prev.resets_at, window.resets_at);
-            if !same_window || cur_pct > prev.remaining_pct {
+            if !prev.same_window(window.resets_at, now) || cur_pct > prev.remaining_pct {
                 // Quota window reset: advance checkpoint cleanly without emitting a sample.
                 self.quota_checkpoints.insert(cp_key, next_cp);
                 changed = true;
                 continue;
             }
+            // A reading without a reset time keeps the known one for the next comparison.
+            next_cp.resets_at = next_cp.resets_at.or(prev.resets_at);
             if cur_pct == prev.remaining_pct {
                 continue;
             }
@@ -1303,14 +1320,6 @@ fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
     model.is_some_and(|m| m.to_ascii_lowercase().contains(&needle))
 }
 
-fn resets_match(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
-    match (a, b) {
-        (Some(ta), Some(tb)) => (ta - tb).num_seconds().abs() <= SAME_RESET_TOLERANCE_SECS,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 fn resolve_group_key(
     dim: TelemetryGroupBy,
     provider: ProviderKind,
@@ -1904,6 +1913,62 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, LedgerEntry::QuotaBurn(_)))
         );
+    }
+
+    #[test]
+    fn a_window_without_reset_time_does_not_lose_its_intervals() {
+        use chrono::TimeDelta;
+
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(5);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let reading = |pct: u8, reset: Option<DateTime<Utc>>| {
+            let mut status = quota_fixture_status(&account_id, pct, resets_at);
+            for window in &mut status.get_mut(&account_id).expect("status").windows {
+                window.resets_at = reset;
+            }
+            status
+        };
+        let observe = |store: &mut TelemetryStore, turns, status, minutes| {
+            store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, turns, 100_000)],
+                &status,
+                &capture,
+                t0 + TimeDelta::minutes(minutes),
+            );
+        };
+        let deltas = |store: &TelemetryStore| {
+            store
+                .quota_burn_samples
+                .iter()
+                .map(|s| (s.quota_before_pct, s.quota_after_pct))
+                .collect::<Vec<_>>()
+        };
+
+        let mut store = TelemetryStore::default();
+        // Unused window: Claude reports 100% and no reset time.
+        observe(&mut store, 1, reading(100, None), 0);
+        // The first use starts the window and its reset time appears.
+        observe(&mut store, 3, reading(97, Some(resets_at)), 5);
+        // A reading without a reset time, before the known reset.
+        observe(&mut store, 5, reading(95, None), 10);
+        // Back to a reading with the reset time: still the same window.
+        observe(&mut store, 7, reading(92, Some(resets_at)), 15);
+        assert_eq!(deltas(&store), [(100, 97), (97, 95), (95, 92)]);
+
+        // After the known reset, a reading without one is a new window: no sample.
+        observe(&mut store, 9, reading(90, None), 6 * 60);
+        assert_eq!(store.quota_burn_samples.len(), 3);
+
+        // A partly used window that suddenly reports a reset time may hide a reset.
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 1, reading(60, None), 0);
+        observe(&mut store, 3, reading(50, Some(resets_at)), 5);
+        assert_eq!(deltas(&store), []);
     }
 
     #[test]

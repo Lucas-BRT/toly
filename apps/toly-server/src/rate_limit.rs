@@ -15,6 +15,7 @@ use topcoat::{
 };
 
 const WINDOW_DURATION: Duration = Duration::from_secs(60);
+const DAY: Duration = Duration::from_hours(24);
 const MAX_TRACKED_IPS: usize = 4_096;
 
 #[derive(Clone, Copy)]
@@ -74,6 +75,47 @@ impl RateLimiter {
         true
     }
 
+    /// Units `ip` may still spend in its current window, for budgets counted in units
+    /// (accepted samples) rather than requests.
+    pub(crate) fn remaining(&self, ip: IpAddr) -> u32 {
+        self.remaining_at(ip, Instant::now())
+    }
+
+    pub(crate) fn remaining_at(&self, ip: IpAddr, now: Instant) -> u32 {
+        let Ok(map) = self.entries.lock() else {
+            return self.limit;
+        };
+        map.get(&ip)
+            .filter(|state| now.duration_since(state.window_start) < self.window)
+            .map_or(self.limit, |state| self.limit.saturating_sub(state.count))
+    }
+
+    /// Records `units` spent by `ip`, opening a new window when the last one ended.
+    pub(crate) fn spend(&self, ip: IpAddr, units: u32) {
+        self.spend_at(ip, units, Instant::now());
+    }
+
+    pub(crate) fn spend_at(&self, ip: IpAddr, units: u32, now: Instant) {
+        if units == 0 {
+            return;
+        }
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        if map.len() >= MAX_TRACKED_IPS && !map.contains_key(&ip) {
+            map.retain(|_, state| now.duration_since(state.window_start) < self.window);
+        }
+        let state = map.entry(ip).or_insert(WindowState {
+            window_start: now,
+            count: 0,
+        });
+        if now.duration_since(state.window_start) >= self.window {
+            state.window_start = now;
+            state.count = 0;
+        }
+        state.count = state.count.saturating_add(units);
+    }
+
     pub(crate) fn check_cx(&self, cx: &Cx) -> Result<(), (StatusCode, &'static str)> {
         if self.check(extract_client_ip(cx)) {
             Ok(())
@@ -88,13 +130,17 @@ impl RateLimiter {
 pub(crate) struct RateLimiters {
     pub(crate) samples: RateLimiter,
     pub(crate) report: RateLimiter,
+    /// Accepted samples per client IP per day. Anonymous uploads are open, so this keeps
+    /// one client from filling the bounded sample store; duplicates and rejects are free.
+    pub(crate) daily_samples: RateLimiter,
 }
 
 impl RateLimiters {
-    pub(crate) fn new(samples_per_min: u32, report_per_min: u32) -> Self {
+    pub(crate) fn new(samples_per_min: u32, report_per_min: u32, samples_per_day: u32) -> Self {
         Self {
             samples: RateLimiter::per_minute(samples_per_min),
             report: RateLimiter::per_minute(report_per_min),
+            daily_samples: RateLimiter::new(samples_per_day, DAY),
         }
     }
 }

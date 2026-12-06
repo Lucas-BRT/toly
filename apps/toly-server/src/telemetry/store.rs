@@ -1,8 +1,8 @@
 use crate::telemetry::{
     fit::{FitRow, fit_nnls_weights},
     model::{
-        IngestBatch, IngestResponse, ModelWeightReport, PublicReport, confidence_label,
-        normalize_window,
+        IngestBatch, IngestResponse, ModelWeightReport, PublicReport, QuotaSampleIn,
+        confidence_label, normalize_window,
     },
 };
 use anyhow::Context;
@@ -65,12 +65,14 @@ impl TelemetryStore {
         &self,
         batch: &IngestBatch,
         authenticated: bool,
+        mut budget: u32,
     ) -> anyhow::Result<IngestResponse> {
         let now = Utc::now().to_rfc3339();
         let mut accepted = 0_usize;
         let mut duplicates = 0_usize;
         let mut rejected = 0_usize;
         let mut at_capacity = 0_usize;
+        let mut over_daily_limit = 0_usize;
 
         let mut tx = self
             .pool
@@ -99,8 +101,14 @@ impl TelemetryStore {
             .context("lookup existing quota sample")?;
 
             match existing {
-                Some(authenticated) if authenticated != 0 => {
+                // Only an authenticated copy replaces a stored anonymous one; anything
+                // else is a re-send, which clients do on every upload.
+                Some(stored) if stored != 0 || !authenticated => {
                     duplicates += 1;
+                    continue;
+                }
+                _ if budget == 0 => {
+                    over_daily_limit += 1;
                     continue;
                 }
                 Some(_) => {
@@ -118,44 +126,10 @@ impl TelemetryStore {
                 None => {}
             }
 
-            sqlx::query(
-                "INSERT INTO quota_samples (
-                    sample_hash, received_at, toly_version, parser_revision,
-                    provider, model, plan_kind, window_name, bucket,
-                    quota_delta_pct, uncached_input, cache_read, cache_write,
-                    output_tokens, turns_delta, peak_context_tokens,
-                    cold_miss_turns, compactions_in_interval, single_model, authenticated, effort
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                    ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
-                )",
-            )
-            .bind(&hash)
-            .bind(&now)
-            .bind(sample.toly_version.trim())
-            .bind(sample.parser_revision)
-            .bind(sample.provider.trim().to_ascii_lowercase())
-            .bind(sample.model.trim())
-            .bind(sample.plan_kind.trim().to_ascii_lowercase())
-            .bind(normalize_window(&sample.window_name))
-            .bind(sample.bucket.trim().to_ascii_lowercase())
-            .bind(sample.quota_delta_pct)
-            .bind(sample.uncached_input)
-            .bind(sample.cache_read)
-            .bind(sample.cache_write)
-            .bind(sample.output_tokens)
-            .bind(sample.turns_delta)
-            .bind(sample.peak_context_tokens)
-            .bind(sample.cold_miss_turns)
-            .bind(sample.compactions_in_interval)
-            .bind(i64::from(sample.single_model))
-            .bind(i64::from(authenticated))
-            .bind(sample.effort.trim())
-            .execute(&mut *tx)
-            .await
-            .context("insert quota sample")?;
+            insert_sample(&mut tx, &hash, &now, sample, authenticated).await?;
 
             remaining = remaining.saturating_sub(1);
+            budget -= 1;
             accepted += 1;
         }
 
@@ -168,6 +142,7 @@ impl TelemetryStore {
             duplicates,
             rejected,
             at_capacity,
+            over_daily_limit,
         })
     }
 
@@ -356,5 +331,51 @@ async fn migrate_legacy_db_if_needed(target: &Path) -> anyhow::Result<()> {
         to = %target.display(),
         "migrated legacy telemetry database"
     );
+    Ok(())
+}
+
+async fn insert_sample(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    hash: &str,
+    now: &str,
+    sample: &QuotaSampleIn,
+    authenticated: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO quota_samples (
+            sample_hash, received_at, toly_version, parser_revision,
+            provider, model, plan_kind, window_name, bucket,
+            quota_delta_pct, uncached_input, cache_read, cache_write,
+            output_tokens, turns_delta, peak_context_tokens,
+            cold_miss_turns, compactions_in_interval, single_model, authenticated, effort
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+        )",
+    )
+    .bind(hash)
+    .bind(now)
+    .bind(sample.toly_version.trim())
+    .bind(sample.parser_revision)
+    .bind(sample.provider.trim().to_ascii_lowercase())
+    .bind(sample.model.trim())
+    .bind(sample.plan_kind.trim().to_ascii_lowercase())
+    .bind(normalize_window(&sample.window_name))
+    .bind(sample.bucket.trim().to_ascii_lowercase())
+    .bind(sample.quota_delta_pct)
+    .bind(sample.uncached_input)
+    .bind(sample.cache_read)
+    .bind(sample.cache_write)
+    .bind(sample.output_tokens)
+    .bind(sample.turns_delta)
+    .bind(sample.peak_context_tokens)
+    .bind(sample.cold_miss_turns)
+    .bind(sample.compactions_in_interval)
+    .bind(i64::from(sample.single_model))
+    .bind(i64::from(authenticated))
+    .bind(sample.effort.trim())
+    .execute(&mut **tx)
+    .await
+    .context("insert quota sample")?;
     Ok(())
 }

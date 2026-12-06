@@ -5,6 +5,9 @@ const DEFAULT_BIND_ADDR: &str = "0.0.0.0:3000";
 const DEFAULT_TELEMETRY_DB: &str = "/data/toly-metrics.db";
 const DEFAULT_RATE_LIMIT_SAMPLES_PER_MIN: u32 = 60;
 const DEFAULT_RATE_LIMIT_REPORT_PER_MIN: u32 = 120;
+/// Accepted samples per client IP per day: well above one heavy user with several
+/// accounts, far below the store's capacity.
+const DEFAULT_RATE_LIMIT_SAMPLES_PER_DAY: u32 = 1_000;
 
 /// Runtime configuration loaded from environment variables.
 #[derive(Debug, Clone)]
@@ -17,6 +20,7 @@ pub(crate) struct ServerConfig {
     pub(crate) telemetry_upstream: Option<String>,
     pub(crate) rate_limit_samples_per_min: u32,
     pub(crate) rate_limit_report_per_min: u32,
+    pub(crate) rate_limit_samples_per_day: u32,
 }
 
 impl ServerConfig {
@@ -42,6 +46,10 @@ impl ServerConfig {
             "TOLY_RATE_LIMIT_REPORT_PER_MIN",
             DEFAULT_RATE_LIMIT_REPORT_PER_MIN,
         )?;
+        let rate_limit_samples_per_day = parse_env_u32(
+            "TOLY_RATE_LIMIT_SAMPLES_PER_DAY",
+            DEFAULT_RATE_LIMIT_SAMPLES_PER_DAY,
+        )?;
 
         Ok(Self {
             bind,
@@ -50,6 +58,7 @@ impl ServerConfig {
             telemetry_upstream,
             rate_limit_samples_per_min,
             rate_limit_report_per_min,
+            rate_limit_samples_per_day,
         })
     }
 }

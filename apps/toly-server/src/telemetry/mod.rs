@@ -71,6 +71,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_gives_stored_claude_windows_canonical_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("toly-metrics.db");
+        drop(TelemetryStore::initialize(db.clone()).await.unwrap());
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+        for (hash, window) in [
+            ("a", "current session"),
+            ("b", "current week (all models)"),
+            ("c", "current week (opus)"),
+            ("d", "300m"),
+        ] {
+            sqlx::query(
+                "INSERT INTO quota_samples (sample_hash, received_at, toly_version, parser_revision,
+                    provider, model, plan_kind, window_name, bucket, quota_delta_pct, uncached_input,
+                    cache_read, cache_write, output_tokens, turns_delta, peak_context_tokens,
+                    cold_miss_turns, compactions_in_interval, single_model)
+                 VALUES (?1, '2026-12-06', '0.7.0', 2, 'claude', 'claude-opus-5-5', 'subscription',
+                    ?2, 'default', 1, 1000, 0, 0, 10, 1, 0, 0, 0, 1)",
+            )
+            .bind(hash)
+            .bind(window)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+        connection.close().await.unwrap();
+
+        drop(TelemetryStore::initialize(db.clone()).await.unwrap());
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT window_name FROM quota_samples ORDER BY sample_hash")
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(names, ["5h", "weekly", "weekly-opus", "5h"]);
+    }
+
+    #[tokio::test]
     async fn startup_migrates_legacy_carcara_db_and_preserves_samples() {
         let dir = tempfile::tempdir().unwrap();
         let legacy_db = dir.path().join("carcara.db");
@@ -128,7 +172,7 @@ mod tests {
             .unwrap();
         let mut updates = service.subscribe_updates();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
-        let limiters = RateLimiters::new(60, 120);
+        let limiters = RateLimiters::new(60, 120, 1_000);
         let app = build_router(service, mirror, limiters);
 
         let payload = serde_json::json!({
@@ -270,7 +314,7 @@ mod tests {
             .await
             .unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
-        let limiters = RateLimiters::new(1, 1);
+        let limiters = RateLimiters::new(1, 1, 1_000);
         let app = build_router(service, mirror, limiters);
 
         let first = app
@@ -294,5 +338,55 @@ mod tests {
             )
             .await;
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn daily_budget_counts_accepted_samples_per_client_and_resends_are_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = init_service(dir.path().join("toly-metrics.db"), None, None)
+            .await
+            .unwrap();
+        let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
+        let app = build_router(service, mirror, RateLimiters::new(60, 120, 2));
+        let sample = |turns: u64| {
+            serde_json::json!({
+                "toly_version": "0.7.0", "provider": "codex", "model": "gpt-6.2-sol",
+                "effort": "low", "plan_kind": "subscription", "window_name": "5h",
+                "bucket": "default", "quota_delta_pct": 1, "uncached_input": 1_000,
+                "cache_read": 10_000, "cache_write": 0, "output_tokens": 100,
+                "turns_delta": turns, "single_model": true
+            })
+        };
+        let upload = |client: &'static str, samples: Vec<serde_json::Value>| {
+            Request::builder()
+                .method("POST")
+                .uri("/v1/samples")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", client)
+                .body(Body::from(
+                    serde_json::json!({ "samples": samples }).to_string(),
+                ))
+                .unwrap()
+        };
+
+        // Three new samples against a budget of two: one waits for a later upload.
+        let first = json_response(
+            &app,
+            upload("203.0.113.20", vec![sample(1), sample(2), sample(3)]),
+        )
+        .await;
+        assert_eq!(first["accepted"], 2);
+        assert_eq!(first["over_daily_limit"], 1);
+
+        // With the budget spent, the same client is refused before any work.
+        let refused = app.handle(upload("203.0.113.20", vec![sample(4)])).await;
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Another client has its own budget, and an anonymous re-send of a stored
+        // anonymous sample is a duplicate that spends none of it.
+        let other = json_response(&app, upload("203.0.113.21", vec![sample(1), sample(3)])).await;
+        assert_eq!(other["duplicates"], 1);
+        assert_eq!(other["accepted"], 1);
+        assert_eq!(get_json(&app, "/v1/report.json").await["total_samples"], 3);
     }
 }

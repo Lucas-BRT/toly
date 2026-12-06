@@ -147,6 +147,7 @@ impl TelemetryService {
         &self,
         batch: IngestBatch,
         authenticated: bool,
+        budget: u32,
     ) -> Result<IngestResponse, (StatusCode, String)> {
         let Some(store) = self.store.clone() else {
             return Err((
@@ -164,7 +165,7 @@ impl TelemetryService {
             .try_acquire_owned()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
         let response = store
-            .insert_batch(&batch, authenticated)
+            .insert_batch(&batch, authenticated, budget)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "telemetry ingest write failed");

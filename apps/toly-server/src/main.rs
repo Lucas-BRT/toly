@@ -49,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
     let limiters = RateLimiters::new(
         config.rate_limit_samples_per_min,
         config.rate_limit_report_per_min,
+        config.rate_limit_samples_per_day,
     );
     let app = build_router(service, mirror_state, limiters);
 
