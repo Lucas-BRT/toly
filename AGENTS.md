@@ -2,10 +2,6 @@
 
 Operational conventions for `toly`.
 
-## Language
-
-- Code, comments, documentation, commits, and error messages are written in English.
-
 ## Workspace layout
 
 - `apps/toly`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`). Under `src/`: `run/` chooses, launches and follows agents; `integrations/` is what toly installs into the shell, the system and the CLIs; `release/` and `legacy/` are what their names say. What the command line and the dashboard both do lives in `src/ops/`. Only the command line uses `commands/`, and only the dashboard command (`commands/dash.rs` and `commands/dash/`) uses `tui/`; `src/layers.rs` tests it.
@@ -48,19 +44,3 @@ cargo run --locked --release -p toly-mascot-preview
 - Never leave bare magic literals: declare documented `const` values in the file that uses them and build limit messages from those constants.
 - Use `thiserror` in library crates, `anyhow` with `.context(...)` in binaries, and `tracing` for logging. No `Box<dyn Error>` plumbing and no `println!` logging.
 - Always pass `--locked` to `cargo` commands in hooks and CI.
-
-## Git flow and hooks
-
-- Branch `feat/<slug>` or `fix/<slug>` from `develop`. Open a PR to `develop`, then promote `develop` to `main` via PR. Never push directly to `main`.
-- Enable versioned hooks once per clone:
-  ```bash
-  git config core.hooksPath .githooks
-  ```
-- Make atomic commits: one cohesive logical change per commit, never mixing unrelated edits.
-- `commit-msg` enforces Conventional Commits (`feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert`).
-- `pre-push` runs `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
-- CodeRabbit reviews pull requests into `develop` and `main` (`.coderabbit.yaml`).
-
-## Former name
-
-The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy.rs` and `apps/toly/src/legacy/`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the former project file name in `toly-store`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.

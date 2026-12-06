@@ -1,4 +1,4 @@
-//! Routing that measures quota first, and failing over.
+//! Routing that measures quota first.
 
 use std::fs;
 use std::process::Output;
@@ -38,14 +38,14 @@ fi
 "#;
 
 /// Codex accounts in decreasing order of remaining quota, so `first` is selected first.
-/// `first` hits a rate limit as soon as it runs.
+/// `first` hits a rate limit as soon as it runs, unless a test changes that.
 #[cfg(unix)]
-struct QuotaFailover {
+struct QuotaFixture {
     env: TestEnv,
 }
 
 #[cfg(unix)]
-impl QuotaFailover {
+impl QuotaFixture {
     /// Account ids paired with the used percentage their probes report at first.
     const ACCOUNTS: [(&'static str, u8); 3] = [("first", 10), ("second", 40), ("third", 70)];
     /// Used percentage of an exhausted account.
@@ -88,14 +88,6 @@ impl QuotaFailover {
         );
     }
 
-    /// Runs `script` inside the quota probes of `account` made after an agent was launched.
-    fn on_failover_probe(&self, account: &str, script: &str) {
-        self.write(
-            &format!("on-probe-{account}"),
-            &format!("if [[ -e \"$root/launches.log\" ]]; then\n{script}\nfi\n"),
-        );
-    }
-
     fn lines(&self, name: &str) -> Vec<String> {
         fs::read_to_string(self.path(name))
             .unwrap_or_default()
@@ -117,18 +109,6 @@ impl QuotaFailover {
 
     fn run(&self) -> Output {
         self.env.run_cli(&["run", "codex", "--require-quota"])
-    }
-
-    /// Asserts that the run ended with the first agent's status and launched nothing else.
-    fn assert_no_fallback(&self, output: &Output) {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(self.launches(), ["first"], "{stderr}");
-        assert_eq!(
-            output.status.code(),
-            Some(RATE_LIMITED_EXIT_CODE),
-            "{stderr}"
-        );
-        assert!(stderr.contains("no fallback account"), "{stderr}");
     }
 }
 
@@ -283,55 +263,8 @@ printf 'Content-Length: %s\r\n\r\n%s' "${#response}" "$response"
 
 #[cfg(unix)]
 #[test]
-fn failover_skips_an_account_that_lost_its_quota_during_the_first_run() {
-    let fixture = QuotaFailover::new(2);
-    fixture.on_first_launch(&format!(
-        "echo {} > \"$root/used-second\"",
-        QuotaFailover::EXHAUSTED
-    ));
-
-    let output = fixture.run();
-
-    fixture.assert_no_fallback(&output);
-}
-
-#[cfg(unix)]
-#[test]
-fn failover_probes_the_remaining_accounts_again_and_skips_one_whose_probe_fails() {
-    let fixture = QuotaFailover::new(3);
-    fixture.on_first_launch("rm \"$root/used-second\"");
-
-    let output = fixture.run();
-
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(fixture.launches(), ["first", "third"]);
-    // The account that already failed cannot be chosen, so it is not probed again.
-    for (account, probes) in [("first", 1), ("second", 2), ("third", 2)] {
-        assert_eq!(fixture.probes_of(account), probes, "{account}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn failover_keeps_the_agent_exit_code_when_the_refresh_cannot_be_saved() {
-    let fixture = QuotaFailover::new(2);
-    // A directory in place of the state file makes saving the probe result fail.
-    fixture.on_failover_probe(
-        "second",
-        "mv \"$root/state/toly/state.json\" \"$root/state.backup\"\nmkdir \"$root/state/toly/state.json\"",
-    );
-
-    let output = fixture.run();
-
-    fixture.assert_no_fallback(&output);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("failed to refresh quota"), "{stderr}");
-}
-
-#[cfg(unix)]
-#[test]
 fn interrupt_during_the_first_quota_refresh_launches_no_agent() {
-    let fixture = QuotaFailover::new(2);
+    let fixture = QuotaFixture::new(2);
     fixture.write("on-probe-second", INTERRUPT_DURING_PROBE);
 
     let output = fixture.run();
@@ -342,61 +275,8 @@ fn interrupt_during_the_first_quota_refresh_launches_no_agent() {
 
 #[cfg(unix)]
 #[test]
-fn interrupt_during_the_failover_quota_refresh_launches_no_agent() {
-    let fixture = QuotaFailover::new(2);
-    fixture.on_failover_probe("second", INTERRUPT_DURING_PROBE);
-
-    let output = fixture.run();
-
-    assert_eq!(output.status.code(), Some(SIGINT_EXIT_CODE), "{output:?}");
-    assert_eq!(fixture.launches(), ["first"]);
-}
-
-/// A background probe may finish after this run's refresh started although it queried the
-/// provider before, so only the run's own result may decide.
-#[cfg(unix)]
-#[test]
-fn failover_ignores_a_newer_reading_saved_by_another_process() {
-    for own_result in [
-        "echo 100 > \"$root/used-second\"",
-        "rm \"$root/used-second\"",
-    ] {
-        let fixture = QuotaFailover::new(2);
-        let other_reading = r#"{"statuses":[{"account_id":"second","last_probed_at":"2099-01-01T00:00:00Z","windows":[{"window_name":"primary","bucket":"default","remaining":90,"resets_at":null}]}]}"#;
-        fixture.on_failover_probe(
-            "second",
-            &format!("echo '{other_reading}' > \"$root/state/toly/state.json\"\n{own_result}"),
-        );
-
-        let output = fixture.run();
-
-        fixture.assert_no_fallback(&output);
-        // The newer reading itself is still what stays persisted.
-        let state = fs::read_to_string(fixture.path("state/toly/state.json")).expect("state");
-        assert!(state.contains("2099-01-01T00:00:00Z"), "{state}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn failover_does_not_recreate_an_account_removed_during_the_first_run() {
-    let fixture = QuotaFailover::new(2);
-    fixture.on_first_launch(&format!(
-        "'{}' rm second --purge >&2",
-        env!("CARGO_BIN_EXE_toly")
-    ));
-
-    let output = fixture.run();
-
-    fixture.assert_no_fallback(&output);
-    assert_eq!(fixture.probes_of("second"), 1);
-    assert!(!fixture.path("data/toly/profiles/codex/second").exists());
-}
-
-#[cfg(unix)]
-#[test]
 fn resuming_on_a_disabled_account_requires_a_new_measurement() {
-    let fixture = QuotaFailover::new(1);
+    let fixture = QuotaFixture::new(1);
     fixture.write("on-launch-first", "");
     let resume = ["run", "codex", "--require-quota", "--", "resume", "--last"];
     assert!(fixture.run().status.success());
@@ -405,7 +285,7 @@ fn resuming_on_a_disabled_account_requires_a_new_measurement() {
     fixture.env.run_ok(&resume);
     assert_eq!(fixture.probes_of("first"), 2);
 
-    fixture.set_used("first", QuotaFailover::EXHAUSTED);
+    fixture.set_used("first", QuotaFixture::EXHAUSTED);
     let output = fixture.env.run_cli(&resume);
 
     assert!(!output.status.success(), "{output:?}");
@@ -415,11 +295,15 @@ fn resuming_on_a_disabled_account_requires_a_new_measurement() {
 #[cfg(unix)]
 #[test]
 fn quota_is_not_probed_without_require_quota_or_for_a_dry_run() {
-    let fixture = QuotaFailover::new(2);
+    let fixture = QuotaFixture::new(2);
     // Accounts without a recorded reading are routable only without `--require-quota`.
     let output = fixture.env.run_cli(&["run", "codex"]);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(fixture.launches(), ["first", "second"]);
+    assert_eq!(
+        output.status.code(),
+        Some(RATE_LIMITED_EXIT_CODE),
+        "{output:?}"
+    );
+    assert_eq!(fixture.launches(), ["first"]);
     let dry_run = fixture
         .env
         .run_cli(&["run", "codex", "--require-quota", "--dry-run"]);
@@ -429,8 +313,8 @@ fn quota_is_not_probed_without_require_quota_or_for_a_dry_run() {
 
 #[cfg(unix)]
 #[test]
-fn auto_run_refreshes_once_and_does_not_fail_over() {
-    let fixture = QuotaFailover::new(2);
+fn auto_run_refreshes_quota_once() {
+    let fixture = QuotaFixture::new(2);
 
     let output = fixture.env.run_cli(&["auto", "run"]);
 

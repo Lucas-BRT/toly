@@ -125,6 +125,7 @@ mod paid_usage_tests {
             bucket: ModelBucket::default_bucket(),
             remaining: Some(RemainingPercent::try_from(percent).expect("percent")),
             resets_at: Some(now() + TimeDelta::hours(1)),
+            remaining_hundredths: None,
         }];
         status.metrics = vec![Metric {
             scope: MetricScope::Account,

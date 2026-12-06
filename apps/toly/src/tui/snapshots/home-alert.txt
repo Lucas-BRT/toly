@@ -1,4 +1,4 @@
-╭ toly ──────────────────────────────────────────────── 1 ready, 1 needs login ╮
+╭ toly ─────────────────────────────────────────── 1 of 2 ready, 1 needs login ╮
 │                ! codex-main logged out. One sign-in fixes it.                │
 │                                                                              │
 │                             ▄▄▀▜▛▀▜█▄                                        │

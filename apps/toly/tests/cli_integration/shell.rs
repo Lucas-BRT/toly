@@ -150,8 +150,10 @@ fn activate_emits_valid_wrappers_for_bash_and_fish() {
     assert!(bash_out.contains("command toly __has-account claude"));
     assert!(bash_out.contains("TOLY_COMPLETE=bash"));
 
-    let no_failover = env.run_ok(&["activate", "bash", "--no-failover"]);
-    assert!(no_failover.contains("command toly run codex --no-failover -- \"$@\""));
+    // Startup files written by older versions may still pass it; it changes nothing.
+    let legacy = env.run_ok(&["activate", "bash", "--no-failover"]);
+    assert_eq!(legacy, bash_out);
+    assert!(bash_out.contains("command toly run codex -- \"$@\""));
 
     let fish_out = env.run_ok(&["activate", "fish", "--provider", "copilot"]);
     assert!(fish_out.contains("function copilot --wraps copilot"));

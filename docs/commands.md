@@ -13,7 +13,7 @@ lower case.
 | Command | Purpose |
 | --- | --- |
 | [`ls`](#ls) | Show accounts, quota and cooldowns. |
-| [`dash`](#dash) | Interactive dashboard. |
+| [`toly`](#the-dashboard) | Interactive dashboard (no subcommand, at a terminal). |
 | [`probe`](#probe) | Refresh quota and login state. |
 | [`add`](#add), [`import`](#import), [`login`](#login) | Create and authenticate accounts. |
 | [`edit`, `enable`, `disable`](#edit-enable-disable), [`rm`](#rm) | Change or remove accounts. |
@@ -36,10 +36,10 @@ lower case.
 Reads saved data only. See
 [reading the account table](everyday-use.md#read-the-account-table).
 
-## dash
+## The dashboard
 
-`toly dash` (alias `dashboard`), or just `toly` in an interactive terminal.
-It opens on a home that can run
+`toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
+There is no `dash` subcommand. It opens on a home that can run
 an agent or log an account in. Screens and keys are described in
 [everyday use](everyday-use.md#use-the-dashboard).
 
@@ -139,7 +139,6 @@ tracked.
 | `--policy <NAME>` | project, then global | `priority`, `most-quota` or `soonest-reset`. |
 | `--dry-run` | off | Explain the selection and do not start the agent. |
 | `--require-quota` | off | Probe first and [require measured quota](advanced.md#requiring-measured-quota). Not with a named account. |
-| `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
 | `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
 In `adaptive` mode, Toly requests live Codex compaction over the local app-server
@@ -149,8 +148,9 @@ only after Codex confirms compaction for the requested thread.
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 
-With `--require-quota`, quota is fetched again before every
-failover launch.
+A [rate limit](advanced.md#rate-limits) ends the run with the agent's status and
+saves a cooldown, so the next run goes to another account. `--no-failover` is
+still accepted for old shell wrappers and changes nothing.
 
 ## where
 
@@ -170,7 +170,7 @@ account, `--chain` or `--policy` is required. `--global` writes the policy to
 ## auto
 
 - `toly auto run [--chain <CHAIN>] [--dry-run] [-- ARGS...]`: start an agent on
-  a target with measured quota. **No failover.** `--dry-run` uses the last
+  a target with measured quota. `--dry-run` uses the last
   recorded quota. See [automatic routing](advanced.md#automatic-routing).
 - `toly auto probe`: probe all accounts and enable and start the probe timer.
   If no units exist, they are created with a 15-minute interval.
@@ -191,7 +191,7 @@ See [background probing](advanced.md#background-probing) and
 
 ## activate
 
-`toly activate <bash|zsh|fish> [--provider <PROVIDER>]... [--no-failover]`
+`toly activate <bash|zsh|fish> [--provider <PROVIDER>]...`
 
 Prints wrapper functions and completion code to standard output.
 
@@ -199,38 +199,54 @@ Prints wrapper functions and completion code to standard output.
 
 | Command | Effect |
 | --- | --- |
-| `toly config ls` | List settings. |
+| `toly config ls` | List settings grouped by section. |
 | `toly config get <KEY>` | Print one. |
 | `toly config set <KEY> <VALUE>` | Change one. |
 
-Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`),
-`autocompact` (`native`, `observe`, `adaptive`), and
-`update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
-`statusline-enabled` (`on`/`off`), `statusline-direction` (`remaining`/`used`),
-`statusline-style` (`percent`/`ascii`/`blocks`/`compact`),
-`statusline-color` (`mascot`/`theme`/`fixed`/`none`),
-`statusline-reset` (`on`/`off`), and per-provider switches
-`statusline-agy`, `statusline-claude`, `statusline-codex`, `statusline-opencode`
-control the unified status bar; see
-[quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
-and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
-`statusline-telemetry` (`on`/`off`) appends readable live `cache` and `context`
-telemetry from the active session, tuned by
-`statusline-telemetry-detail` (`compact`, `standard`, `full` for `+ turns` and `cost`)
-and `statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
-Advanced explicit opt-ins stay off by default:
-`statusline-compact-diagnostics` (`on`/`off`, cache state and suppression reasons),
-`statusline-compact-savings` (`on`/`off`, qualified `est. ~...` savings),
-`statusline-compact-break-even` (`on`/`off`, `break-even ~... turns`),
-`statusline-metric-tokens` (`inherit`/`on`/`off`, token breakdown), and
-`statusline-metric-ttft` (`inherit`/`on`/`off`, TTFT latency diagnostic).
-Per-metric overrides (`inherit`/`on`/`off` plus `*-style`) also cover
-`statusline-metric-hit` (alias `statusline-metric-cache`),
-`statusline-metric-ctx` (alias `statusline-metric-context`),
-`statusline-metric-cost`, `statusline-metric-turns`, and
-`statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`),
-which defaults to plain actionable advice backed by conservative evidence when
-`autocompact` is `observe` or `adaptive`.
+Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
+Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
+Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
+`statusline-style`), `percent`, `ascii`, `blocks`, or `compact`.
+
+| Group / Key | Values | Default | Effect |
+| --- | --- | --- | --- |
+| **General** | | | |
+| `default-policy` | `priority`, `most-quota`, `soonest-reset` | `most-quota` | Default account selection policy. |
+| `autocompact` | `native`, `observe`, `adaptive` | `native` | Autocompact and telemetry policy (see below). |
+| `update-check` | `on` / `off` | `on` | Background release check and terminal update notice. |
+| `update-channel` | `stable`, `preview` (`dev`) | `stable` | Release channel checked and installed by `toly update` (`stable` from `main`, `preview` rolling builds from `develop`). |
+| `telemetry-share` | `on` / `off` | `off` | Opt-in sharing of anonymized numeric quota samples to the telemetry server. |
+| **Statusline** | | | |
+| `statusline-enabled` | `on` / `off` | `off` | Show account and quota in launched sessions. |
+| `statusline-direction` | `remaining`, `used` | `remaining` | Label quota as `left` or `used`. |
+| `statusline-style` | `percent`, `ascii`, `blocks`, `compact` | `percent` | Visual format for quota windows. |
+| `statusline-color` | `mascot`, `theme`, `fixed`, `none` | `mascot` | Status bar color mode. |
+| `statusline-reset` | `on` / `off` | `off` | Append `(resets in ...)` countdowns. |
+| `statusline-telemetry` | `on` / `off` | `off` | Append live `cache` and `context` session telemetry. |
+| `statusline-telemetry-detail` | `compact`, `standard`, `full` | `compact` | Telemetry verbosity (`standard` adds window size; `full` adds `turns` and `cost`). |
+| `statusline-telemetry-style` | `inherit`, `percent`, `ascii`, `blocks`, `compact` | `inherit` | Default style for telemetry metrics (`inherit` follows `statusline-style`). |
+| `statusline-compact-diagnostics` | `on` / `off` | `off` | Opt-in: show cache state (`cache warm`/`cache cold`) and compaction suppression reasons. |
+| `statusline-compact-savings` | `on` / `off` | `off` | Opt-in: append qualified estimated compaction savings (`est. ~...`). |
+| `statusline-compact-break-even` | `on` / `off` | `off` | Opt-in: append estimated compaction break-even turns (`break-even ~N.N turns`). |
+| **Statusline providers** | | | |
+| `statusline-agy`, `statusline-claude`, `statusline-codex`, `statusline-copilot`, `statusline-opencode` | `on` / `off` | `on` | Per-provider status bar bridge toggles when `statusline-enabled` is `on`. |
+| **Statusline metrics** | | | |
+| `statusline-metric-hit` (alias `statusline-metric-cache`) | `inherit` / `on` / `off` | `inherit` | Toggle cache hit ratio. |
+| `statusline-metric-ctx` (alias `statusline-metric-context`) | `inherit` / `on` / `off` | `inherit` | Toggle context occupancy. |
+| `statusline-metric-tokens` | `inherit` / `on` / `off` | `inherit` (`off`) | Opt-in token breakdown (`read`/`write`/`new`/`out`). |
+| `statusline-metric-cost` | `inherit` / `on` / `off` | `inherit` | Toggle reported session cost (on in `full` detail). |
+| `statusline-metric-ttft` | `inherit` / `on` / `off` | `inherit` (`off`) | Opt-in TTFT latency diagnostic. |
+| `statusline-metric-turns` | `inherit` / `on` / `off` | `inherit` | Toggle turn and compaction counts (on in `full` detail). |
+| `statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`) | `inherit` / `on` / `off` | `inherit` | Toggle plain compaction advice (auto-enabled when `autocompact` is `observe` or `adaptive`). |
+| **Statusline metric styles** | | | |
+| `statusline-metric-hit-style` (alias `statusline-metric-cache-style`) | style | `inherit` | `percent`/`compact`: `cache 85%`; `ascii`: `[####-]`; `blocks`: `████░`. |
+| `statusline-metric-ctx-style` (alias `statusline-metric-context-style`) | style | `inherit` | `percent`/`compact`: `context 80k (40%)`; `ascii`: `[##---]`; `blocks`: `██░░░` (bars when window size is known). |
+| `statusline-metric-tokens-style` | style | `inherit` | `compact`: `r:/w:/n:/o:` labels; `percent`/`ascii`/`blocks`: `read`/`write`/`new`/`out` labels. |
+| `statusline-metric-compact-warning-style` (alias `statusline-metric-compact-advice-style`) | style | `inherit` | `percent`/`ascii`: `consider compacting`; `compact`: `compact advised`; `blocks`: `compact advised` when actionable, or `compact ███░░ 60%` warm-trigger progress while suppressed (with diagnostics off). |
+| `statusline-metric-cost-style`, `statusline-metric-ttft-style`, `statusline-metric-turns-style` | style | `inherit` | Accepted for consistency; currently rendered as plain text (`cost $...`, `ttft ...ms`, `N turns`) in all styles. |
+
+See [status bar across providers](everyday-use.md#status-bar-across-providers)
+and [`[statusline]`](configuration.md#statusline) for details.
 
 `adaptive` lets Codex and Claude Code compact natively. Toly can pass a
 calibrated threshold when a launch has enough confirmed post-compaction
@@ -241,15 +257,28 @@ the provider configuration to the user.
 
 ## telemetry
 
-`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--history] [--report] [--group-by <DIM>] [--limit <N>] [--json]`
+`toly telemetry [sessions|history|report|overhead|calibrate] [--account <ID>] [--session <PREFIX>] [--group-by <DIM>] [--limit <N>] [--json]`
 
 Reads local token, cache-hit, context-occupancy, and compaction telemetry
-across accounts (`--sessions` lists per-session totals; `--session <PREFIX>`
-prints turn-by-turn history and BRT compaction advice when `autocompact` is
-`observe` or `adaptive`; `--history` shows stored history in `telemetry.json`;
-`--report` compares theoretical vs. observed windows, session turn medians,
-and BRT compaction triggers per model; `--group-by <provider|account|model|day|month|mode>`
-aggregates captured tokens, cost, and cache/BRT savings by dimension).
+across accounts. With no view it prints account totals.
+
+- `sessions` lists per-session totals.
+- `history` shows the recorded per-provider and per-model history, with
+  compaction events, from `telemetry.db`.
+- `report` compares theoretical vs. observed windows, session turn medians,
+  and BRT compaction triggers per model.
+- `overhead` shows fixed profile overhead (rules, MCP schemas, skills) and
+  what tools, MCP servers and skills added.
+- `calibrate [--preset <economic|balanced|focus>] [--apply]` recommends
+  compaction thresholds from local session logs; `--apply` saves them into
+  `config.toml`.
+- `--session <PREFIX>` prints turn-by-turn history and BRT compaction advice
+  when `autocompact` is `observe` or `adaptive`.
+- `--group-by <provider|account|model|day|month|mode>` aggregates captured
+  tokens, cost, and cache/BRT savings by dimension.
+
+The older flags (`--sessions`, `--history`, `--report`, `--overhead`,
+`--calibrate`) still work.
 
 ## cooldown
 
@@ -274,13 +303,15 @@ not probe providers.
 
 ## update
 
-`toly update [--check] [--version <VERSION>] [--pre] [--dry-run]`
+`toly update [--check] [--version <VERSION>] [--channel <stable|preview>] [--preview] [--pre] [--dry-run]`
 
 | Option | Effect |
 | --- | --- |
 | `--check` | Report whether a newer release exists. |
 | `--version <VERSION>` | Install that release tag, including an older one. |
-| `--pre` | Consider pre-releases. |
+| `--channel <stable\|preview>` | Release channel to pull from (`preview` also accepts `dev`); defaults to `update_channel` in `config.toml` (`stable`). |
+| `--preview` (alias `--dev`) | Shorthand for `--channel preview` (rolling builds from `develop`). |
+| `--pre` | Consider `SemVer` pre-releases on the `stable` channel. |
 | `--dry-run` | Show what would be updated without replacing the binary. |
 
 The download is verified against its SHA-256 checksum before the binary is
@@ -303,6 +334,8 @@ executables set as `binary_override`. toly has no updater command for Codex or
 custom CLIs; update them the way you installed them.
 
 ## migrate
+
+Hidden from `toly --help`: toly names it when data of the former name is found.
 
 `toly migrate [--dry-run] [-y|--yes]`
 

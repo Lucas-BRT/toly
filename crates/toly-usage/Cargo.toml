@@ -9,7 +9,8 @@ repository.workspace = true
 [dependencies]
 chrono.workspace = true
 portable-pty.workspace = true
-rusqlite.workspace = true
+sqlx.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

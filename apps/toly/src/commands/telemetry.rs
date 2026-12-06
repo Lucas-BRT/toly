@@ -24,35 +24,23 @@ const MAX_OVERHEAD_TOP_ITEMS: usize = 6;
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Telemetry {
+    /// What to show; account totals when left out.
+    #[arg(value_enum)]
+    view: Option<View>,
     /// Filter to a single configured account id.
     #[arg(long)]
     account: Option<AccountId>,
-    /// Show per-session breakdown instead of account totals.
-    #[arg(long)]
-    sessions: bool,
-    /// Filter to sessions whose id starts with this prefix and show per-turn detail.
+    /// Show the turns of the sessions whose id starts with this prefix.
     #[arg(long)]
     session: Option<String>,
-    /// Show persisted per-provider/per-model history and compaction events from `telemetry.json`.
-    #[arg(long)]
-    history: bool,
-    /// Show per-model calibration report comparing observed context growth against compaction thresholds.
-    #[arg(long)]
-    report: bool,
-    /// Group captured telemetry by provider, account, model, day, month, or mode.
+    /// Group the recorded history by provider, account, model, day, month, or mode.
     #[arg(long)]
     group_by: Option<TelemetryGroupBy>,
-    /// Show fixed profile overhead (rules, MCP schemas, skills) and dynamic tool/MCP/skill attribution.
-    #[arg(long)]
-    overhead: bool,
-    /// Calibrate recommended compaction thresholds from local session logs.
-    #[arg(long)]
-    calibrate: bool,
-    /// Compaction preset for `--calibrate` (`economic`, `balanced`, `focus`).
+    /// Compaction preset for `calibrate` (`economic`, `balanced`, `focus`).
     #[arg(long)]
     preset: Option<AutocompactPreset>,
-    /// Persist `--calibrate` recommendations into `config.toml`.
-    #[arg(long, requires = "calibrate")]
+    /// Save the `calibrate` recommendations into `config.toml`.
+    #[arg(long)]
     apply: bool,
     /// Maximum newest session files scanned per account.
     #[arg(long, default_value_t = default_max_sessions())]
@@ -60,11 +48,56 @@ pub struct Telemetry {
     /// Emit machine-readable JSON.
     #[arg(long)]
     json: bool,
+    // The flags the views replaced, kept so existing scripts still work.
+    #[arg(long, hide = true)]
+    sessions: bool,
+    #[arg(long, hide = true)]
+    history: bool,
+    #[arg(long, hide = true)]
+    report: bool,
+    #[arg(long, hide = true)]
+    overhead: bool,
+    #[arg(long, hide = true)]
+    calibrate: bool,
+}
+
+/// The views of `toly telemetry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum View {
+    /// One row per recent session.
+    Sessions,
+    /// Recorded per-provider and per-model history, with compaction events.
+    History,
+    /// Observed context growth per model against the compaction thresholds.
+    Report,
+    /// Fixed profile overhead (rules, MCP schemas, skills) and what tools, MCP and skills added.
+    Overhead,
+    /// Recommend compaction thresholds from local session logs (`--apply` saves them).
+    Calibrate,
+}
+
+impl Telemetry {
+    /// Folds the old flags into `view`.
+    fn resolve_view(&mut self) -> Option<View> {
+        let flags = [
+            (self.calibrate, View::Calibrate),
+            (self.report, View::Report),
+            (self.history, View::History),
+            (self.overhead, View::Overhead),
+            (self.sessions, View::Sessions),
+        ];
+        self.view
+            .or_else(|| flags.iter().find(|(on, _)| *on).map(|(_, view)| *view))
+    }
 }
 
 impl Execute for Telemetry {
-    fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
-        if self.calibrate {
+    fn execute(mut self, app: &mut App, out: &mut dyn Write) -> Result<()> {
+        let view = self.resolve_view();
+        if self.apply && view != Some(View::Calibrate) {
+            anyhow::bail!("--apply only works with `toly telemetry calibrate`");
+        }
+        if view == Some(View::Calibrate) {
             return run_calibration(&self, app, out);
         }
         if let Some(group_by) = self.group_by {
@@ -81,11 +114,11 @@ impl Execute for Telemetry {
                 out,
             );
         }
-        if self.report {
+        if view == Some(View::Report) {
             let store = TelemetryStore::load(&app.paths.telemetry_file)?;
             return render_calibration_report(&store, &app.config.autocompact, self.json, out);
         }
-        if self.history {
+        if view == Some(View::History) {
             return print_history(app, self.json, out);
         }
         let mut summaries = collect_telemetry(app, self.account.as_ref(), self.limit);
@@ -96,7 +129,7 @@ impl Execute for Telemetry {
             }
             summaries.retain(|item| !item.recent_sessions.is_empty());
         }
-        if self.overhead {
+        if view == Some(View::Overhead) {
             return print_overhead(&summaries, self.json, out);
         }
         if self.json {
@@ -110,7 +143,7 @@ impl Execute for Telemetry {
         if let Some(prefix) = self.session.as_deref() {
             return print_session_turns(&summaries, prefix, &app.config.autocompact, out);
         }
-        if self.sessions {
+        if view == Some(View::Sessions) {
             return print_sessions(&summaries, out);
         }
         writeln!(
@@ -750,7 +783,7 @@ fn render_auto_calibration(
     } else {
         writeln!(
             out,
-            "\nDry run. Re-run with `toly telemetry --calibrate --preset {} --apply` to save.",
+            "\nDry run. Re-run with `toly telemetry calibrate --preset {} --apply` to save.",
             report.preset
         )?;
     }

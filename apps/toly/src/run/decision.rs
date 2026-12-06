@@ -125,8 +125,6 @@ pub(crate) struct RunPlan {
     /// How [`Self::arguments`] were rewritten, when the account's CLI is not the one
     /// they were written for.
     pub(crate) start: Option<Carried>,
-    /// What a failover to each other provider of the targets would launch.
-    pub(crate) handovers: Vec<Carried>,
 }
 
 impl RunPlan {
@@ -161,12 +159,6 @@ impl RunPlan {
                 carried.from,
                 carried.command()
             )?;
-            for loss in carried.losses() {
-                writeln!(out, "  asks first, not carried over: {loss}")?;
-            }
-        }
-        for carried in &self.handovers {
-            writeln!(out, "failover to {}: {}", carried.to, carried.command())?;
             for loss in carried.losses() {
                 writeln!(out, "  asks first, not carried over: {loss}")?;
             }

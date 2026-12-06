@@ -5,12 +5,12 @@
 │   Quota group   < default >  model quota group                               │
 │   Policy        < default >  most-quota (project)                            │
 │ > Arguments     [--resume_                                                ]  │
-│   Failover      [x] start new run on next account if rate-limited            │
 │   Probe quota   [ ] probe live quota before choosing account                 │
 │                                                                              │
 │   CACHED CHOICE claude-work, 5h 72% left                                     │
 │                                                                              │
 │   SHELL         toly run claude -- --resume                                  │
+│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

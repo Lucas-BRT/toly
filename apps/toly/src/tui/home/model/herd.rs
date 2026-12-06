@@ -36,6 +36,7 @@ impl<'a> HomeData<'a> {
             .filter(|reading| reading.account.enabled)
             .collect();
         let providers: Vec<_> = enabled.iter().map(|r| r.account.provider).collect();
+        let shared_suffix = shared_name_suffix(enabled.iter().map(|r| r.account.id.as_str()));
         enabled
             .into_iter()
             .zip(Coat::for_connected(&providers))
@@ -58,7 +59,12 @@ impl<'a> HomeData<'a> {
                 });
                 let (balloon_level, balloon) = self.balloon(reading, recommended_route.is_some());
                 let (detail, detail_extra) = self.detail(reading, state);
+                let id = account.id.as_str();
                 Member {
+                    name: id
+                        .strip_suffix(shared_suffix.as_str())
+                        .unwrap_or(id)
+                        .to_owned(),
                     id: account.id.clone(),
                     provider: account.provider,
                     coat,
@@ -205,7 +211,7 @@ impl<'a> HomeData<'a> {
         } else {
             Entry::new(
                 format!("Run {} on {id}", reading.account.provider),
-                "this account only, no failover",
+                "this account only",
                 Action::RunOn(id.clone()),
             )
         };
@@ -276,5 +282,42 @@ impl<'a> HomeData<'a> {
                 }
             }
         }
+    }
+}
+
+/// The `-suffix` every account name ends with (`-host` in `claude-host`, `codex-host`), which
+/// tells them apart from nothing and is the first thing a narrow caption cuts off. Empty
+/// unless there are two names or more and all of them share it.
+fn shared_name_suffix<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    let Some(cut) = first.rfind('-').filter(|&cut| cut > 0) else {
+        return String::new();
+    };
+    let suffix = &first[cut..];
+    let shared = names.len() > 1
+        && names
+            .iter()
+            .all(|name| name.len() > suffix.len() && name.ends_with(suffix));
+    if shared {
+        suffix.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::shared_name_suffix;
+
+    #[test]
+    fn only_a_suffix_every_name_shares_is_dropped() {
+        let names = ["claude-host", "codex-host", "copilot-host"];
+        assert_eq!(shared_name_suffix(names.into_iter()), "-host");
+        assert_eq!(shared_name_suffix(["claude-a", "claude-b"].into_iter()), "");
+        assert_eq!(shared_name_suffix(["claude-host"].into_iter()), "");
+        assert_eq!(shared_name_suffix(["host", "a-host"].into_iter()), "");
     }
 }

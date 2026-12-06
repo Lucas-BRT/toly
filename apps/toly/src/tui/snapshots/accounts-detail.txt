@@ -12,7 +12,7 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│  > Run on this account (no failover)                                         │
+│  > Run on this account                                                       │
 │    Re-authenticate (leaves toly)                                             │
 │    Disable (skip in routing)                                                 │
 │    Edit label and priority                                                   │

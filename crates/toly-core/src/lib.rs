@@ -52,8 +52,9 @@ pub use telemetry::{
     AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput, BrtPreviewSummary, BrtSimulation,
     BrtSimulationTurn, CompactionAdvice, CompactionAdviceSuppression, CompactionDecision,
     ContextOccupancy, CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride,
-    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord,
-    TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
+    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnDetail,
+    TurnQuota, TurnRecord, TurnTiming, default_model_profile, evaluate_compaction,
+    known_model_profile, model_profile_key,
 };
 pub use telemetry_calibration::{
     AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
@@ -68,8 +69,8 @@ pub use telemetry_overhead::{
 };
 pub use telemetry_provenance::{
     CONTEXT_BAND_100K, CONTEXT_BAND_200K, CONTEXT_BAND_272K, CONTEXT_BAND_500K,
-    CURRENT_PARSER_REVISION, CacheMissKind, ContextBandTokens, PlanKind, QuotaBurnSample,
-    QuotaModelAttribution, TelemetryProvenance,
+    CURRENT_PARSER_REVISION, CacheMissKind, ContextBandTokens, LedgerTurn, PlanKind,
+    QuotaBurnSample, QuotaModelAttribution, TelemetryProvenance, TokenField,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

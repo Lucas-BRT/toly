@@ -29,9 +29,7 @@ const ORPHAN_ADVICE: &str =
 const CORRUPTED_CONFIG_ADVICE: &str =
     "Fix the syntax error in config.toml or restore a backup before running other commands.";
 const CORRUPTED_STATE_ADVICE: &str = "Back up or remove the corrupted state.json after closing any active sessions; toly will recreate it.";
-const CORRUPTED_TELEMETRY_ADVICE: &str =
-    "Back up or remove the corrupted telemetry.json; toly will rebuild it from session logs.";
-const PENDING_LEDGER_ADVICE: &str = "Run `toly telemetry` or `toly probe` once telemetry-ledger/ is writable to flush pending entries.";
+const CORRUPTED_TELEMETRY_ADVICE: &str = "Move the damaged telemetry.db aside: toly rebuilds session summaries from the agents' logs, but the turn and quota history it held is lost.";
 
 /// Warning for accounts created before login separation was the default.
 const LEGACY_SHARING_WARNING: &str = "created without `sharing = \"allowlist\"`: it may use or overwrite logins from your real home; nothing changes until you recreate it (see docs/safety.md)";
@@ -275,28 +273,10 @@ fn check_storage_files(paths: &XdgPaths, report: &mut DoctorReport) {
         report.advise(CORRUPTED_STATE_ADVICE);
     }
 
-    match TelemetryStore::load(&paths.telemetry_file) {
-        Ok(store) => {
-            if !store.pending_ledger_entries.is_empty() {
-                report.push(
-                    CheckLevel::Warn,
-                    "ledger",
-                    format!(
-                        "{} telemetry ledger entry/entries awaiting recovery flush",
-                        store.pending_ledger_entries.len()
-                    ),
-                );
-                report.advise(PENDING_LEDGER_ADVICE);
-            }
-        }
-        Err(err) => {
-            report.push(
-                CheckLevel::Error,
-                "telemetry",
-                format!("failed to load {}: {err}", paths.telemetry_file.display()),
-            );
-            report.advise(CORRUPTED_TELEMETRY_ADVICE);
-        }
+    if let Err(err) = TelemetryStore::load(&paths.telemetry_file) {
+        // The error names the database file.
+        report.push(CheckLevel::Error, "telemetry", err.to_string());
+        report.advise(CORRUPTED_TELEMETRY_ADVICE);
     }
 }
 

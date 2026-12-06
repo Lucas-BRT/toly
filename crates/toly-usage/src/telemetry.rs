@@ -13,7 +13,8 @@ use std::time::SystemTime;
 use toly_core::{
     AccountConfig, AccountTelemetrySummary, CURRENT_PARSER_REVISION, ContextOccupancy,
     DynamicContextAttribution, ProviderKind, SessionTelemetrySummary, TokenUsage, ToolCategory,
-    default_model_profile, estimate_tokens_from_bytes, extract_skill_name_from_path,
+    TurnDetail, TurnQuota, default_model_profile, estimate_tokens_from_bytes,
+    extract_skill_name_from_path,
 };
 use toly_providers::ProfileEnvironment;
 
@@ -184,6 +185,7 @@ struct ClaudeTurnEntry {
     context: Option<ContextOccupancy>,
     model: Option<String>,
     after_compact_boundary: bool,
+    detail: TurnDetail,
 }
 
 #[derive(Default)]
@@ -195,6 +197,8 @@ struct ClaudeTranscriptAccumulator {
     entries: Vec<ClaudeTurnEntry>,
     index_by_id: HashMap<String, usize>,
     last_model: Option<String>,
+    /// Claude Code stamps the session effort level on each assistant record, outside `message`.
+    last_effort: Option<String>,
     attribution: DynamicContextAttribution,
     seen_tool_uses: HashMap<String, (ToolCategory, Option<String>, Option<String>)>,
 }
@@ -230,6 +234,14 @@ impl ClaudeTranscriptAccumulator {
         if let Some(model) = model_name {
             self.last_model = Some(model.to_owned());
         }
+        if let Some(level) = obj
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|level| !level.is_empty())
+        {
+            self.last_effort = Some(level.to_ascii_lowercase());
+        }
         let ts = obj.get("timestamp").and_then(parse_timestamp);
         let ctx_tokens = turn_usage.total_input();
         let ctx = (ctx_tokens > 0).then_some(ContextOccupancy {
@@ -248,7 +260,8 @@ impl ClaudeTranscriptAccumulator {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
             });
-        self.upsert_entry(dedup_id, ts, turn_usage, ctx, model_name);
+        let detail = claude_turn_detail(obj, msg, usage, dedup_id);
+        self.upsert_entry(dedup_id, ts, turn_usage, ctx, model_name, detail);
     }
 
     fn upsert_entry(
@@ -258,6 +271,7 @@ impl ClaudeTranscriptAccumulator {
         turn_usage: TokenUsage,
         ctx: Option<ContextOccupancy>,
         model_name: Option<&str>,
+        detail: TurnDetail,
     ) {
         if let Some(id) = dedup_id
             && let Some(&existing_idx) = self.index_by_id.get(id)
@@ -275,6 +289,7 @@ impl ClaudeTranscriptAccumulator {
             if existing.model.is_none() {
                 existing.model = model_name.map(str::to_owned);
             }
+            existing.detail.fill_from(&detail);
             if std::mem::take(&mut self.pending_compact_boundary) {
                 existing.after_compact_boundary = true;
             }
@@ -291,6 +306,7 @@ impl ClaudeTranscriptAccumulator {
             context: ctx,
             model: model_name.map(str::to_owned),
             after_compact_boundary: std::mem::take(&mut self.pending_compact_boundary),
+            detail,
         });
     }
 
@@ -341,7 +357,15 @@ impl ClaudeTranscriptAccumulator {
             ..SessionTelemetrySummary::default()
         };
         let mut native = NativeCompactions::default();
-        for entry in self.entries {
+        // The log never names the window. A session that ever went past 200k ran with the
+        // 1M window from its start, so every turn uses it, also those after a compaction.
+        let extended = self.entries.iter().any(|entry| {
+            entry.context.and_then(|c| c.context_window) == Some(CLAUDE_EXTENDED_CONTEXT_WINDOW)
+        });
+        for mut entry in self.entries {
+            if extended && let Some(context) = entry.context.as_mut() {
+                context.context_window = Some(CLAUDE_EXTENDED_CONTEXT_WINDOW);
+            }
             if entry.after_compact_boundary {
                 native.pending = true;
             }
@@ -354,11 +378,15 @@ impl ClaudeTranscriptAccumulator {
                 );
             }
             summary.record_turn(entry.timestamp, entry.usage, entry.context);
+            if let Some(point) = summary.turn_history.last_mut() {
+                point.detail = entry.detail;
+            }
             if let Some(model) = entry.model {
                 summary.model = Some(model);
             }
         }
         summary.harness_version = self.cli_version;
+        summary.effort = self.last_effort;
         summary.attribution = self.attribution;
         summary.sanitize_compactions();
         summary.reported_cost_usd = self.has_cost.then_some(self.cost_sum);
@@ -387,6 +415,37 @@ fn claude_skill_from_tool(name: &str, input: Option<&Value>) -> Option<String> {
         .or_else(|| obj.get("path"))
         .and_then(Value::as_str)
         .and_then(extract_skill_name_from_path)
+}
+
+/// Per-call fields Claude Code writes on an assistant record: effort and the requested
+/// model and cache lifetime at the top level, speed and tier inside `usage`.
+fn claude_turn_detail(
+    obj: &Value,
+    msg: &serde_json::Map<String, Value>,
+    usage: &serde_json::Map<String, Value>,
+    request_id: Option<&str>,
+) -> TurnDetail {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && *text != "<synthetic>")
+            .map(str::to_owned)
+    };
+    let model = text(msg.get("model"));
+    let requested_model =
+        text(obj.get("requestedModel")).filter(|asked| Some(asked) != model.as_ref());
+    TurnDetail {
+        model,
+        requested_model,
+        effort: text(obj.get("perTurnEffort").or_else(|| obj.get("effort")))
+            .map(|level| level.to_ascii_lowercase()),
+        speed: text(usage.get("speed")),
+        service_tier: text(usage.get("service_tier")),
+        cache_ttl: text(obj.get("promptCacheRequested")),
+        request_id: request_id.map(str::to_owned),
+        ..TurnDetail::default()
+    }
 }
 
 fn parse_claude_usage(usage: &serde_json::Map<String, Value>) -> TokenUsage {
@@ -470,7 +529,7 @@ pub fn parse_codex_rollout_bytes(
     let mut native = NativeCompactions::default();
     let mut codex_calls: HashMap<String, (ToolCategory, Option<String>, Option<String>)> =
         HashMap::new();
-
+    let mut effort: Option<String> = None;
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -484,6 +543,16 @@ pub fn parse_codex_rollout_bytes(
         }
         if let Some(payload) = obj.get("payload").and_then(Value::as_object) {
             record_codex_tool_event(payload, &mut codex_calls, &mut summary.attribution);
+        }
+        // Codex logs reasoning effort apart from the model id, in `turn_context.payload.effort`.
+        if kind == Some("turn_context")
+            && let Some(level) = obj["payload"]["effort"]
+                .as_str()
+                .map(str::trim)
+                .filter(|level| !level.is_empty())
+        {
+            effort = Some(level.to_ascii_lowercase());
+            summary.effort.clone_from(&effort);
         }
         if let Some(model) = obj
             .get("payload")
@@ -532,11 +601,72 @@ pub fn parse_codex_rollout_bytes(
             context,
         );
         summary.record_turn(ts, turn_usage, Some(context));
+        if let Some(tier) = payload
+            .get("rate_limits")
+            .and_then(|limits| limits.get("plan_type"))
+            .and_then(Value::as_str)
+            .filter(|tier| !tier.is_empty())
+        {
+            summary.plan_tier = Some(tier.to_ascii_lowercase());
+        }
+        if let Some(point) = summary.turn_history.last_mut() {
+            point.detail = TurnDetail {
+                model,
+                effort: effort.clone(),
+                quota: codex_turn_quota(payload.get("rate_limits").unwrap_or(&Value::Null)),
+                ..TurnDetail::default()
+            };
+        }
     }
 
     summary.harness_version = cli_version;
     summary.sanitize_compactions();
     (summary.turns > 0).then_some(summary)
+}
+
+/// Largest `f64` strictly below `2^64` (`u64::MAX - 2047`), safe to cast directly to `u64`.
+const MAX_EXACT_U64_F64: f64 = 18_446_744_073_709_549_568.0;
+
+/// Rounds a finite, non-negative `f64` to `u64`, saturating at `u64::MAX`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "range checked above"
+)]
+pub(crate) fn round_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let rounded = value.round();
+    if rounded > MAX_EXACT_U64_F64 {
+        return Some(u64::MAX);
+    }
+    Some(rounded as u64)
+}
+
+/// Reads the `rate_limits` Codex logs on each `token_count` event.
+fn codex_turn_quota(limits: &Value) -> Vec<TurnQuota> {
+    let limit = limits["limit_id"].as_str().map(str::to_owned);
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let meter = &limits[key];
+            let used = meter["used_percent"]
+                .as_f64()
+                .filter(|u| u.is_finite() && *u >= 0.0)?;
+            let clamped = (used * 100.0).min(f64::from(u32::MAX));
+            let used_hundredths =
+                u32::try_from(round_to_u64(clamped).unwrap_or(0)).unwrap_or(u32::MAX);
+            Some(TurnQuota {
+                limit: limit.clone(),
+                window_minutes: meter["window_minutes"]
+                    .as_u64()
+                    .and_then(|m| u32::try_from(m).ok()),
+                used_hundredths,
+                resets_at: meter["resets_at"].as_i64(),
+            })
+        })
+        .collect()
 }
 
 fn parse_codex_token_usage(last: &serde_json::Map<String, Value>) -> (u64, TokenUsage) {
@@ -646,6 +776,13 @@ pub fn parse_agy_transcript_bytes(
             })
         };
         summary.record_turn_with_kind(ts, turn_usage, context, is_checkpoint);
+        if let Some(point) = summary.turn_history.last_mut() {
+            point.detail = TurnDetail {
+                effort: summary.model.as_deref().and_then(agy_effort),
+                model: summary.model.clone(),
+                ..TurnDetail::default()
+            };
+        }
     }
 
     summary.harness_version = cli_version;
@@ -666,8 +803,7 @@ pub fn parse_copilot_events_bytes(
         ..SessionTelemetrySummary::default()
     };
     let mut current_window: Option<u64> = None;
-    let mut ttft_sum: u128 = 0;
-    let mut ttft_count: u64 = 0;
+    let mut ttft = MeanMs::default();
     let mut cli_version = None;
 
     for line in text.lines() {
@@ -688,6 +824,36 @@ pub fn parse_copilot_events_bytes(
             continue;
         };
 
+        if event_type == "session.start"
+            && let Some(version) = data.get("copilotVersion").and_then(Value::as_str)
+        {
+            cli_version = Some(version.to_owned());
+            continue;
+        }
+        // Copilot CLI 1.0.x: one `session.usage_record` per model call.
+        if event_type == "session.usage_record" {
+            let Some(record) = data.get("usage").and_then(Value::as_object) else {
+                continue;
+            };
+            let turn =
+                parse_copilot_usage_record(record, obj.get("timestamp").and_then(parse_timestamp));
+            if turn.model.is_some() {
+                summary.model = turn.model;
+            }
+            if turn.effort.is_some() {
+                summary.effort = turn.effort;
+            }
+            if turn.prompt_limit.is_some() {
+                current_window = turn.prompt_limit;
+            }
+            ttft.add(turn.ttft_ms);
+            record_copilot_call(&mut summary, &obj, turn.usage, current_window);
+            if let Some(point) = summary.turn_history.last_mut() {
+                point.detail = turn.detail;
+            }
+            continue;
+        }
+        // Older Copilot CLI builds: `model.turn_started` + `model.model_call_success`.
         if event_type == "model.turn_started" {
             if let Some(limit) = data
                 .get("modelInfo")
@@ -714,25 +880,8 @@ pub fn parse_copilot_events_bytes(
         {
             summary.model = Some(model.to_owned());
         }
-        if let Some(ttft_ms) = data
-            .get("ttftMs")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let rounded = ttft_ms.round() as u64;
-            ttft_sum = ttft_sum.saturating_add(u128::from(rounded));
-            ttft_count = ttft_count.saturating_add(1);
-        }
-        let ts = obj.get("timestamp").and_then(parse_timestamp);
-        summary.record_turn(
-            ts,
-            turn_usage,
-            Some(ContextOccupancy {
-                context_tokens: turn_usage.total_input(),
-                context_window: current_window,
-            }),
-        );
+        ttft.add(data.get("ttftMs").and_then(non_negative_ms));
+        record_copilot_call(&mut summary, &obj, turn_usage, current_window);
     }
 
     if summary.turns == 0 {
@@ -740,10 +889,44 @@ pub fn parse_copilot_events_bytes(
     }
     summary.harness_version = cli_version;
     summary.sanitize_compactions();
-    summary.avg_ttft_ms = u64::try_from(ttft_sum.checked_div(u128::from(ttft_count)).unwrap_or(0))
-        .ok()
-        .filter(|_| ttft_count > 0);
+    summary.avg_ttft_ms = ttft.mean();
     Some(summary)
+}
+
+/// Running mean of millisecond samples, empty until the first one.
+#[derive(Default)]
+struct MeanMs {
+    sum: u128,
+    count: u64,
+}
+
+impl MeanMs {
+    fn add(&mut self, ms: Option<u64>) {
+        if let Some(ms) = ms {
+            self.sum = self.sum.saturating_add(u128::from(ms));
+            self.count = self.count.saturating_add(1);
+        }
+    }
+
+    fn mean(&self) -> Option<u64> {
+        u64::try_from(self.sum.checked_div(u128::from(self.count))?).ok()
+    }
+}
+
+fn record_copilot_call(
+    summary: &mut SessionTelemetrySummary,
+    event: &Value,
+    usage: TokenUsage,
+    context_window: Option<u64>,
+) {
+    summary.record_turn(
+        event.get("timestamp").and_then(parse_timestamp),
+        usage,
+        Some(ContextOccupancy {
+            context_tokens: usage.total_input(),
+            context_window,
+        }),
+    );
 }
 
 fn record_codex_tool_event(
@@ -812,6 +995,122 @@ fn record_agy_tool_calls(calls: &[Value], attribution: &mut DynamicContextAttrib
                 attribution.record_skill_load(&skill, input_est.max(1));
             }
         }
+    }
+}
+
+/// One model call from a Copilot CLI 1.0.x `session.usage_record` event.
+struct CopilotUsageRecord {
+    usage: TokenUsage,
+    model: Option<String>,
+    effort: Option<String>,
+    prompt_limit: Option<u64>,
+    ttft_ms: Option<u64>,
+    detail: TurnDetail,
+}
+
+fn non_negative_ms(value: &Value) -> Option<u64> {
+    value.as_f64().and_then(round_to_u64)
+}
+
+/// `inputTokens` is the whole prompt (uncached + cache read + cache write); the
+/// billed `copilotUsage.tokenDetails` split is preferred when present.
+fn parse_copilot_usage_record(
+    record: &serde_json::Map<String, Value>,
+    at: Option<DateTime<Utc>>,
+) -> CopilotUsageRecord {
+    let count = |key: &str| record.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let mut usage = TokenUsage {
+        cache_read: count("cacheReadTokens"),
+        cache_write_unknown: count("cacheWriteTokens"),
+        output: count("outputTokens"),
+        reasoning_output: count("reasoningTokens"),
+        ..TokenUsage::default()
+    };
+    usage.uncached_input = count("inputTokens")
+        .saturating_sub(usage.cache_read.saturating_add(usage.cache_write_unknown));
+    if let Some(details) = record
+        .get("copilotUsage")
+        .and_then(|c| c.get("tokenDetails"))
+        .and_then(Value::as_array)
+        .filter(|details| !details.is_empty())
+    {
+        let (mut input, mut read, mut write, mut output) = (0u64, 0u64, 0u64, 0u64);
+        for item in details {
+            let tokens = item.get("tokenCount").and_then(Value::as_u64).unwrap_or(0);
+            match item.get("tokenType").and_then(Value::as_str) {
+                Some("input") => input = input.saturating_add(tokens),
+                Some("cache_read") => read = read.saturating_add(tokens),
+                Some("cache_write") => write = write.saturating_add(tokens),
+                Some("output") => output = output.saturating_add(tokens),
+                _ => {}
+            }
+        }
+        usage.uncached_input = input;
+        usage.cache_read = read;
+        usage.cache_write_unknown = write;
+        usage.output = output.max(usage.output);
+    }
+    let text = |key: &str| {
+        record
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let model = text("model").map(str::to_owned);
+    let effort = text("reasoningEffort").map(str::to_ascii_lowercase);
+    let cache_ttl = record
+        .get("cacheExpiresAt")
+        .and_then(instant)
+        .zip(at)
+        .map(|(expires, at)| (expires - at).num_seconds())
+        .filter(|secs| *secs > 0)
+        .map(ttl_label);
+    CopilotUsageRecord {
+        usage,
+        detail: TurnDetail {
+            model: model.clone(),
+            effort: effort.clone(),
+            cache_ttl,
+            request_id: text("serviceRequestId").map(str::to_owned),
+            cost_nano_aiu: record
+                .get("copilotUsage")
+                .and_then(|c| c.get("totalNanoAiu"))
+                .and_then(Value::as_u64),
+            initiator: text("initiator").map(str::to_owned),
+            ..TurnDetail::default()
+        },
+        model,
+        effort,
+        prompt_limit: record.get("maxPromptTokens").and_then(Value::as_u64),
+        ttft_ms: record.get("timeToFirstTokenMs").and_then(non_negative_ms),
+    }
+}
+
+/// An RFC 3339 string, or Unix seconds or milliseconds.
+fn instant(value: &Value) -> Option<DateTime<Utc>> {
+    parse_timestamp(value).or_else(|| {
+        let n = value.as_i64()?;
+        if n > 100_000_000_000 {
+            DateTime::from_timestamp_millis(n)
+        } else {
+            DateTime::from_timestamp(n, 0)
+        }
+    })
+}
+
+/// Seconds as `1h`, `5m` or `90s`, matching Claude's `promptCacheRequested`.
+fn ttl_label(secs: i64) -> String {
+    // Logged expiry and event time can differ by a moment; snap to whole minutes when close.
+    let minutes = (secs + 30) / 60;
+    if minutes > 0 && (secs - minutes * 60).abs() <= 5 {
+        if minutes % 60 == 0 {
+            format!("{}h", minutes / 60)
+        } else {
+            format!("{minutes}m")
+        }
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -903,6 +1202,12 @@ fn claude_context_window(model: Option<&str>, context_tokens: u64) -> Option<u64
         return Some(CLAUDE_STANDARD_CONTEXT_WINDOW);
     }
     None
+}
+
+/// agy names effort in the model id (`gemini-4-neon-low`).
+fn agy_effort(model: &str) -> Option<String> {
+    let (_, level) = model.rsplit_once('-')?;
+    matches!(level, "minimal" | "low" | "medium" | "high" | "xhigh").then(|| level.to_owned())
 }
 
 fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
@@ -1065,6 +1370,160 @@ mod tests {
     }
 
     #[test]
+    fn claude_reports_effort_from_the_assistant_record() {
+        use serde_json::json;
+
+        let record = |id: &str, effort: Option<&str>| {
+            let mut row = json!({"type":"assistant","timestamp":"2026-12-06T12:00:00Z","message":{
+                "id": id, "model":"claude-opus-5-5",
+                "usage":{"input_tokens":100,"output_tokens":10}
+            }});
+            if let Some(effort) = effort {
+                row["effort"] = json!(effort);
+            }
+            row.to_string()
+        };
+        let transcript = [record("a", Some("High")), record("b", Some("medium"))].join("\n");
+        let parsed = parse_claude_transcript_bytes("s", transcript.as_bytes()).expect("parsed");
+        assert_eq!(parsed.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(parsed.effort.as_deref(), Some("medium"));
+
+        let parsed =
+            parse_claude_transcript_bytes("s2", record("c", None).as_bytes()).expect("parsed");
+        assert_eq!(parsed.effort, None);
+    }
+
+    #[test]
+    fn claude_turns_keep_their_own_effort_speed_tier_and_cache_lifetime() {
+        use serde_json::json;
+
+        // Shape of Claude Code 2.1.337 assistant records, text removed.
+        let record = |id: &str, effort: &str, speed: &str, requested: &str| {
+            json!({"type":"assistant","timestamp":"2026-12-06T12:00:00Z","effort":"medium",
+                "perTurnEffort": effort, "requestedModel": requested, "promptCacheRequested":"1h",
+                "requestId": format!("req-{id}"),
+                "message":{"id": id, "model":"claude-opus-5-5",
+                    "usage":{"input_tokens":100,"output_tokens":10,"speed": speed,"service_tier":"standard"}}})
+            .to_string()
+        };
+        let transcript = [
+            record("a", "high", "standard", "claude-opus-5-5"),
+            record("b", "Medium", "fast", "claude-fable-5-2"),
+        ]
+        .join("\n");
+        let parsed = parse_claude_transcript_bytes("s", transcript.as_bytes()).expect("parsed");
+        let first = &parsed.turn_history[0].detail;
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(first.effort.as_deref(), Some("high"));
+        assert_eq!(first.requested_model, None);
+        assert_eq!(first.cache_ttl.as_deref(), Some("1h"));
+        assert_eq!(first.request_id.as_deref(), Some("a"));
+        assert_eq!(second.effort.as_deref(), Some("medium"));
+        assert_eq!(second.speed.as_deref(), Some("fast"));
+        assert_eq!(second.service_tier.as_deref(), Some("standard"));
+        // The answering model differs from the one asked for: a fallback.
+        assert_eq!(second.requested_model.as_deref(), Some("claude-fable-5-2"));
+    }
+
+    #[test]
+    fn codex_reports_reasoning_effort_apart_from_the_model() {
+        use serde_json::json;
+
+        let turn = json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":1000,"output_tokens":10}
+        }}});
+        let records = [
+            json!({"type":"session_meta","payload":{"cli_version":"0.174.0"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"low"}}),
+            // token_usage_record repeats the bare model name; effort must survive it.
+            json!({"type":"token_usage_record","payload":{"model":"gpt-6.2-sol"}}),
+            turn,
+        ];
+        let transcript = records.map(|row| row.to_string()).join("\n");
+        let parsed = parse_codex_rollout_bytes("session", transcript.as_bytes()).expect("parsed");
+        assert_eq!(parsed.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(parsed.effort.as_deref(), Some("low"));
+
+        let no_effort = [
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}),
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "last_token_usage":{"input_tokens":1000,"output_tokens":10}
+            }}}),
+        ]
+        .map(|row| row.to_string())
+        .join("\n");
+        let parsed = parse_codex_rollout_bytes("s2", no_effort.as_bytes()).expect("parsed");
+        assert_eq!(parsed.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(parsed.effort, None);
+    }
+
+    #[test]
+    fn a_claude_session_that_passed_200k_keeps_the_1m_window_after_compacting() {
+        use serde_json::json;
+
+        let turn = |id: &str, input: u64| {
+            json!({"type":"assistant","timestamp":"2026-12-06T10:00:00Z","message":{
+                "id":id,"model":"claude-opus-5-5","role":"assistant",
+                "usage":{"input_tokens":input,"output_tokens":10}}})
+            .to_string()
+        };
+        let transcript = [turn("a", 150_000), turn("b", 300_000), turn("c", 40_000)].join("\n");
+        let parsed = parse_claude_transcript_bytes("s", transcript.as_bytes()).expect("parsed");
+        let windows: Vec<_> = parsed
+            .turn_history
+            .iter()
+            .map(|point| point.context.and_then(|c| c.context_window))
+            .collect();
+        assert_eq!(windows, [Some(1_000_000); 3]);
+    }
+
+    #[test]
+    fn codex_turns_keep_their_own_effort_and_quota_reading() {
+        use serde_json::json;
+
+        let turn = |total: u64, five_hour: f64| {
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "total_token_usage":{"total_tokens":total},
+                "last_token_usage":{"input_tokens":1000,"output_tokens":10}
+            },"rate_limits":{"limit_id":"codex",
+                "primary":{"used_percent":five_hour,"window_minutes":300,"resets_at":1_800_000_000},
+                "secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":null}}}})
+        };
+        let transcript = [
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"low"}}),
+            turn(1010, 12.0),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}),
+            turn(2020, 13.5),
+        ]
+        .map(|row| row.to_string())
+        .join("\n");
+        let parsed = parse_codex_rollout_bytes("session", transcript.as_bytes()).expect("parsed");
+        let first = &parsed.turn_history[0].detail;
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(first.effort.as_deref(), Some("low"));
+        assert_eq!(second.effort.as_deref(), Some("high"));
+        assert_eq!(second.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(
+            second.quota,
+            [
+                TurnQuota {
+                    limit: Some("codex".into()),
+                    window_minutes: Some(300),
+                    used_hundredths: 1350,
+                    resets_at: Some(1_800_000_000),
+                },
+                TurnQuota {
+                    limit: Some("codex".into()),
+                    window_minutes: Some(10080),
+                    used_hundredths: 4000,
+                    resets_at: None,
+                },
+            ]
+        );
+        assert_eq!(first.quota[0].used_hundredths, 1200);
+    }
+
+    #[test]
     fn parses_codex_rollout_deduplicating_identical_total_snapshots() {
         let jsonl = concat!(
             r#"{"timestamp":"2026-12-01T19:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":28370,"cached_input_tokens":8320,"cache_write_input_tokens":0,"output_tokens":169,"reasoning_output_tokens":0,"total_tokens":28539},"last_token_usage":{"input_tokens":28370,"cached_input_tokens":8320,"cache_write_input_tokens":0,"output_tokens":169,"reasoning_output_tokens":0,"total_tokens":28539},"model_context_window":475000}}}"#,
@@ -1100,6 +1559,61 @@ mod tests {
         assert_eq!(parsed_oc.usage.reasoning_output, 955);
         assert_eq!(parsed_oc.avg_ttft_ms, Some(2200));
         assert_eq!(parsed_oc.reported_cost_usd, Some(0.015));
+        let turn = &parsed_oc.turn_history[0].detail;
+        assert_eq!(turn.cost_micro_usd, Some(15_000));
+        assert_eq!(turn.model.as_deref(), Some("claude-sonnet"));
+    }
+
+    #[test]
+    fn parses_copilot_cli_1_0_usage_records() {
+        // Shape taken from a real Copilot CLI 1.0.121 session (ids and text removed).
+        let events = concat!(
+            r#"{"type":"session.start","data":{"version":1,"copilotVersion":"1.0.121"},"timestamp":"2026-12-06T17:56:08.593Z"}"#,
+            "\n",
+            r#"{"type":"assistant.turn_start","data":{"turnId":"0"},"timestamp":"2026-12-06T17:56:13.284Z"}"#,
+            "\n",
+            r#"{"type":"session.usage_record","data":{"usage":{"model":"mai-code-2-flash","copilotUsage":{"tokenDetails":["#,
+            r#"{"tokenCount":35042,"tokenType":"input"},{"tokenCount":1536,"tokenType":"cache_read"},"#,
+            r#"{"tokenCount":0,"tokenType":"cache_write"},{"tokenCount":5,"tokenType":"output"}],"totalNanoAiu":352206000},"#,
+            r#""inputTokens":36578,"outputTokens":5,"cacheReadTokens":1536,"cacheWriteTokens":0,"reasoningTokens":0,"#,
+            r#""timeToFirstTokenMs":5708.79,"reasoningEffort":"medium","maxPromptTokens":922000,"initiator":"user","#,
+            r#""serviceRequestId":"req-1","cacheExpiresAt":"2026-12-06T18:01:23.500Z"}},"timestamp":"2026-12-06T17:56:23.092Z"}"#,
+            "\n",
+            r#"{"type":"session.usage_record","data":{"usage":{"model":"mai-code-2-flash","inputTokens":40000,"outputTokens":20,"#,
+            r#""cacheReadTokens":36000,"cacheWriteTokens":1000,"reasoningTokens":7,"timeToFirstTokenMs":1000}},"timestamp":"2026-12-06T17:56:30.000Z"}"#,
+            "\n",
+            r#"{"type":"assistant.turn_end","data":{"turnId":"0"},"timestamp":"2026-12-06T17:56:30.100Z"}"#,
+        );
+        let parsed = parse_copilot_events_bytes("s", events.as_bytes()).expect("parsed");
+        assert_eq!(parsed.turns, 2);
+        assert_eq!(parsed.model.as_deref(), Some("mai-code-2-flash"));
+        assert_eq!(parsed.effort.as_deref(), Some("medium"));
+        assert_eq!(parsed.harness_version.as_deref(), Some("1.0.121"));
+        assert_eq!(parsed.usage.uncached_input, 35_042 + 3_000);
+        assert_eq!(parsed.usage.cache_read, 1_536 + 36_000);
+        assert_eq!(parsed.usage.cache_write_unknown, 1_000);
+        assert_eq!(parsed.usage.output, 25);
+        assert_eq!(parsed.usage.reasoning_output, 7);
+        assert_eq!(parsed.avg_ttft_ms, Some(3_354));
+        let first = &parsed.turn_history[0].detail;
+        assert_eq!(first.cost_nano_aiu, Some(352_206_000));
+        assert_eq!(first.cache_ttl.as_deref(), Some("5m"));
+        assert_eq!(first.initiator.as_deref(), Some("user"));
+        assert_eq!(first.request_id.as_deref(), Some("req-1"));
+        assert_eq!(first.effort.as_deref(), Some("medium"));
+        let second = &parsed.turn_history[1].detail;
+        assert_eq!(second.cost_nano_aiu, None);
+        assert_eq!(second.model.as_deref(), Some("mai-code-2-flash"));
+    }
+
+    #[test]
+    fn cache_lifetimes_read_like_claude_labels() {
+        assert_eq!(ttl_label(300), "5m");
+        assert_eq!(ttl_label(3_598), "1h");
+        assert_eq!(ttl_label(90), "90s");
+        let at = DateTime::from_timestamp(1_800_000_000, 0);
+        assert_eq!(instant(&serde_json::json!(1_800_000_000_000_i64)), at);
+        assert_eq!(instant(&serde_json::json!(1_800_000_000)), at);
     }
 
     #[test]
@@ -1205,6 +1719,10 @@ mod tests {
         );
         let parsed =
             parse_agy_transcript_bytes("agy-ckpt", agy_after_compact.as_bytes()).expect("ckpt");
+        let first = &parsed.turn_history[0].detail;
+        assert_eq!(first.model.as_deref(), Some("gemini-4-neon-low"));
+        assert_eq!(first.effort.as_deref(), Some("low"));
+        assert_eq!(agy_effort("gemini-4-neon"), None);
         assert_eq!(
             parsed.latest_context.map(|ctx| ctx.context_tokens),
             Some(3_000)
@@ -1218,5 +1736,18 @@ mod tests {
             parse_agy_transcript_bytes("agy-ckpt-next", agy_with_next_turn.as_bytes())
                 .expect("ckpt-next");
         assert_eq!(parsed_next.compaction_count(), 1);
+    }
+
+    #[test]
+    fn round_to_u64_handles_boundaries_and_invalid_inputs() {
+        assert_eq!(round_to_u64(f64::NAN), None);
+        assert_eq!(round_to_u64(f64::INFINITY), None);
+        assert_eq!(round_to_u64(f64::NEG_INFINITY), None);
+        assert_eq!(round_to_u64(-0.1), None);
+        assert_eq!(round_to_u64(-0.0), Some(0));
+        assert_eq!(round_to_u64(0.4), Some(0));
+        assert_eq!(round_to_u64(0.5), Some(1));
+        assert_eq!(round_to_u64(MAX_EXACT_U64_F64), Some(u64::MAX - 2_047));
+        assert_eq!(round_to_u64(1e20), Some(u64::MAX));
     }
 }

@@ -182,8 +182,7 @@ impl tui::Host for DashHost<'_> {
         self.app.config =
             AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
         let observed = toly_store::TelemetryStore::load(&self.app.paths.telemetry_file)
-            .map(|store| store.models)
-            .unwrap_or_default();
+            .map_or_default(|store| store.models);
         let preset = self.app.config.autocompact.preset;
         if self
             .calibration_cache
@@ -201,8 +200,7 @@ impl tui::Host for DashHost<'_> {
         let reports = self
             .calibration_cache
             .as_ref()
-            .map(|cached| cached.models.clone())
-            .unwrap_or_default();
+            .map_or_default(|cached| cached.models.clone());
         Ok(tui::Preferences::of(&self.app.config)
             .with_observed_models(observed)
             .with_calibration_reports(reports))

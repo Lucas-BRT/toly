@@ -39,7 +39,7 @@ impl WindowState {
 }
 
 /// Largest difference between two reports of one reset time: sources round it differently.
-const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
+pub(in crate::quota) const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
 
 /// Names providers give the five hour window: `agy`, `codex` in minutes, and `OpenCode`
 /// Go. The `claude` label is matched by its start.
@@ -84,6 +84,11 @@ pub struct QuotaWindow {
     pub remaining: Option<RemainingPercent>,
     /// Next reset instant if reported by the provider.
     pub resets_at: Option<DateTime<Utc>>,
+    /// Remaining quota in hundredths of a percent (`0..=10_000`), only when the provider
+    /// reports a fraction (Claude's `utilization_precise`). `remaining` stays the rounded
+    /// value routing uses; telemetry prefers this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_hundredths: Option<u16>,
 }
 
 impl QuotaWindow {
@@ -173,6 +178,7 @@ mod window_period_tests {
                 bucket: ModelBucket::default_bucket(),
                 remaining: None,
                 resets_at: None,
+                remaining_hundredths: None,
             }
             .period()
         };

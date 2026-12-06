@@ -9,7 +9,7 @@ integration. Account ids such as `claude-work` are placeholders.
 - [Fallback chains](#fallback-chains)
 - [Per-project settings](#per-project-settings)
 - [Routing in the dashboard](#routing-in-the-dashboard)
-- [Failover after a rate limit](#failover-after-a-rate-limit)
+- [Rate limits](#rate-limits)
 - [Requiring measured quota](#requiring-measured-quota)
 - [Automatic routing](#automatic-routing)
 - [Background probing](#background-probing)
@@ -122,9 +122,8 @@ toly run --chain coding
 
 Targets are tried in order. The first one with an eligible account wins, and the
 policy ranks the accounts inside that target. Write the arguments
-after `--` for the CLI of the chain's first target. When the run starts on, or
-[fails over to](#arguments-on-another-provider), another provider, toly rewrites
-them. Version 0.6.1 and earlier pass them as written to whichever CLI wins.
+after `--` for the CLI of the chain's first target. When the run starts on
+[another provider](#arguments-on-another-provider), toly rewrites them. Version 0.6.1 and earlier pass them as written to whichever CLI wins.
 
 ### Built-in chains
 
@@ -203,24 +202,28 @@ there if there is none. Like `toly use`, it rewrites the file, so comments are
 lost. Neither writes over a `.toly.toml` that toly ignores: a
 link, a file anybody can write, or one of another user.
 
-## Failover after a rate limit
+## Rate limits
 
-Failover is on by default for `toly run`. It happens when all of these are
-true:
+toly does not move a run to another account when it hits a limit: the run ends
+with the agent's status. (Versions before this one could start one other account
+after a limit; that failover was removed for now and may come back in a form
+that follows interactive sessions.) What toly does is record the limit, so that
+the **next** run is routed elsewhere.
 
-- the provider CLI exits with a non-zero status;
-- the last 64 KiB of its **standard error** look like a rate limit (HTTP 429 or
-  phrases such as "rate limit", "usage limit" or "quota exceeded" in an error
-  context);
-- the account was chosen by routing: you did not name it and it was not reused
-  to resume a conversation;
-- `--no-failover` was not given.
+A limit is detected in two ways:
 
-toly then records a cooldown and starts **one** other eligible account, with
-the same arguments: at most two attempts in total. The new account does not
-continue the failed conversation. The cooldown lasts as long as the message says,
-or 5 hours if toly cannot read a duration. The cooldown is recorded even when
-no retry follows.
+1. **On CLI exit:** when the provider CLI exits with a non-zero status and the
+   last 64 KiB of its **standard error** look like a rate limit (HTTP 429 or
+   phrases such as "rate limit", "usage limit" or "quota exceeded" in an error
+   context). The cooldown lasts as long as the message says, or 5 hours if toly
+   cannot read a duration.
+2. **During an interactive session (with the status line bridge enabled):** when
+   a live status-line reading from Claude Code, Codex, or `agy` reports an
+   exhausted quota window (100% used / 0% left) that has not reset yet. toly
+   immediately records a cooldown until that window's reset time (or 5 hours if
+   none is reported) without ending or switching the running session, and shows
+   a notice in the status bar (`limit reached · resets HH:MM · next run: <id>`,
+   omitting `next run` when no other account is eligible).
 
 A later quota reading removes a detected cooldown when the quota windows that
 cover it all have quota left. For `agy` on its default model, no
@@ -242,22 +245,20 @@ stays until it ends when the model is unknown or not in the account's catalog, o
 when its integration reports no quota. A cooldown saved before this change has no
 model.
 
-Limits worth knowing: detection reads only standard error, so a limit that a CLI
-shows only on standard output or inside its interactive screen is not seen; a CLI
-that exits successfully never triggers it; and
-[`toly auto run`](#automatic-routing) never fails over.
+Limits worth knowing: exit detection reads only standard error and never fires
+on a CLI that exits successfully. Interactive limit detection requires
+`statusline-enabled` to be on (for Claude Code, Codex, or `agy`), and does not
+apply to CLIs without live status-line quota readings.
 
-```bash
-toly run claude --no-failover
-```
-
-`--no-failover` and `--require-quota` cannot be combined with a named account.
+`--no-failover` is still accepted by `toly run` and `toly activate` so that
+wrappers and startup files written by older versions keep working; it changes
+nothing.
 
 ### Arguments on another provider
 
 The arguments are taken as written for the provider you named or,
-with a chain, for its first target. When the run starts on another provider or
-fails over to one, they are rewritten. That also holds for the temporary chain of
+with a chain, for its first target. When the run starts on another provider,
+they are rewritten. That also holds for the temporary chain of
 `auto run`, whose first provider is the one with the best account priority. A
 named account gets the arguments as you wrote them. Only four things are carried:
 the prompt, answering without the interface (such as `claude -p` or
@@ -277,8 +278,8 @@ takes no model, so one is carried to it only for `opencode run`.
 - Conversations stay with their provider, and the arguments of a `custom` CLI are
   never carried.
 
-`--dry-run` shows what each other provider of the targets would be given. The
-option names come from Claude Code 2.1.332, Codex CLI 0.172.0, GitHub Copilot CLI
+`--dry-run` shows the rewritten command when the run would start on another
+provider. The option names come from Claude Code 2.1.332, Codex CLI 0.172.0, GitHub Copilot CLI
 1.0.117, `agy` 1.5.20 and OpenCode 2.4.2. Only two rewritten commands have been
 run against a real CLI, each with a prompt that starts with `--` after the `--`
 separator. OpenCode 2.4.2 answered `opencode run --model <model> -- <prompt>`.
@@ -299,22 +300,19 @@ all results. It then selects only an account whose last probe succeeded and that
 has a percentage above zero, or an unlimited plan. If none qualifies, the command
 fails and explains why.
 
-Quota is fetched before the first launch and again before every
-failover launch, because the previous agent may have run for hours. (tayassu 0.6.1
-fetched once, before the first launch.) With this:
+Quota is fetched right before the launch. With this:
 
-- Each fetch reloads the account list from `config.toml` and probes the accounts
-  routing could still pick, leaving out those that already failed in this run.
+- The fetch reloads the account list from `config.toml` and probes the accounts
+  routing could pick.
 - Selection uses only what that fetch measured. A recorded reading is never
   accepted, however recent, including one that a background probe saves while the
   fetch is running. Rate limits recorded by other sessions still apply.
 - An account whose probe fails is not selected.
 - Resuming a conversation probes its account even if it is disabled.
 - If the fetch as a whole fails (for example, a result cannot be saved), nothing
-  is launched. During a failover, toly then exits with the status of the agent
-  that already ran, as when there is no fallback account.
-- If toly receives `Ctrl-C` before a launch, during the fetch or earlier in
-  the run, it launches nothing more and exits with status 130.
+  is launched.
+- If toly receives `Ctrl-C` before the launch, during the fetch or earlier, it
+  launches nothing and exits with status 130.
 
 When the selected bucket is one of these, toly also adds `--model` to the CLI
 arguments:
@@ -343,9 +341,6 @@ toly auto run
 `.toly.toml`, a chain named `auto` in `config.toml`, or a temporary chain with
 the `default` bucket of every provider that has an enabled account, ordered by
 each provider's best account priority. It always requires measured quota.
-
-**`auto run` has no failover.** If the agent hits a limit, the command ends. Use
-`toly run` if you want the retry.
 
 `toly auto probe` probes **all** accounts, including disabled ones, then makes
 sure the [probe timer](#background-probing) is enabled and started.
@@ -436,7 +431,6 @@ exists. The activation includes completion.
 | --- | --- |
 | Run the real CLI once | `command claude` |
 | Wrap only some providers | `toly activate bash --provider claude --provider codex` |
-| Wrappers without failover | `toly activate bash --no-failover` |
 
 When a provider has no account, or toly is no longer installed, its wrapper
 runs the CLI directly. The wrapper passes **all** your arguments to the provider

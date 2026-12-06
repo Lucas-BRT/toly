@@ -2,7 +2,7 @@ use super::*;
 use crate::app::App;
 use crate::run::decision::Selection;
 use crate::run::handover::HandoverQuestion;
-use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::observer::RunObserver;
 use crate::run::paid_usage::PaidQuestion;
 use crate::run::session::INTERRUPTS;
 use crate::run::session::install_ctrlc_handler;
@@ -10,7 +10,6 @@ use crate::run::spawn::AgentExit;
 use anyhow::Result;
 use chrono::TimeDelta;
 use chrono::Utc;
-use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::thread;
@@ -109,17 +108,15 @@ fn automatic() -> RunRequest {
         autocompact: None,
         dry_run: false,
         require_quota: false,
-        failover: true,
         resume: None,
         args: Vec::new(),
     }
 }
 
-/// Writes down what a run reports, and answers the failover question.
+/// Writes down what a run reports, and answers its questions.
 #[derive(Default)]
 struct Recorder {
     events: Vec<String>,
-    refuse_failover: bool,
     accept_paid_usage: bool,
     accept_handover: bool,
 }
@@ -133,11 +130,6 @@ impl RunObserver for Recorder {
         self.events.push(format!("limit {account}"));
     }
 
-    fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
-        self.events.push(format!("ask {}", next.account.id));
-        Ok(!self.refuse_failover)
-    }
-
     fn confirm_handover(&mut self, question: &HandoverQuestion) -> Result<bool> {
         self.events.push(format!("hand over {}", question.account));
         Ok(self.accept_handover)
@@ -146,13 +138,6 @@ impl RunObserver for Recorder {
     fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
         self.events.push(format!("pay {}", question.account));
         Ok(self.accept_paid_usage)
-    }
-
-    fn no_failover(&mut self, reason: NoFailover) {
-        self.events.push(match reason {
-            NoFailover::NoAccount(_) => "stop: no account".to_owned(),
-            other => format!("stop: {other:?}"),
-        });
     }
 }
 
@@ -249,23 +234,6 @@ fn a_run_without_a_usable_account_fails_before_anything_is_launched() {
     assert!(!host.dir.path().join("profiles/codex/work").exists());
 }
 
-#[test]
-fn paid_usage_refused_after_a_limit_keeps_the_status_of_the_first_agent() {
-    let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
-    use_up(&mut host, "spare");
-    let mut seen = Recorder::default();
-
-    let exit = host.follow(&automatic(), &mut seen);
-
-    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
-    assert_eq!(
-        seen.events,
-        ["launch work", "limit work", "ask spare", "pay spare"]
-    );
-    assert!(!host.dir.path().join("profiles/codex/spare").exists());
-    assert_eq!(host.recorded_sessions(), 0);
-}
-
 /// A fake agent that hits a rate limit on the accounts matched by `limited`.
 fn limited_on(limited: &str) -> String {
     format!(
@@ -273,6 +241,24 @@ fn limited_on(limited: &str) -> String {
          echo 'Error 429: usage limit reached, try again in 45 minutes' >&2; \
          exit {AGENT_FAILURE_CODE};; esac"
     )
+}
+
+#[test]
+fn a_rate_limit_ends_the_run_and_the_next_run_goes_to_another_account() {
+    let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
+    let mut seen = Recorder::default();
+
+    let exit = host.follow(&automatic(), &mut seen);
+
+    // Nothing else is started: toly does not move a run to another account.
+    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+    assert_eq!(seen.events, ["launch work", "limit work"]);
+    assert!(!host.dir.path().join("profiles/codex/spare").exists());
+
+    // The saved cooldown steers the next run.
+    let mut seen = Recorder::default();
+    assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+    assert_eq!(seen.events, ["launch spare"]);
 }
 
 #[test]
@@ -286,7 +272,7 @@ fn a_normal_exit_reports_one_launch_and_nothing_else() {
 }
 
 #[test]
-fn an_ordinary_error_is_neither_a_limit_nor_a_failover() {
+fn an_ordinary_error_is_not_a_limit() {
     let mut host = Host::with_accounts(&["work", "spare"], &format!("exit {AGENT_FAILURE_CODE}"));
     let mut seen = Recorder::default();
 
@@ -294,70 +280,6 @@ fn an_ordinary_error_is_neither_a_limit_nor_a_failover() {
 
     assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
     assert_eq!(seen.events, ["launch work"]);
-}
-
-#[test]
-fn a_rate_limit_asks_before_the_other_account_is_launched() {
-    let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
-    let mut seen = Recorder::default();
-
-    assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
-
-    assert_eq!(
-        seen.events,
-        ["launch work", "limit work", "ask spare", "launch spare"]
-    );
-}
-
-#[test]
-fn a_refused_failover_launches_nothing_and_keeps_the_agent_status() {
-    let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
-    let mut seen = Recorder {
-        refuse_failover: true,
-        ..Recorder::default()
-    };
-
-    let exit = host.follow(&automatic(), &mut seen);
-
-    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
-    assert_eq!(seen.events, ["launch work", "limit work", "ask spare"]);
-    assert!(!host.dir.path().join("profiles/codex/spare").exists());
-    assert_eq!(host.recorded_sessions(), 0);
-}
-
-#[test]
-fn a_rate_limit_without_another_account_says_why_it_stopped() {
-    let mut host = Host::new(&limited_on("*"));
-    let mut seen = Recorder::default();
-
-    let exit = host.follow(&automatic(), &mut seen);
-
-    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
-    assert_eq!(
-        seen.events,
-        ["launch work", "limit work", "stop: no account"]
-    );
-}
-
-#[test]
-fn a_second_rate_limit_ends_the_run() {
-    let mut host = Host::with_accounts(&["work", "spare", "third"], &limited_on("*"));
-    let mut seen = Recorder::default();
-
-    let exit = host.follow(&automatic(), &mut seen);
-
-    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
-    assert_eq!(
-        seen.events,
-        [
-            "launch work",
-            "limit work",
-            "ask spare",
-            "launch spare",
-            "limit spare",
-            "stop: NoAttemptLeft"
-        ]
-    );
 }
 
 /// A Codex account that hits its limit and, next in a chain, a Claude one that
@@ -394,92 +316,6 @@ fn over_both(args: &[&str]) -> RunRequest {
 
 fn arguments_of_claude(host: &Host) -> Option<String> {
     fs::read_to_string(host.dir.path().join("profiles/claude/spare/args")).ok()
-}
-
-#[test]
-fn a_failover_that_would_drop_an_argument_stays_put_unless_accepted() {
-    let mut host = codex_then_claude();
-    let mut seen = Recorder::default();
-
-    let exit = host.follow(&over_both(&["--sandbox", "read-only", "fix it"]), &mut seen);
-
-    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
-    assert_eq!(
-        seen.events,
-        [
-            "launch work",
-            "limit work",
-            "hand over spare",
-            "stop: HandoverDeclined"
-        ]
-    );
-    assert!(!host.dir.path().join("profiles/claude/spare").exists());
-}
-
-#[test]
-fn an_accepted_handover_launches_the_rewritten_arguments_without_a_countdown() {
-    let mut host = codex_then_claude();
-    let mut seen = Recorder {
-        accept_handover: true,
-        ..Recorder::default()
-    };
-
-    let exit = host.follow(&over_both(&["--sandbox", "read-only", "fix it"]), &mut seen);
-
-    assert_eq!(exit, AgentExit::SUCCESS);
-    assert_eq!(
-        seen.events,
-        [
-            "launch work",
-            "limit work",
-            "hand over spare",
-            "launch spare"
-        ]
-    );
-    assert_eq!(arguments_of_claude(&host).as_deref(), Some("--\nfix it\n"));
-}
-
-#[test]
-fn a_failover_that_keeps_everything_only_rewrites_the_arguments() {
-    let mut host = codex_then_claude();
-    let mut seen = Recorder::default();
-
-    let exit = host.follow(&over_both(&["exec", "fix it"]), &mut seen);
-
-    assert_eq!(exit, AgentExit::SUCCESS);
-    assert_eq!(
-        seen.events,
-        ["launch work", "limit work", "ask spare", "launch spare"]
-    );
-    assert_eq!(
-        arguments_of_claude(&host).as_deref(),
-        Some("-p\n--\nfix it\n")
-    );
-}
-
-#[test]
-fn a_dry_run_shows_what_each_other_provider_would_be_given() {
-    let mut host = codex_then_claude();
-    let mut request = over_both(&["--sandbox", "read-only", "fix it"]);
-    request.dry_run = true;
-    let mut out = Vec::new();
-
-    let exit = host
-        .app
-        .run_agent(&request, &mut Recorder::default(), &mut out)
-        .expect("dry run");
-
-    assert_eq!(exit, AgentExit::SUCCESS);
-
-    let printed = String::from_utf8(out).expect("text");
-    assert!(
-        printed.contains("failover to claude: claude -- 'fix it'\n"),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("asks first, not carried over: --sandbox read-only: it held"),
-        "{printed}"
-    );
 }
 
 /// Leaves the Codex account of [`codex_then_claude`] cooling down, so that a run
@@ -538,7 +374,6 @@ fn a_start_that_keeps_everything_asks_nothing_and_the_dry_run_shows_it() {
         printed.contains("args rewritten from codex: claude -p -- 'fix it'\n"),
         "{printed}"
     );
-    assert!(!printed.contains("failover to"), "{printed}");
 
     request.dry_run = false;
     let mut seen = Recorder::default();
@@ -561,6 +396,7 @@ fn a_built_in_chain_runs_unconfigured_and_hands_over_from_the_best_priority() {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(90).expect("percent")),
                 resets_at: None,
+                remaining_hundredths: None,
             }];
         })
         .expect("save state");
@@ -569,11 +405,11 @@ fn a_built_in_chain_runs_unconfigured_and_hands_over_from_the_best_priority() {
     // By priority the Codex account comes first and gets the arguments as written.
     request.chain = Some("all-priority".parse().expect("chain"));
     let mut seen = Recorder::default();
-    assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
     assert_eq!(
-        seen.events,
-        ["launch work", "limit work", "ask spare", "launch spare"]
+        host.follow(&request, &mut seen),
+        AgentExit::from_code(AGENT_FAILURE_CODE)
     );
+    assert_eq!(seen.events, ["launch work", "limit work"]);
 
     // By quota the Claude one comes first, and still reads them as Codex arguments.
     request.chain = Some("all-quota".parse().expect("chain"));
@@ -584,34 +420,6 @@ fn a_built_in_chain_runs_unconfigured_and_hands_over_from_the_best_priority() {
         arguments_of_claude(&host).as_deref(),
         Some("-p\n--\nfix it\n")
     );
-}
-
-#[test]
-fn a_forced_account_and_a_resumed_conversation_never_move() {
-    let mut forced = automatic();
-    forced.account = Some(account_id("work"));
-    let mut resumed = automatic();
-    resumed.args = vec!["resume".to_owned(), "--last".to_owned()];
-    let mut turned_off = automatic();
-    turned_off.failover = false;
-
-    for (request, reason) in [
-        (forced, "stop: ForcedAccount"),
-        (resumed, "stop: ResumedConversation"),
-        (turned_off, "stop: TurnedOff"),
-    ] {
-        let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*"));
-        let cwd = env::current_dir().expect("current directory");
-        host.app
-            .state
-            .record_cwd_account(&cwd, ProviderKind::Codex, account_id("work"));
-        let mut seen = Recorder::default();
-
-        let exit = host.follow(&request, &mut seen);
-
-        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE), "{reason}");
-        assert_eq!(seen.events, ["launch work", "limit work", reason]);
-    }
 }
 
 /// The agent stands in for a terminal, which signals it and `toly` together.
@@ -659,6 +467,7 @@ fn use_up(host: &mut Host, id: &str) {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(0).expect("percent")),
                 resets_at: Some(Utc::now() + TimeDelta::hours(1)),
+                remaining_hundredths: None,
             }];
             status.metrics = vec![Metric {
                 scope: MetricScope::Account,

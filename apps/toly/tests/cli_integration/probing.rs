@@ -157,7 +157,7 @@ fn live_probe_updates_buckets_and_routes_per_model_cooldown() {
     let gemini_default = env.run_ok(&["run", "agy", "--model", "gemini", "--dry-run"]);
     assert!(gemini_default.contains("account: agy-pro"));
 
-    // Claude bucket is at 0% on agy-student, so router must fail over to agy-pro.
+    // Claude bucket is at 0% on agy-student, so the router picks agy-pro.
     let claude_run = env.run_ok(&["run", "agy", "--model", "claude", "--dry-run"]);
     assert!(claude_run.contains("account: agy-pro"));
 }

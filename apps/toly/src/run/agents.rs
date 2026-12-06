@@ -24,7 +24,7 @@ impl AgentTarget {
         }
     }
 
-    /// The request `toly run <target>` makes, with failover.
+    /// The request `toly run <target>` makes.
     pub(crate) fn request(&self, dry_run: bool) -> RunRequest {
         let (provider, chain) = match self {
             Self::Provider(provider) => (Some(*provider), None),
@@ -39,7 +39,6 @@ impl AgentTarget {
             autocompact: None,
             dry_run,
             require_quota: false,
-            failover: true,
             resume: None,
             args: Vec::new(),
         }
@@ -47,7 +46,7 @@ impl AgentTarget {
 }
 
 impl RunRequest {
-    /// The request `toly run --account <id>` makes. A named account never fails over.
+    /// The request `toly run --account <id>` makes.
     pub(crate) fn on_account(account: AccountId) -> Self {
         Self {
             account: Some(account),
@@ -58,7 +57,6 @@ impl RunRequest {
             autocompact: None,
             dry_run: false,
             require_quota: false,
-            failover: false,
             resume: None,
             args: Vec::new(),
         }

@@ -623,7 +623,8 @@ fn doctor_is_usable_on_corrupted_state_while_rm_purge_stays_guarded() {
     let state_dir = env.dir.path().join("state/toly");
     fs::create_dir_all(&state_dir).expect("state dir");
     fs::write(state_dir.join("state.json"), "{corrupted-json").expect("corrupt state");
-    fs::write(state_dir.join("telemetry.json"), "{corrupted-telemetry").expect("corrupt telemetry");
+    fs::write(state_dir.join("telemetry.db"), "not a database, just text")
+        .expect("corrupt telemetry");
 
     // `doctor` must still run account checks and report both corrupted files cleanly.
     let doctor = env.run_cli(&["doctor"]);
@@ -633,7 +634,7 @@ fn doctor_is_usable_on_corrupted_state_while_rm_purge_stays_guarded() {
     assert!(stdout.contains("[ERR ] state"), "{stdout}");
     assert!(stdout.contains("state.json"), "{stdout}");
     assert!(stdout.contains("[ERR ] telemetry"), "{stdout}");
-    assert!(stdout.contains("telemetry.json"), "{stdout}");
+    assert!(stdout.contains("telemetry.db"), "{stdout}");
 
     // Corrupted `state.json` must NOT bypass live session guards on `rm --purge`.
     let rm = env.run_cli(&["rm", "work", "--purge"]);

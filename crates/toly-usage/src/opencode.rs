@@ -110,6 +110,7 @@ pub(crate) fn probe(
             bucket,
             remaining: None,
             resets_at: None,
+            remaining_hundredths: None,
         });
 
         let adapter_result = match id {
@@ -246,6 +247,7 @@ fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, UsageError> {
                 bucket: bucket.clone(),
                 remaining: Some(RemainingPercent::try_from(remaining)?),
                 resets_at: Some(resets_at),
+                remaining_hundredths: None,
             })
         })
         .collect()
@@ -292,6 +294,7 @@ fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<(), Usa
             bucket: OPENROUTER_FREE.parse()?,
             remaining: Some(RemainingPercent::try_from(u8::try_from(percent)?)?),
             resets_at,
+            remaining_hundredths: None,
         });
     }
     Ok(())
@@ -366,6 +369,7 @@ impl QuotaSource for OpencodeUsage {
                     bucket,
                     remaining: None,
                     resets_at: None,
+                    remaining_hundredths: None,
                 });
             }
         }

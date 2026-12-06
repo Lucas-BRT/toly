@@ -75,6 +75,7 @@ fn router_most_quota_prefers_higher_remaining_percent() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(LOW_QUOTA_PCT).expect("pct")),
         resets_at: Some(now + TimeDelta::hours(TEST_COOLDOWN_HOURS)),
+        remaining_hundredths: None,
     });
 
     let mut second_status = AccountStatus::empty(second.id.clone());
@@ -83,6 +84,7 @@ fn router_most_quota_prefers_higher_remaining_percent() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
         resets_at: Some(now + TimeDelta::hours(TEST_COOLDOWN_HOURS)),
+        remaining_hundredths: None,
     });
 
     let accounts = [first, second.clone()];
@@ -123,6 +125,7 @@ fn router_soonest_reset_and_expired_cooldown_handling() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(LOW_QUOTA_PCT).expect("pct")),
         resets_at: Some(now + TimeDelta::hours(1)),
+        remaining_hundredths: None,
     });
     // Expired cooldown must not block selection.
     soon_status.set_cooldown(CooldownEntry {
@@ -138,6 +141,7 @@ fn router_soonest_reset_and_expired_cooldown_handling() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
         resets_at: Some(now + TimeDelta::hours(TEST_COOLDOWN_HOURS)),
+        remaining_hundredths: None,
     });
 
     let accounts = [soon.clone(), later];
@@ -232,6 +236,7 @@ fn an_agy_family_whose_reset_passed_is_routed_while_the_other_is_spent() {
         bucket: bucket.parse().expect("bucket"),
         remaining: Some(RemainingPercent::try_from(MIN_REMAINING_PERCENT).expect("pct")),
         resets_at: Some(resets_at),
+        remaining_hundredths: None,
     };
     let mut st = AccountStatus::empty("agy-a".parse().expect("id"));
     st.windows = vec![
@@ -264,12 +269,14 @@ fn claude_require_quota_routes_default_or_measured_family() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
         resets_at: None,
+        remaining_hundredths: None,
     });
     st.windows.push(QuotaWindow {
         window_name: "current week (opus)".to_owned(),
         bucket: "opus".parse().expect("opus"),
         remaining: Some(RemainingPercent::try_from(LOW_QUOTA_PCT).expect("pct")),
         resets_at: None,
+        remaining_hundredths: None,
     });
 
     let router = AccountRouter::new(SelectionPolicy::MostQuota).require_quota(true);
@@ -286,6 +293,7 @@ fn claude_require_quota_routes_default_or_measured_family() {
         bucket: "sonnet".parse().expect("sonnet"),
         remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
         resets_at: None,
+        remaining_hundredths: None,
     });
     assert_eq!(
         router

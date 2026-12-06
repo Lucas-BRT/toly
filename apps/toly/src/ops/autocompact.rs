@@ -1,7 +1,7 @@
 //! Shared quota-first autocompact calibration workflow used by both CLI and dashboard.
 
 use crate::app::App;
-use crate::ops::telemetry::{CarcaraWeightPrior, collect_telemetry_for, pull_carcara_weights};
+use crate::ops::telemetry::{CommunityWeightPrior, collect_telemetry_for, pull_community_weights};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
@@ -63,8 +63,8 @@ pub(crate) fn calibrate_all(
 ) -> CalibrationBatchReport {
     let summaries = collect_telemetry_for(config, paths, account_filter, max_sessions);
     let quota_samples = load_quota_samples(paths);
-    let carcara_priors = pull_carcara_weights(config);
-    calibrate_from_summaries(&summaries, &quota_samples, &carcara_priors, preset)
+    let community_priors = pull_community_weights(config);
+    calibrate_from_summaries(&summaries, &quota_samples, &community_priors, preset)
 }
 
 /// Pure calibration over pre-collected account summaries and quota-burn samples.
@@ -72,7 +72,7 @@ pub(crate) fn calibrate_all(
 pub(crate) fn calibrate_from_summaries(
     summaries: &[AccountTelemetrySummary],
     quota_samples: &[QuotaBurnSample],
-    carcara_priors: &BTreeMap<String, CarcaraWeightPrior>,
+    community_priors: &BTreeMap<String, CommunityWeightPrior>,
     preset: AutocompactPreset,
 ) -> CalibrationBatchReport {
     let mut grouped: BTreeMap<(ProviderKind, String), Vec<&SessionTelemetrySummary>> =
@@ -108,7 +108,7 @@ pub(crate) fn calibrate_from_summaries(
         .map(|((provider, model), sessions)| {
             let mut base = default_model_profile(provider, Some(&model));
             let model_key = format!("{}/{model}", provider.as_str());
-            if let Some(prior) = carcara_priors.get(&model_key) {
+            if let Some(prior) = community_priors.get(&model_key) {
                 base.read_weight = prior.cache_read_ratio;
                 base.output_weight = prior.output_ratio;
             }
@@ -291,15 +291,14 @@ fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
             LedgerEntry::QuotaBurn(sample) => Some(sample),
             LedgerEntry::SessionSnapshot { .. }
             | LedgerEntry::CompactionEvent { .. }
-            | LedgerEntry::OverheadSnapshot { .. } => None,
+            | LedgerEntry::OverheadSnapshot { .. }
+            | LedgerEntry::Turn(_) => None,
         })
         .collect();
     if !samples.is_empty() {
         return samples;
     }
-    store
-        .map(|store| store.quota_burn_samples)
-        .unwrap_or_default()
+    store.map_or_default(|store| store.quota_burn_samples)
 }
 
 #[cfg(test)]

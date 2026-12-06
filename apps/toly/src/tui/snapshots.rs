@@ -45,6 +45,7 @@ fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
         bucket: "default".parse().expect("bucket"),
         remaining: Some(RemainingPercent::try_from(REMAINING).expect("percent")),
         resets_at: None,
+        remaining_hundredths: None,
     });
     let mut cooling = AccountStatus::empty(accounts[1].id.clone());
     cooling.set_cooldown(CooldownEntry {

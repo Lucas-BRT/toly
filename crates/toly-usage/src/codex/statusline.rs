@@ -75,6 +75,7 @@ pub fn parse_codex_statusline(state: &Value) -> Vec<QuotaWindow> {
                 bucket: bucket.clone(),
                 remaining: Some(remaining),
                 resets_at,
+                remaining_hundredths: None,
             });
         }
     }

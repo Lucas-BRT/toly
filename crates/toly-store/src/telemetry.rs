@@ -1,6 +1,5 @@
 //! Persisted session telemetry, observed per-provider/per-model stats, and compaction history.
 
-use crate::atomic::{Persistable, StorageFormat};
 use crate::config::AutocompactSettings;
 use crate::error::StoreError;
 use crate::ledger::{LedgerEntry, TelemetryLedger};
@@ -12,18 +11,15 @@ use std::path::Path;
 use std::str::FromStr;
 use toly_core::{
     AccountId, AccountStatus, AccountTelemetrySummary, AutocompactMode, ContextBandTokens,
-    DynamicContextAttribution, PlanKind, ProviderKind, QuotaBurnSample, QuotaModelAttribution,
-    SessionTelemetrySummary, StaticContextOverhead, TelemetryProvenance, TokenUsage,
-    default_model_profile, model_profile_key,
+    DynamicContextAttribution, LedgerTurn, PlanKind, ProviderKind, QuotaBurnSample,
+    QuotaModelAttribution, SessionTelemetrySummary, StaticContextOverhead, TelemetryProvenance,
+    TokenField, TokenUsage, default_model_profile, model_profile_key,
 };
 
 /// Current schema version written to `telemetry.json`.
 pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
 
-/// Lock filename sibling to `telemetry.json` guarding concurrent read-modify-write updates.
-const TELEMETRY_LOCK_FILE_NAME: &str = "telemetry.lock";
-
-/// Maximum compaction evaluation events retained in `telemetry.json`.
+/// Maximum compaction evaluation events retained in the store.
 const MAX_COMPACTION_EVENTS: usize = 500;
 
 /// Maximum paired quota-burn samples retained in `telemetry.json` (untruncated history lives in the ledger).
@@ -53,6 +49,9 @@ pub struct TelemetryCaptureContext {
 pub struct AccountQuotaCheckpoint {
     pub observed_at: DateTime<Utc>,
     pub remaining_pct: u8,
+    /// The same reading in hundredths of a percent, when the provider gave a fraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_hundredths: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -73,11 +72,59 @@ pub struct AccountQuotaCheckpoint {
     session_counters: Option<BTreeMap<String, QuotaSessionCounter>>,
 }
 
+impl AccountQuotaCheckpoint {
+    /// Whether a reading with reset time `resets_at`, taken at `now`, belongs to the
+    /// window this checkpoint observed.
+    fn same_window(&self, resets_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+        match (self.resets_at, resets_at) {
+            (Some(before), Some(after)) => {
+                (before - after).num_seconds().abs() <= SAME_RESET_TOLERANCE_SECS
+            }
+            (None, None) => true,
+            // Claude gives no reset time for a window nobody has used yet; the first use
+            // starts it, so that interval is part of the window, not a reset.
+            (None, Some(_)) => self.remaining_pct == toly_core::MAX_REMAINING_PERCENT,
+            // A reading without a reset time cannot come after a reset still ahead.
+            (Some(before), None) => now < before,
+        }
+    }
+
+    fn observed(
+        now: DateTime<Utc>,
+        remaining_pct: u8,
+        window: &toly_core::QuotaWindow,
+        totals: &AccountCumulativeTotals,
+    ) -> Self {
+        Self {
+            observed_at: now,
+            remaining_pct,
+            remaining_hundredths: window.remaining_hundredths,
+            resets_at: window.resets_at,
+            account_usage: totals.usage,
+            account_turns: totals.turns,
+            account_compactions: totals.compactions,
+            account_cold_misses: totals.cold_misses,
+            account_spontaneous_evictions: totals.spontaneous_evictions,
+            account_context_bands: totals.context_bands,
+            account_reported_cost_usd: totals.reported_cost_usd,
+            session_counters: Some(totals.sessions.clone()),
+        }
+    }
+}
+
+/// Delimiter separating model id and reasoning effort inside `model_turns` keys.
+const MODEL_EFFORT_SEP: char = '\x1f';
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct QuotaSessionCounter {
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
     turns: u64,
     tokens: u64,
+    /// Per-`(model, effort)` turn counts observed in this session (empty key = unknown model).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    model_turns: BTreeMap<String, u64>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -108,9 +155,13 @@ pub struct TelemetryStore {
     /// Latest measured static prompt overhead (rules, MCP schemas, skills) per account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub account_overheads: BTreeMap<AccountId, StaticContextOverhead>,
-    /// Ledger entries buffered when `telemetry-ledger/` appends fail, retried on later writes.
+    /// Ledger entries of this update, written to the ledger table with the store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_ledger_entries: Vec<LedgerEntry>,
+    /// Upload id of the newest quota sample the server acknowledged; later samples are the
+    /// ones still to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_through: Option<String>,
 }
 
 impl Default for TelemetryStore {
@@ -124,13 +175,9 @@ impl Default for TelemetryStore {
             quota_burn_samples: Vec::new(),
             account_overheads: BTreeMap::new(),
             pending_ledger_entries: Vec::new(),
+            uploaded_through: None,
         }
     }
-}
-
-impl Persistable for TelemetryStore {
-    const FORMAT: StorageFormat = StorageFormat::Json;
-    const LOCK_FILE_NAME: &'static str = TELEMETRY_LOCK_FILE_NAME;
 }
 
 /// Persisted summary of one provider session.
@@ -140,6 +187,9 @@ pub struct RecordedSessionTelemetry {
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Reasoning effort reported apart from the model id (e.g. Codex `low`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toly_version: Option<String>,
@@ -176,6 +226,12 @@ pub struct RecordedSessionTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
     pub updated_at: DateTime<Utc>,
+    /// Turns of this session already written to the ledger as [`LedgerTurn`]s.
+    #[serde(default)]
+    pub ledger_turns: u64,
+    /// Per-`(model, effort)` turn counts observed in this session (empty key = unknown model).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_turns: BTreeMap<String, u64>,
 }
 
 /// Observed real-world aggregates for one `<provider>/<model>` pair.
@@ -415,23 +471,26 @@ pub struct TelemetryAggregateReport {
 }
 
 impl TelemetryStore {
-    /// Loads `telemetry.json` from `path`, returning an empty store if missing.
+    /// Loads the store from `telemetry.db` beside `path` (the configured `telemetry.json`
+    /// location), creating the database and importing the old JSON files on first use.
     ///
     /// # Errors
-    /// Returns [`StoreError::Io`] or [`StoreError::StateParse`] on read/parse failures.
+    /// Returns [`StoreError::Sqlite`] or [`StoreError::Io`] when the database can't be opened.
     pub fn load(path: &Path) -> Result<Self, StoreError> {
-        Self::load_file(path)
+        Ok(crate::db::open(path)?.load()?.0)
     }
 
-    /// Acquires `telemetry.lock`, reloads `telemetry.json`, applies `mutate`, and saves atomically.
+    /// Reloads, applies `mutate` and saves in one write transaction. Pending ledger entries
+    /// are written to the ledger in the same transaction.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if locking, loading, or saving fails.
+    /// Returns [`StoreError`] if the database can't be opened or written, or
+    /// [`StoreError::NewerTelemetrySchema`] when a newer toly owns it.
     pub fn update_locked<T, F>(path: &Path, mutate: F) -> Result<(Self, T), StoreError>
     where
         F: FnOnce(&mut Self) -> T,
     {
-        Self::update_file_locked(path, mutate)
+        crate::db::open(path)?.update(mutate)
     }
 
     /// Upserts all sessions from `summaries` and refreshes [`Self::models`].
@@ -507,6 +566,11 @@ impl TelemetryStore {
                         session: recorded,
                     });
                 }
+                let turns = self.new_turn_records(&account.account_id, session, capture, now);
+                if !turns.is_empty() {
+                    changed = true;
+                    ledger_entries.extend(turns.into_iter().map(LedgerEntry::Turn));
+                }
             }
         }
         if changed {
@@ -549,62 +613,105 @@ impl TelemetryStore {
     }
 
     /// Appends `entries` to [`Self::pending_ledger_entries`], dropping oldest entries past [`MAX_PENDING_LEDGER_ENTRIES`].
+    /// The turns of `session` not yet written to the ledger, marking them as written.
+    fn new_turn_records(
+        &mut self,
+        account_id: &AccountId,
+        session: &SessionTelemetrySummary,
+        capture: &TelemetryCaptureContext,
+        now: DateTime<Utc>,
+    ) -> Vec<LedgerTurn> {
+        let key = format!("{}::{}", account_id.as_str(), session.session_id);
+        let Some(recorded) = self.sessions.get_mut(&key) else {
+            return Vec::new();
+        };
+        let history = &session.turn_history;
+        let start = usize::try_from(recorded.ledger_turns)
+            .unwrap_or(usize::MAX)
+            .min(history.len());
+        let provenance = TelemetryProvenance {
+            toly_version: capture.toly_version.clone(),
+            harness_version: session.harness_version.clone(),
+            parser_revision: session.parser_revision,
+            machine_id: capture.machine_id.clone(),
+            plan_kind: recorded.plan_kind,
+            captured_at: now,
+        };
+        let records = (start..history.len())
+            .map(|index| {
+                let point = &history[index];
+                let previous = index.checked_sub(1).and_then(|i| history[i].timestamp);
+                LedgerTurn {
+                    provenance: provenance.clone(),
+                    account_id: account_id.clone(),
+                    provider: recorded.provider,
+                    session_id: session.session_id.clone(),
+                    turn: point.turn,
+                    timestamp: point.timestamp,
+                    gap_secs: point
+                        .timestamp
+                        .zip(previous)
+                        .map(|(at, before)| (at - before).num_seconds()),
+                    detail: {
+                        let mut detail = point.detail.clone();
+                        detail.model = detail.model.or_else(|| session.model.clone());
+                        detail.effort = detail.effort.or_else(|| session.effort.clone());
+                        detail
+                    },
+                    usage: point.usage,
+                    not_reported: TokenField::unreported_by(recorded.provider).to_vec(),
+                    context_tokens: point.context.map(|ctx| ctx.context_tokens),
+                    context_window: point.context.and_then(|ctx| ctx.context_window),
+                    compacted: point.compacted,
+                    summary_turn: point.is_summary_turn,
+                }
+            })
+            .collect();
+        recorded.ledger_turns = recorded
+            .ledger_turns
+            .max(u64::try_from(history.len()).unwrap_or(u64::MAX));
+        records
+    }
+
     pub fn enqueue_ledger_entries(&mut self, entries: Vec<LedgerEntry>) {
         if entries.is_empty() {
             return;
         }
         self.pending_ledger_entries.extend(entries);
+        self.cap_pending_ledger();
+    }
+
+    fn cap_pending_ledger(&mut self) {
         if self.pending_ledger_entries.len() > MAX_PENDING_LEDGER_ENTRIES {
             let excess = self.pending_ledger_entries.len() - MAX_PENDING_LEDGER_ENTRIES;
             self.pending_ledger_entries.drain(..excess);
         }
     }
 
-    /// Flushes [`Self::pending_ledger_entries`] month-by-month into `ledger`.
-    ///
-    /// Months that succeed are cleared from [`Self::pending_ledger_entries`]; failed months remain
-    /// queued so subsequent runs can retry without duplicating already-flushed months.
+    /// Kept for callers: pending entries are written to the ledger by the transaction of
+    /// [`Self::update_locked`] that this store is saved in, so there is nothing to do here.
     ///
     /// # Errors
-    /// Returns the first [`StoreError`] encountered while appending any failed month.
-    pub fn flush_pending_ledger(&mut self, ledger: &TelemetryLedger) -> Result<(), StoreError> {
-        if self.pending_ledger_entries.is_empty() {
-            return Ok(());
-        }
-        let mut grouped: BTreeMap<String, Vec<LedgerEntry>> = BTreeMap::new();
-        for entry in self.pending_ledger_entries.drain(..) {
-            let month = entry.timestamp().format("%Y-%m").to_string();
-            grouped.entry(month).or_default().push(entry);
-        }
-        let mut remaining = Vec::new();
-        let mut first_error = None;
-        for (_month, entries) in grouped {
-            if let Err(err) = ledger.append_entries(&entries) {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-                remaining.extend(entries);
-            }
-        }
-        self.pending_ledger_entries = remaining;
-        match first_error {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+    /// Never fails.
+    pub const fn flush_pending_ledger(
+        &mut self,
+        _ledger: &TelemetryLedger,
+    ) -> Result<(), StoreError> {
+        Ok(())
     }
 
-    /// Queues `entries` and immediately attempts to flush all pending entries into `ledger`.
+    /// Queues `entries`; [`Self::update_locked`] writes them to the ledger in the same
+    /// transaction as the rest of the store.
     ///
     /// # Errors
-    /// Returns any [`StoreError`] from flushing while retaining un-appended entries in
-    /// [`Self::pending_ledger_entries`].
+    /// Never fails.
     pub fn record_and_flush_ledger(
         &mut self,
-        ledger: &TelemetryLedger,
+        _ledger: &TelemetryLedger,
         entries: Vec<LedgerEntry>,
     ) -> Result<(), StoreError> {
-        self.enqueue_ledger_entries(entries);
-        self.flush_pending_ledger(ledger)
+        self.pending_ledger_entries.extend(entries);
+        Ok(())
     }
 
     fn push_quota_burn_sample(&mut self, sample: QuotaBurnSample) {
@@ -632,13 +739,12 @@ impl TelemetryStore {
             };
             let bucket_str = window.bucket.as_str();
             let totals = self.account_bucket_totals(&account.account_id, bucket_str);
-            let latest_matching = account
-                .recent_sessions
-                .iter()
-                .find(|s| session_matches_bucket(s.model.as_deref(), bucket_str))
-                .or_else(|| account.recent_sessions.first());
-            let latest_model = latest_matching.and_then(|s| s.model.clone());
+            let latest_matching = latest_session_for_bucket(account, bucket_str);
+            let latest_identity = latest_matching.map(|s| (s.model.clone(), s.effort.clone()));
             let latest_harness = latest_matching.and_then(|s| s.harness_version.clone());
+            let plan_tier = latest_matching
+                .and_then(|s| s.plan_tier.clone())
+                .or_else(|| claude_auth_tier(status));
             let latest_parser_rev = latest_matching.map_or(0, |s| s.parser_revision);
             let cur_pct = remaining.value();
             let cp_key = format!(
@@ -647,19 +753,7 @@ impl TelemetryStore {
                 window.window_name,
                 window.bucket.as_str()
             );
-            let next_cp = AccountQuotaCheckpoint {
-                observed_at: now,
-                remaining_pct: cur_pct,
-                resets_at: window.resets_at,
-                account_usage: totals.usage,
-                account_turns: totals.turns,
-                account_compactions: totals.compactions,
-                account_cold_misses: totals.cold_misses,
-                account_spontaneous_evictions: totals.spontaneous_evictions,
-                account_context_bands: totals.context_bands,
-                account_reported_cost_usd: totals.reported_cost_usd,
-                session_counters: Some(totals.sessions),
-            };
+            let mut next_cp = AccountQuotaCheckpoint::observed(now, cur_pct, window, &totals);
 
             let Some(prev) = self.quota_checkpoints.get(&cp_key).cloned() else {
                 self.quota_checkpoints.insert(cp_key, next_cp);
@@ -667,22 +761,31 @@ impl TelemetryStore {
                 continue;
             };
 
-            let same_window = resets_match(prev.resets_at, window.resets_at);
-            if !same_window || cur_pct > prev.remaining_pct {
+            if !prev.same_window(window.resets_at, now) || cur_pct > prev.remaining_pct {
                 // Quota window reset: advance checkpoint cleanly without emitting a sample.
                 self.quota_checkpoints.insert(cp_key, next_cp);
                 changed = true;
                 continue;
             }
+            // A reading without a reset time keeps the known one for the next comparison.
+            next_cp.resets_at = next_cp.resets_at.or(prev.resets_at);
             if cur_pct == prev.remaining_pct {
                 continue;
             }
 
+            let (quota_before_hundredths, quota_after_hundredths) = prev
+                .remaining_hundredths
+                .zip(window.remaining_hundredths)
+                .unzip();
             let tokens_delta = totals.usage.saturating_sub(&prev.account_usage);
             let turns_delta = totals.turns.saturating_sub(prev.account_turns);
             if tokens_delta.total_tokens() > 0 {
                 let cost_delta = totals.reported_cost_usd - prev.account_reported_cost_usd;
-                let (model_attribution, attributed_model) = prev.model_attribution(&next_cp);
+                let (model_attribution, attributed) = prev.model_attribution(&next_cp);
+                let (model, effort) = attributed.map_or_else(
+                    || latest_identity.clone().unwrap_or_default(),
+                    |(model, effort)| (Some(model), effort),
+                );
                 let sample = QuotaBurnSample {
                     provenance: TelemetryProvenance {
                         toly_version: capture.toly_version.clone(),
@@ -696,7 +799,8 @@ impl TelemetryStore {
                     timestamp_end: now,
                     account_id: account.account_id.clone(),
                     provider: account.provider,
-                    model: attributed_model.or_else(|| latest_model.clone()),
+                    model,
+                    effort,
                     model_attribution,
                     window_name: window.window_name.clone(),
                     bucket: window.bucket.clone(),
@@ -704,6 +808,9 @@ impl TelemetryStore {
                     quota_before_pct: prev.remaining_pct,
                     quota_after_pct: cur_pct,
                     quota_delta_pct: prev.remaining_pct.saturating_sub(cur_pct),
+                    plan_tier: plan_tier.clone(),
+                    quota_before_hundredths,
+                    quota_after_hundredths,
                     tokens_delta,
                     turns_delta,
                     context_bands: totals
@@ -744,8 +851,10 @@ impl TelemetryStore {
                 key.clone(),
                 QuotaSessionCounter {
                     model: ses.model.clone(),
+                    effort: ses.effort.clone(),
                     turns: ses.turns,
                     tokens: ses.usage.total_tokens(),
+                    model_turns: ses.model_turns.clone(),
                 },
             );
             out.usage.add_assign(&ses.usage);
@@ -1088,6 +1197,7 @@ impl RecordedSessionTelemetry {
             account_id: account_id.clone(),
             provider,
             model: session.model.clone(),
+            effort: session.effort.clone(),
             session_id: session.session_id.clone(),
             toly_version: (!capture.toly_version.is_empty()).then(|| capture.toly_version.clone()),
             harness_version: session.harness_version.clone(),
@@ -1109,6 +1219,8 @@ impl RecordedSessionTelemetry {
             avg_ttft_ms: session.avg_ttft_ms,
             reported_cost_usd: session.reported_cost_usd,
             updated_at: now,
+            ledger_turns: 0,
+            model_turns: session_model_turns(session),
         }
     }
 
@@ -1138,6 +1250,8 @@ impl RecordedSessionTelemetry {
             && self.compaction_count == new_compactions
             && self.reported_context_window == new_window
             && self.model == incoming.model
+            && self.effort == incoming.effort
+            && self.model_turns == incoming.model_turns
             && self.reported_cost_usd == incoming.reported_cost_usd
             && self.cold_miss_turns == incoming.cold_miss_turns
             && self.spontaneous_eviction_turns == incoming.spontaneous_eviction_turns
@@ -1147,6 +1261,8 @@ impl RecordedSessionTelemetry {
             return false;
         }
         self.model.clone_from(&incoming.model);
+        self.effort.clone_from(&incoming.effort);
+        self.model_turns.clone_from(&incoming.model_turns);
         if incoming.toly_version.is_some() {
             self.toly_version.clone_from(&incoming.toly_version);
         }
@@ -1197,8 +1313,51 @@ struct AccountCumulativeTotals {
     reported_cost_usd: f64,
 }
 
+fn encode_model_effort_key(model: Option<&str>, effort: Option<&str>) -> String {
+    let Some(model) = model.filter(|m| !m.is_empty()) else {
+        return String::new();
+    };
+    match effort.filter(|e| !e.is_empty()) {
+        Some(effort) => format!("{model}{MODEL_EFFORT_SEP}{effort}"),
+        None => model.to_owned(),
+    }
+}
+
+fn decode_model_effort_key(key: &str) -> Option<(&str, Option<&str>)> {
+    if key.is_empty() {
+        return None;
+    }
+    match key.split_once(MODEL_EFFORT_SEP) {
+        Some((model, effort)) => Some((model, (!effort.is_empty()).then_some(effort))),
+        None => Some((key, None)),
+    }
+}
+
+fn session_model_turns(session: &SessionTelemetrySummary) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    let has_per_turn_model = session
+        .turn_history
+        .iter()
+        .any(|pt| pt.detail.model.is_some());
+    if has_per_turn_model {
+        for pt in &session.turn_history {
+            let key =
+                encode_model_effort_key(pt.detail.model.as_deref(), pt.detail.effort.as_deref());
+            *counts.entry(key).or_insert(0) += 1;
+        }
+    } else if session.turns > 0 {
+        let key = encode_model_effort_key(session.model.as_deref(), session.effort.as_deref());
+        counts.insert(key, session.turns);
+    }
+    counts
+}
+
 impl AccountQuotaCheckpoint {
-    fn model_attribution(&self, next: &Self) -> (QuotaModelAttribution, Option<String>) {
+    /// Attributes the interval to one `(model, effort)` pair when every turn that moved used it.
+    fn model_attribution(
+        &self,
+        next: &Self,
+    ) -> (QuotaModelAttribution, Option<(String, Option<String>)>) {
         use QuotaModelAttribution::{Mixed, Unknown, Verified};
 
         let (Some(before), Some(after)) = (&self.session_counters, &next.session_counters) else {
@@ -1208,29 +1367,71 @@ impl AccountQuotaCheckpoint {
             return (Unknown, None);
         }
 
-        let mut models = std::collections::BTreeSet::new();
+        let mut models: std::collections::BTreeSet<(&str, Option<&str>)> =
+            std::collections::BTreeSet::new();
         let mut uncertain = false;
         for (key, current) in after {
             let previous = before.get(key);
             if previous.is_some_and(|previous| previous == current) {
                 continue;
             }
-            if let Some(previous) = previous
-                && (current.tokens < previous.tokens
-                    || current.turns < previous.turns
-                    || current.model != previous.model)
-            {
-                uncertain = true;
-                continue;
+            if let Some(previous) = previous {
+                if current.tokens < previous.tokens || current.turns < previous.turns {
+                    uncertain = true;
+                    continue;
+                }
+                if !current.model_turns.is_empty() && !previous.model_turns.is_empty() {
+                    if previous.model_turns.iter().any(|(mk, &prev_n)| {
+                        current.model_turns.get(mk).copied().unwrap_or(0) < prev_n
+                    }) {
+                        uncertain = true;
+                        continue;
+                    }
+                    let mut saw_delta = false;
+                    for (mk, &after_n) in &current.model_turns {
+                        let prev_n = previous.model_turns.get(mk).copied().unwrap_or(0);
+                        if after_n > prev_n {
+                            saw_delta = true;
+                            match decode_model_effort_key(mk) {
+                                Some(pair) => {
+                                    models.insert(pair);
+                                }
+                                None => uncertain = true,
+                            }
+                        }
+                    }
+                    if !saw_delta && current.tokens > previous.tokens {
+                        uncertain = true;
+                    }
+                    continue;
+                }
+                if current.model != previous.model || current.effort != previous.effort {
+                    uncertain = true;
+                    continue;
+                }
             }
             if current.tokens == 0 {
                 continue;
             }
-            match current.model.as_deref() {
-                Some(model) => {
-                    models.insert(model);
+            if current.model_turns.is_empty() {
+                match current.model.as_deref() {
+                    Some(model) => {
+                        models.insert((model, current.effort.as_deref()));
+                    }
+                    None => uncertain = true,
                 }
-                None => uncertain = true,
+            } else {
+                for (mk, &count) in &current.model_turns {
+                    if count == 0 {
+                        continue;
+                    }
+                    match decode_model_effort_key(mk) {
+                        Some(pair) => {
+                            models.insert(pair);
+                        }
+                        None => uncertain = true,
+                    }
+                }
             }
         }
 
@@ -1238,12 +1439,37 @@ impl AccountQuotaCheckpoint {
             (Mixed, None)
         } else if uncertain {
             (Unknown, None)
-        } else if let Some(model) = models.first() {
-            (Verified, Some((*model).to_owned()))
+        } else if let Some((model, effort)) = models.first() {
+            (
+                Verified,
+                Some(((*model).to_owned(), effort.map(str::to_owned))),
+            )
         } else {
             (Unknown, None)
         }
     }
+}
+
+/// Newest session whose model fits the bucket, else the newest session overall.
+/// The tier `claude auth status` reported, kept as the window name `auth:<tier>`.
+fn claude_auth_tier(status: &AccountStatus) -> Option<String> {
+    status
+        .windows
+        .iter()
+        .find_map(|w| w.window_name.strip_prefix("auth:"))
+        .filter(|tier| !tier.is_empty())
+        .map(str::to_owned)
+}
+
+fn latest_session_for_bucket<'a>(
+    account: &'a AccountTelemetrySummary,
+    bucket: &str,
+) -> Option<&'a SessionTelemetrySummary> {
+    account
+        .recent_sessions
+        .iter()
+        .find(|s| session_matches_bucket(s.model.as_deref(), bucket))
+        .or_else(|| account.recent_sessions.first())
 }
 
 fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
@@ -1252,14 +1478,6 @@ fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
     }
     let needle = bucket.to_ascii_lowercase();
     model.is_some_and(|m| m.to_ascii_lowercase().contains(&needle))
-}
-
-fn resets_match(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
-    match (a, b) {
-        (Some(ta), Some(tb)) => (ta - tb).num_seconds().abs() <= SAME_RESET_TOLERANCE_SECS,
-        (None, None) => true,
-        _ => false,
-    }
 }
 
 fn resolve_group_key(
@@ -1339,7 +1557,6 @@ fn median_u64(values: &mut [u64]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeDelta, TimeZone};
     use std::fs;
     use tempfile::TempDir;
     use toly_core::ContextOccupancy;
@@ -1781,6 +1998,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             remaining: Some(RemainingPercent::try_from(pct).expect("pct")),
             resets_at: Some(reset),
+            remaining_hundredths: None,
         });
         map.insert(account_id.clone(), status);
         map
@@ -1808,7 +2026,8 @@ mod tests {
         );
         assert!(changed1);
         assert_eq!(store.quota_burn_samples.len(), 0);
-        assert_eq!(entries1.len(), 1);
+        // One session snapshot plus its two turns.
+        assert_eq!(entries1.len(), 3);
 
         // Second observation drops remaining quota from 90% -> 84% after 4 more turns.
         let (changed2, entries2) = store.record_accounts_with_quotas(
@@ -1857,6 +2076,256 @@ mod tests {
     }
 
     #[test]
+    fn each_turn_reaches_the_ledger_once_and_only_new_turns_follow() {
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let turns_in = |entries: Vec<LedgerEntry>| {
+            entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    LedgerEntry::Turn(turn) => Some(turn),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut store = TelemetryStore::default();
+        let empty = BTreeMap::new();
+
+        let first = turns_in(
+            store
+                .record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+                    &empty,
+                    &capture,
+                    t0,
+                )
+                .1,
+        );
+        assert_eq!(first.iter().map(|t| t.turn).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(first[0].gap_secs, None);
+        assert_eq!(first[1].gap_secs, Some(10));
+        assert_eq!(first[2].usage.cache_read, 1_000);
+        assert_eq!(first[2].context_tokens, Some(150_000));
+        assert_eq!(first[2].detail.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(first[2].not_reported, []);
+        assert_eq!(
+            TokenField::unreported_by(ProviderKind::Codex),
+            [TokenField::CacheWrite]
+        );
+
+        // The same session again writes nothing; two more turns write just those.
+        let again = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+            &empty,
+            &capture,
+            t0,
+        );
+        assert_eq!(turns_in(again.1).len(), 0);
+        let more = turns_in(
+            store
+                .record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, 5, 1_000)],
+                    &empty,
+                    &capture,
+                    t0,
+                )
+                .1,
+        );
+        assert_eq!(more.iter().map(|t| t.turn).collect::<Vec<_>>(), [4, 5]);
+        assert_eq!(more[0].gap_secs, Some(10));
+    }
+
+    #[test]
+    fn turns_are_not_written_twice_when_an_older_toly_drops_the_counter() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let record = |turns, forget_counter: bool| {
+            TelemetryStore::update_locked(&file, |store| {
+                if forget_counter {
+                    // An older toly saved the store without the per-session counter.
+                    for session in store.sessions.values_mut() {
+                        session.ledger_turns = 0;
+                    }
+                }
+                let (_, entries) = store.record_accounts_with_quotas(
+                    &[quota_fixture_account(&account_id, t0, turns, 1_000)],
+                    &BTreeMap::new(),
+                    &TelemetryCaptureContext::default(),
+                    t0,
+                );
+                store
+                    .record_and_flush_ledger(&ledger, entries)
+                    .expect("queued");
+            })
+            .expect("saved");
+        };
+        let written = || {
+            ledger
+                .read_all()
+                .expect("ledger")
+                .into_iter()
+                .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+                .count()
+        };
+
+        record(3, false);
+        record(4, true);
+        assert_eq!(written(), 4);
+        record(5, true);
+        assert_eq!(written(), 5);
+    }
+
+    #[test]
+    fn a_turn_written_before_per_call_details_still_reads() {
+        let row = r#"{"kind":"turn","provenance":{"toly_version":"0.7.0","parser_revision":2,
+            "plan_kind":"subscription","captured_at":"2026-12-06T18:36:24Z"},"account_id":"claude-host",
+            "provider":"claude","session_id":"s","turn":3,"model":"claude-opus-5-5","effort":"medium",
+            "usage":{"uncached_input":2,"cache_read":10,"cache_write_5m":0,"cache_write_1h":0,
+            "cache_write_unknown":0,"output":7,"reasoning_output":0}}"#;
+        let LedgerEntry::Turn(turn) = serde_json::from_str(row).expect("turn row") else {
+            panic!("not a turn");
+        };
+        assert_eq!(turn.detail.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(turn.detail.effort.as_deref(), Some("medium"));
+        assert_eq!(turn.detail.speed, None);
+    }
+
+    #[test]
+    fn a_backfill_larger_than_the_pending_cap_is_written_in_full() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        TelemetryStore::update_locked(&file, |store| {
+            let (_, entries) = store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, 2_500, 1_000)],
+                &BTreeMap::new(),
+                &TelemetryCaptureContext::default(),
+                t0,
+            );
+            store
+                .record_and_flush_ledger(&ledger, entries)
+                .expect("queued");
+        })
+        .expect("saved");
+        let turns = ledger
+            .read_all()
+            .expect("ledger")
+            .iter()
+            .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+            .count();
+        assert_eq!(turns, 2_500);
+    }
+
+    #[test]
+    fn a_window_without_reset_time_does_not_lose_its_intervals() {
+        use chrono::TimeDelta;
+
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(5);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let reading = |pct: u8, reset: Option<DateTime<Utc>>| {
+            let mut status = quota_fixture_status(&account_id, pct, resets_at);
+            for window in &mut status.get_mut(&account_id).expect("status").windows {
+                window.resets_at = reset;
+            }
+            status
+        };
+        let observe = |store: &mut TelemetryStore, turns, status, minutes| {
+            store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, turns, 100_000)],
+                &status,
+                &capture,
+                t0 + TimeDelta::minutes(minutes),
+            );
+        };
+        let deltas = |store: &TelemetryStore| {
+            store
+                .quota_burn_samples
+                .iter()
+                .map(|s| (s.quota_before_pct, s.quota_after_pct))
+                .collect::<Vec<_>>()
+        };
+
+        let mut store = TelemetryStore::default();
+        // Unused window: Claude reports 100% and no reset time.
+        observe(&mut store, 1, reading(100, None), 0);
+        // The first use starts the window and its reset time appears.
+        observe(&mut store, 3, reading(97, Some(resets_at)), 5);
+        // A reading without a reset time, before the known reset.
+        observe(&mut store, 5, reading(95, None), 10);
+        // Back to a reading with the reset time: still the same window.
+        observe(&mut store, 7, reading(92, Some(resets_at)), 15);
+        assert_eq!(deltas(&store), [(100, 97), (97, 95), (95, 92)]);
+
+        // After the known reset, a reading without one is a new window: no sample.
+        observe(&mut store, 9, reading(90, None), 6 * 60);
+        assert_eq!(store.quota_burn_samples.len(), 3);
+
+        // A partly used window that suddenly reports a reset time may hide a reset.
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 1, reading(60, None), 0);
+        observe(&mut store, 3, reading(50, Some(resets_at)), 5);
+        assert_eq!(deltas(&store), []);
+    }
+
+    #[test]
+    fn a_burn_sample_keeps_hundredths_only_when_both_readings_have_them() {
+        use chrono::TimeDelta;
+
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(4);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let precise = |pct: u8, hundredths: Option<u16>| {
+            let mut status = quota_fixture_status(&account_id, pct, resets_at);
+            for window in &mut status.get_mut(&account_id).expect("status").windows {
+                window.remaining_hundredths = hundredths;
+            }
+            status
+        };
+        let observe = |store: &mut TelemetryStore, turns, status, minutes| {
+            store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, turns, 100_000)],
+                &status,
+                &capture,
+                t0 + TimeDelta::minutes(minutes),
+            );
+        };
+
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 2, precise(90, Some(8_951)), 0);
+        observe(&mut store, 6, precise(89, Some(8_872)), 5);
+        let sample = &store.quota_burn_samples[0];
+        assert_eq!((sample.quota_before_pct, sample.quota_after_pct), (90, 89));
+        assert_eq!(sample.quota_before_hundredths, Some(8_951));
+        assert_eq!(sample.quota_after_hundredths, Some(8_872));
+
+        // A rounded-only reading on either side gives no false precision.
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 2, precise(90, Some(8_951)), 0);
+        observe(&mut store, 6, precise(89, None), 5);
+        let sample = &store.quota_burn_samples[0];
+        assert_eq!(sample.quota_before_hundredths, None);
+        assert_eq!(sample.quota_after_hundredths, None);
+    }
+
+    #[test]
     fn parser_revision_upgrade_self_heals_inflated_legacy_session() {
         use toly_core::CURRENT_PARSER_REVISION;
 
@@ -1899,225 +2368,283 @@ mod tests {
     }
 
     #[test]
-    fn ledger_write_failure_queues_entries_and_recovers_on_next_flush() {
-        let dir = TempDir::new().expect("tempdir");
-        let telemetry_file = dir.path().join("telemetry.json");
-        let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-        let account_id: AccountId = "claude-main".parse().expect("account");
-        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
-        let resets_at = t0 + TimeDelta::hours(5);
-        let capture = TelemetryCaptureContext {
-            toly_version: "0.7.0".to_owned(),
-            machine_id: None,
-        };
-
-        // Block ledger directory creation with a regular file at `telemetry-ledger`.
-        fs::write(ledger.dir(), b"blocker").expect("write ledger blocker");
-
-        let (updated, flush_res) = TelemetryStore::update_locked(&telemetry_file, |store| {
-            let (_, entries) = store.record_accounts_with_quotas(
-                &[quota_fixture_account(&account_id, t0, 2, 100_000)],
-                &quota_fixture_status(&account_id, 90, resets_at),
-                &capture,
-                t0,
-            );
-            store.record_and_flush_ledger(&ledger, entries)
+    fn the_upload_cursor_is_saved_and_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("telemetry.json");
+        assert_eq!(
+            TelemetryStore::load(&path).expect("load").uploaded_through,
+            None
+        );
+        TelemetryStore::update_locked(&path, |store| {
+            store.uploaded_through = Some("00ff00ff00ff00ff".to_owned());
         })
-        .expect("telemetry.json persisted");
-        assert!(flush_res.is_err());
-        assert_eq!(updated.pending_ledger_entries.len(), 1);
-
-        // Emit a second batch while still blocked: checkpoints advance, entries accumulate.
-        let (updated2, flush_res2) = TelemetryStore::update_locked(&telemetry_file, |store| {
-            let (_, entries) = store.record_accounts_with_quotas(
-                &[quota_fixture_account(&account_id, t0, 6, 100_000)],
-                &quota_fixture_status(&account_id, 84, resets_at),
-                &capture,
-                t0 + TimeDelta::minutes(5),
-            );
-            store.record_and_flush_ledger(&ledger, entries)
-        })
-        .expect("second telemetry.json persisted");
-        assert!(flush_res2.is_err());
-        assert_eq!(updated2.pending_ledger_entries.len(), 3);
-
-        // Remove the blocker and flush with zero new entries: all 3 queued entries recover.
-        fs::remove_file(ledger.dir()).expect("remove blocker");
-        let (recovered, flush_res3) = TelemetryStore::update_locked(&telemetry_file, |store| {
-            store.flush_pending_ledger(&ledger)
-        })
-        .expect("recovered telemetry.json persisted");
-        flush_res3.expect("flush succeeds once ledger is writable");
-        assert_eq!(recovered.pending_ledger_entries.len(), 0);
-        assert_eq!(ledger.read_all().expect("read ledger").len(), 3);
+        .expect("save");
+        assert_eq!(
+            TelemetryStore::load(&path)
+                .expect("reload")
+                .uploaded_through
+                .as_deref(),
+            Some("00ff00ff00ff00ff")
+        );
     }
 
     #[test]
-    fn ledger_recovery_handles_partial_month_failure_without_duplicating_flushed_months() {
+    fn ledger_entries_are_saved_with_the_store_and_a_newer_schema_is_never_written() {
         let dir = TempDir::new().expect("tempdir");
-        let telemetry_file = dir.path().join("telemetry.json");
-        let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-        let account_id: AccountId = "claude-main".parse().expect("account");
-        let nov = Utc.with_ymd_and_hms(2026, 11, 28, 10, 0, 0).unwrap();
-        let dec = Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap();
+        let file = dir.path().join("telemetry.json");
+        let ledger = TelemetryLedger::for_telemetry_file(&file);
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        TelemetryStore::update_locked(&file, |store| {
+            let (_, entries) = store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, 3, 1_000)],
+                &BTreeMap::new(),
+                &TelemetryCaptureContext::default(),
+                t0,
+            );
+            store
+                .record_and_flush_ledger(&ledger, entries)
+                .expect("queued");
+        })
+        .expect("saved");
+        let reloaded = TelemetryStore::load(&file).expect("load");
+        assert_eq!(reloaded.pending_ledger_entries.len(), 0);
+        assert_eq!(reloaded.sessions.len(), 1);
+        let turns = ledger
+            .read_all()
+            .expect("ledger")
+            .into_iter()
+            .filter(|entry| matches!(entry, LedgerEntry::Turn(_)))
+            .count();
+        assert_eq!(turns, 3);
+
+        // A newer toly bumped the schema: this one still reads, but refuses to write.
+        let conn = rusqlite::Connection::open(crate::db::db_path(&file)).expect("open");
+        conn.pragma_update(None, "user_version", 99).expect("bump");
+        drop(conn);
+        assert_eq!(
+            TelemetryStore::load(&file)
+                .expect("still reads")
+                .sessions
+                .len(),
+            1
+        );
+        let refused = TelemetryStore::update_locked(&file, |store| store.sessions.clear());
+        assert!(matches!(
+            refused,
+            Err(StoreError::NewerTelemetrySchema { found: 99, .. })
+        ));
+    }
+
+    #[test]
+    fn the_first_open_imports_the_json_files_once_and_fixes_claude_windows() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("telemetry.json");
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let mut legacy = TelemetryStore::default();
+        let (_, entries) = legacy.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 2, 1_000)],
+            &BTreeMap::new(),
+            &TelemetryCaptureContext::default(),
+            t0,
+        );
+        fs::write(&file, serde_json::to_vec(&legacy).expect("json")).expect("legacy store");
+        let mut turns: Vec<LedgerTurn> = entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                LedgerEntry::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(turns.len(), 2);
+        // A session that went past 200k, recorded with the old per-turn guess.
+        turns[0].context_tokens = Some(150_000);
+        turns[0].context_window = Some(200_000);
+        turns[1].context_tokens = Some(300_000);
+        turns[1].context_window = Some(1_000_000);
+        let ledger_dir = dir.path().join(crate::ledger::TELEMETRY_LEDGER_DIR_NAME);
+        fs::create_dir_all(&ledger_dir).expect("ledger dir");
+        let mut jsonl = String::new();
+        for turn in turns.iter().chain(turns.iter()) {
+            // Written twice, as the old duplicate bug did, plus a truncated line.
+            jsonl.push_str(&serde_json::to_string(&LedgerEntry::Turn(turn.clone())).expect("row"));
+            jsonl.push('\n');
+        }
+        jsonl.push_str("{\"kind\":\"turn\",\"broken\":\n");
+        fs::write(ledger_dir.join("2026-12.jsonl"), jsonl).expect("ledger file");
+
+        let store = TelemetryStore::load(&file).expect("load");
+        assert_eq!(store.sessions.len(), 1);
+        let imported: Vec<LedgerTurn> = TelemetryLedger::for_telemetry_file(&file)
+            .read_all()
+            .expect("ledger")
+            .into_iter()
+            .filter_map(|entry| match entry {
+                LedgerEntry::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().all(|t| t.context_window == Some(1_000_000)));
+
+        // Later opens don't import again, even if the old files change.
+        fs::write(&file, b"{}").expect("old toly rewrote it");
+        assert_eq!(TelemetryStore::load(&file).expect("load").sessions.len(), 1);
+    }
+
+    fn mixed_model_account(
+        account_id: &AccountId,
+        t0: DateTime<Utc>,
+        turn_models: &[Option<&str>],
+    ) -> AccountTelemetrySummary {
+        use chrono::TimeDelta;
+        use toly_core::{CURRENT_PARSER_REVISION, TurnDetail};
+
+        let mut ses = SessionTelemetrySummary {
+            session_id: "ses-mix".to_owned(),
+            model: turn_models
+                .iter()
+                .rev()
+                .flatten()
+                .next()
+                .map(|m| (*m).to_owned()),
+            parser_revision: CURRENT_PARSER_REVISION,
+            ..SessionTelemetrySummary::default()
+        };
+        for (i, model) in turn_models.iter().enumerate() {
+            ses.record_turn(
+                Some(t0 + TimeDelta::seconds(i64::try_from(i * 10).unwrap_or(0))),
+                TokenUsage {
+                    uncached_input: 500,
+                    cache_read: 50_000,
+                    output: 200,
+                    ..TokenUsage::default()
+                },
+                None,
+            );
+            if let Some(point) = ses.turn_history.last_mut() {
+                point.detail = TurnDetail {
+                    model: model.map(str::to_owned),
+                    ..TurnDetail::default()
+                };
+            }
+        }
+        AccountTelemetrySummary {
+            account_id: account_id.clone(),
+            provider: ProviderKind::Claude,
+            sessions_scanned: 1,
+            turns: ses.turns,
+            usage: ses.usage,
+            latest_context: ses.latest_context,
+            avg_ttft_ms: None,
+            reported_cost_usd: None,
+            last_activity: ses.last_activity,
+            recent_sessions: vec![ses],
+            static_overhead: StaticContextOverhead::default(),
+        }
+    }
+
+    #[test]
+    fn mixed_model_turns_within_one_session_are_never_verified() {
+        use chrono::TimeDelta;
+
+        let mut store = TelemetryStore::default();
+        let account_id: AccountId = "claude-mix".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(4);
         let capture = TelemetryCaptureContext {
-            toly_version: "0.7.0".to_owned(),
+            toly_version: "0.9.0".to_owned(),
             machine_id: None,
         };
 
-        // Create `2026-12.jsonl` as a directory so appending to 2026-12 fails while 2026-11 succeeds.
-        fs::create_dir_all(ledger.month_file("2026-12")).expect("create blocking dir");
+        // Seed checkpoint with 2 opus turns.
+        let _ = store.record_accounts_with_quotas(
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[Some("claude-opus-4-6"), Some("claude-opus-4-6")],
+            )],
+            &quota_fixture_status(&account_id, 90, resets_at),
+            &capture,
+            t0,
+        );
 
-        let make_event = |ts: DateTime<Utc>, ses: &str| LedgerEntry::CompactionEvent {
-            provenance: TelemetryProvenance {
-                toly_version: capture.toly_version.clone(),
-                harness_version: None,
-                parser_revision: 1,
-                machine_id: None,
-                plan_kind: PlanKind::Subscription,
-                captured_at: ts,
-            },
-            event: CompactionEventRecord {
-                timestamp: ts,
-                account_id: account_id.clone(),
-                provider: ProviderKind::Claude,
-                model: Some("claude-sonnet-4-6".to_owned()),
-                session_id: ses.to_owned(),
-                mode: AutocompactMode::Observe,
-                context_tokens: 100_000,
-                context_window: Some(200_000),
-                decision: "compact".to_owned(),
-                expected_delta_units: 1_000.0,
-                estimated_savings_usd: None,
-                break_even_turns: Some(3.0),
-                cache_cold: false,
-                external_triggered: false,
-            },
-        };
+        // Next interval adds a haiku turn and returns to opus: latest model is still opus,
+        // yet the interval used two models and must be Mixed (never Verified).
+        let _ = store.record_accounts_with_quotas(
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                ],
+            )],
+            &quota_fixture_status(&account_id, 85, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(5),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 1);
+        assert_eq!(
+            store.quota_burn_samples[0].model_attribution,
+            super::QuotaModelAttribution::Mixed
+        );
 
-        let mut store = TelemetryStore::default();
-        let err = store
-            .record_and_flush_ledger(
-                &ledger,
-                vec![make_event(nov, "ses-nov"), make_event(dec, "ses-dec")],
-            )
-            .expect_err("2026-12 should fail");
-        assert!(matches!(err, StoreError::Io { .. }));
-        assert_eq!(ledger.read_month("2026-11").expect("nov").len(), 1);
-        assert_eq!(store.pending_ledger_entries.len(), 1);
-        assert_eq!(store.pending_ledger_entries[0].timestamp(), dec);
+        // Following interval adds only sonnet turns: pure sonnet is Verified.
+        let _ = store.record_accounts_with_quotas(
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    Some("claude-sonnet-4-6"),
+                ],
+            )],
+            &quota_fixture_status(&account_id, 80, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(10),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 2);
+        assert_eq!(
+            store.quota_burn_samples[1].model_attribution,
+            super::QuotaModelAttribution::Verified
+        );
+        assert_eq!(
+            store.quota_burn_samples[1].model.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
 
-        // Fix 2026-12 and flush again: 2026-11 must not be duplicated.
-        fs::remove_dir(ledger.month_file("2026-12")).expect("remove blocking dir");
-        store.flush_pending_ledger(&ledger).expect("recover dec");
-        assert_eq!(store.pending_ledger_entries.len(), 0);
-        assert_eq!(ledger.read_month("2026-11").expect("nov").len(), 1);
-        assert_eq!(ledger.read_month("2026-12").expect("dec").len(), 1);
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(24))]
-
-        #[test]
-        fn prop_ledger_recovery_preserves_every_entry_without_duplication(
-            steps in proptest::collection::vec((0u8..3, 0u8..4, proptest::bool::ANY), 1..20),
-        ) {
-            #[cfg(unix)]
-            use std::os::unix::fs::PermissionsExt;
-
-            let dir = TempDir::new().expect("tempdir");
-            let telemetry_file = dir.path().join("telemetry.json");
-            let ledger = TelemetryLedger::for_telemetry_file(&telemetry_file);
-            let account_id: AccountId = "claude-main".parse().expect("account");
-            let base = Utc.with_ymd_and_hms(2026, 9, 15, 12, 0, 0).unwrap();
-            let mut expected_count = 0usize;
-
-            let set_blocked = |blocked: bool| {
-                #[cfg(unix)]
-                {
-                    let mode_dir = if blocked { 0o500 } else { 0o700 };
-                    let mode_file = if blocked { 0o400 } else { 0o600 };
-                    if ledger.dir().is_dir() {
-                        fs::set_permissions(ledger.dir(), fs::Permissions::from_mode(0o700))
-                            .expect("chmod 700 ledger dir");
-                        if let Ok(entries) = fs::read_dir(ledger.dir()) {
-                            for entry in entries.flatten() {
-                                if entry.path().is_file() {
-                                    fs::set_permissions(
-                                        entry.path(),
-                                        fs::Permissions::from_mode(mode_file),
-                                    )
-                                    .expect("chmod ledger file");
-                                }
-                            }
-                        }
-                        fs::set_permissions(ledger.dir(), fs::Permissions::from_mode(mode_dir))
-                            .expect("chmod ledger dir");
-                    } else if blocked {
-                        fs::write(ledger.dir(), b"blocked").expect("block ledger dir");
-                    } else if ledger.dir().is_file() {
-                        fs::remove_file(ledger.dir()).expect("unblock ledger dir");
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    if blocked && !ledger.dir().exists() {
-                        fs::write(ledger.dir(), b"blocked").expect("block ledger dir");
-                    } else if !blocked && ledger.dir().is_file() {
-                        fs::remove_file(ledger.dir()).expect("unblock ledger dir");
-                    }
-                }
-            };
-
-            for (idx, (month_offset, batch_len, blocked)) in steps.into_iter().enumerate() {
-                set_blocked(blocked);
-
-                let ts = base + TimeDelta::days(i64::from(month_offset) * 32)
-                    + TimeDelta::minutes(i64::try_from(idx).expect("idx"));
-                let batch: Vec<LedgerEntry> = (0..batch_len)
-                    .map(|item| LedgerEntry::CompactionEvent {
-                        provenance: TelemetryProvenance {
-                            toly_version: "0.7.0".to_owned(),
-                            harness_version: None,
-                            parser_revision: 1,
-                            machine_id: None,
-                            plan_kind: PlanKind::Subscription,
-                            captured_at: ts,
-                        },
-                        event: CompactionEventRecord {
-                            timestamp: ts,
-                            account_id: account_id.clone(),
-                            provider: ProviderKind::Claude,
-                            model: Some("claude-sonnet-4-6".to_owned()),
-                            session_id: format!("ses-{idx}-{item}"),
-                            mode: AutocompactMode::Observe,
-                            context_tokens: 90_000,
-                            context_window: Some(200_000),
-                            decision: "compact".to_owned(),
-                            expected_delta_units: 500.0,
-                            estimated_savings_usd: None,
-                            break_even_turns: Some(2.0),
-                            cache_cold: false,
-                            external_triggered: false,
-                        },
-                    })
-                    .collect();
-                expected_count += batch.len();
-
-                let _ = TelemetryStore::update_locked(&telemetry_file, |store| {
-                    let _ = store.record_and_flush_ledger(&ledger, batch);
-                })
-                .expect("update telemetry store");
-            }
-
-            set_blocked(false);
-            let (final_store, final_flush) = TelemetryStore::update_locked(&telemetry_file, |store| {
-                store.flush_pending_ledger(&ledger)
-            })
-            .expect("final flush update");
-            final_flush.expect("final flush ok");
-            proptest::prop_assert_eq!(final_store.pending_ledger_entries.len(), 0);
-            proptest::prop_assert_eq!(ledger.read_all().expect("read ledger").len(), expected_count);
-        }
+        // Interval with an unattributed turn alongside sonnet is Unknown (never Verified).
+        let _ = store.record_accounts_with_quotas(
+            &[mixed_model_account(
+                &account_id,
+                t0,
+                &[
+                    Some("claude-opus-4-6"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-haiku-4-5"),
+                    Some("claude-opus-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    Some("claude-sonnet-4-6"),
+                    None,
+                    Some("claude-sonnet-4-6"),
+                ],
+            )],
+            &quota_fixture_status(&account_id, 75, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(15),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 3);
+        assert_eq!(
+            store.quota_burn_samples[2].model_attribution,
+            super::QuotaModelAttribution::Unknown
+        );
     }
 }

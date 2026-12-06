@@ -6,25 +6,47 @@ use toly_core::{
     SessionTurnPoint, TokenUsage,
 };
 
+fn sample_turn(
+    turn: u64,
+    usage: TokenUsage,
+    context_tokens: u64,
+    compacted: bool,
+) -> SessionTurnPoint {
+    SessionTurnPoint {
+        turn,
+        timestamp: None,
+        usage,
+        context: Some(ContextOccupancy {
+            context_tokens,
+            context_window: Some(200_000),
+        }),
+        compacted,
+        is_summary_turn: false,
+        detail: toly_core::TurnDetail::default(),
+    }
+}
+
 fn sample_summaries() -> Vec<AccountTelemetrySummary> {
+    let usage = TokenUsage {
+        uncached_input: 1_000,
+        cache_read: 9_000,
+        cache_write_5m: 500,
+        cache_write_1h: 1_500,
+        cache_write_unknown: 0,
+        output: 600,
+        reasoning_output: 120,
+    };
+    let latest_context = Some(ContextOccupancy {
+        context_tokens: 45_000,
+        context_window: Some(200_000),
+    });
     vec![AccountTelemetrySummary {
         account_id: "claude-work".parse::<AccountId>().expect("id"),
         provider: ProviderKind::Claude,
         sessions_scanned: 1,
         turns: 4,
-        usage: TokenUsage {
-            uncached_input: 1_000,
-            cache_read: 9_000,
-            cache_write_5m: 500,
-            cache_write_1h: 1_500,
-            cache_write_unknown: 0,
-            output: 600,
-            reasoning_output: 120,
-        },
-        latest_context: Some(ContextOccupancy {
-            context_tokens: 45_000,
-            context_window: Some(200_000),
-        }),
+        usage,
+        latest_context,
         avg_ttft_ms: Some(1_150),
         reported_cost_usd: Some(0.042),
         last_activity: None,
@@ -33,73 +55,47 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
             model: Some("claude-sonnet-5-5".to_owned()),
             last_activity: None,
             turns: 4,
-            usage: TokenUsage {
-                uncached_input: 1_000,
-                cache_read: 9_000,
-                cache_write_5m: 500,
-                cache_write_1h: 1_500,
-                cache_write_unknown: 0,
-                output: 600,
-                reasoning_output: 120,
-            },
-            latest_context: Some(ContextOccupancy {
-                context_tokens: 45_000,
-                context_window: Some(200_000),
-            }),
+            usage,
+            latest_context,
             avg_ttft_ms: Some(1_150),
             reported_cost_usd: Some(0.042),
             native_compactions: Vec::new(),
             turn_history: vec![
-                SessionTurnPoint {
-                    turn: 1,
-                    timestamp: None,
-                    usage: TokenUsage {
+                sample_turn(
+                    1,
+                    TokenUsage {
                         uncached_input: 500,
                         cache_read: 2_000,
                         cache_write_5m: 500,
                         output: 200,
                         ..TokenUsage::default()
                     },
-                    context: Some(ContextOccupancy {
-                        context_tokens: 30_000,
-                        context_window: Some(200_000),
-                    }),
-                    compacted: false,
-                    is_summary_turn: false,
-                },
-                SessionTurnPoint {
-                    turn: 2,
-                    timestamp: None,
-                    usage: TokenUsage {
+                    30_000,
+                    false,
+                ),
+                sample_turn(
+                    2,
+                    TokenUsage {
                         uncached_input: 200,
                         cache_read: 4_000,
                         output: 200,
                         ..TokenUsage::default()
                     },
-                    context: Some(ContextOccupancy {
-                        context_tokens: 60_000,
-                        context_window: Some(200_000),
-                    }),
-                    compacted: false,
-                    is_summary_turn: false,
-                },
-                SessionTurnPoint {
-                    turn: 3,
-                    timestamp: None,
-                    usage: TokenUsage {
+                    60_000,
+                    false,
+                ),
+                sample_turn(
+                    3,
+                    TokenUsage {
                         uncached_input: 300,
                         cache_read: 3_000,
                         cache_write_1h: 1_500,
                         output: 200,
                         ..TokenUsage::default()
                     },
-                    context: Some(ContextOccupancy {
-                        context_tokens: 18_000,
-                        context_window: Some(200_000),
-                    }),
-                    compacted: true,
-                    is_summary_turn: false,
-                },
+                    18_000,
+                    true,
+                ),
             ],
             ..SessionTelemetrySummary::default()
         }],
@@ -150,7 +146,7 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     );
     assert!(session_text.contains("compacts 1"), "{session_text}");
     assert!(
-        session_text.contains("compact now") || session_text.contains("keep going"),
+        session_text.contains("compact now") || session_text.contains("no need to compact"),
         "{session_text}"
     );
 
@@ -314,7 +310,7 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     assert!(by_provider.contains("CAPTURED"), "{by_provider}");
     assert!(by_provider.contains("[provider]"), "{by_provider}");
     assert!(by_provider.contains("claude"), "{by_provider}");
-    assert!(by_provider.contains("Daily spend"), "{by_provider}");
+    assert!(by_provider.contains("Daily use"), "{by_provider}");
     assert!(by_provider.contains("reported $0.50"), "{by_provider}");
 
     state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
@@ -386,13 +382,14 @@ fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
     for _ in TelemetryGroupBy::ALL {
         for &(w, h) in &VIEWPORTS {
             let pill = format!("[{}]", state.group_by);
-            let rendered = assert_frame_invariants(w, h, &["CAPTURED", "SPEND", &pill], |frame| {
-                TelemetryFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            });
+            let rendered =
+                assert_frame_invariants(w, h, &["CAPTURED", "API PRICE", &pill], |frame| {
+                    TelemetryFrame {
+                        state: &state,
+                        theme: &theme,
+                    }
+                    .render(frame, frame.area());
+                });
             assert!(
                 !rendered.contains("+$-"),
                 "malformed signed usd:\n{rendered}"

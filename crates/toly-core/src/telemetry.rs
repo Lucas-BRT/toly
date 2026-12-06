@@ -293,6 +293,85 @@ pub struct TurnRecord {
     pub cost_basis: CostBasis,
 }
 
+/// What a provider logged about one model call beyond its tokens. Each field is set only
+/// when the provider's log carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The model asked for, when it differs from the one that answered (fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Speed tier such as `standard` or `fast`; fast costs more quota per token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// Prompt cache lifetime the CLI asked for (`5m`, `1h`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Billed cost in nano AI units (Copilot `totalNanoAiu`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_nano_aiu: Option<u64>,
+    /// Cost the harness reported for the call, in millionths of a US dollar (`OpenCode` `cost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+    /// Who started the call (Copilot `initiator`: `user` or `agent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<String>,
+    /// Quota meters the provider reported alongside this call (Codex logs them on every turn).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota: Vec<TurnQuota>,
+}
+
+/// One quota meter as read right after a model call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnQuota {
+    /// Provider's limit name (Codex `limit_id`, e.g. `codex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u32>,
+    /// Share of the window used, in hundredths of a percent (may exceed 10000).
+    pub used_hundredths: u32,
+    /// Window reset, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
+impl TurnDetail {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Fills the fields this one lacks from `other`.
+    pub fn fill_from(&mut self, other: &Self) {
+        let fill = |mine: &mut Option<String>, theirs: &Option<String>| {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        };
+        fill(&mut self.model, &other.model);
+        fill(&mut self.requested_model, &other.requested_model);
+        fill(&mut self.effort, &other.effort);
+        fill(&mut self.speed, &other.speed);
+        fill(&mut self.service_tier, &other.service_tier);
+        fill(&mut self.cache_ttl, &other.cache_ttl);
+        fill(&mut self.request_id, &other.request_id);
+        fill(&mut self.initiator, &other.initiator);
+        self.cost_nano_aiu = self.cost_nano_aiu.or(other.cost_nano_aiu);
+        self.cost_micro_usd = self.cost_micro_usd.or(other.cost_micro_usd);
+        if self.quota.is_empty() {
+            self.quota.clone_from(&other.quota);
+        }
+    }
+}
+
 /// One turn's telemetry snapshot in a session timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTurnPoint {
@@ -307,6 +386,8 @@ pub struct SessionTurnPoint {
     /// rather than a normal post-compaction assistant turn (e.g. `OpenCode` `summary: true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_summary_turn: bool,
+    #[serde(default, skip_serializing_if = "TurnDetail::is_empty")]
+    pub detail: TurnDetail,
 }
 
 /// First valid context reading after a confirmed native compaction.
@@ -377,6 +458,12 @@ impl ModelTelemetryProfile {
 pub struct SessionTelemetrySummary {
     pub session_id: String,
     pub model: Option<String>,
+    /// Reasoning effort the provider reports separately from the model id (e.g. Codex `low`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Subscription tier the provider's log names (Codex `rate_limits.plan_type`, e.g. `plus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_version: Option<String>,
     #[serde(default)]
@@ -448,6 +535,7 @@ impl SessionTelemetrySummary {
             context,
             compacted,
             is_summary_turn,
+            detail: crate::telemetry::TurnDetail::default(),
         });
     }
 
@@ -950,6 +1038,37 @@ pub fn default_model_profile(provider: ProviderKind, model: Option<&str>) -> Mod
         ProviderKind::Codex => codex_model_profile(&lower),
         ProviderKind::Agy => agy_model_profile(&lower),
         ProviderKind::Opencode | ProviderKind::Copilot => ModelTelemetryProfile::default(),
+    }
+}
+
+/// Built-in API pricing profile when `(provider, model)` has a known entry in the price table.
+/// Returns `None` when the model is absent, `"unknown"`, or falls back to generic defaults.
+#[must_use]
+pub fn known_model_profile(
+    provider: ProviderKind,
+    model: Option<&str>,
+) -> Option<ModelTelemetryProfile> {
+    let model = model
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unknown"))?;
+    let lower = model.to_ascii_lowercase();
+    match provider {
+        ProviderKind::Claude => Some(claude_model_profile(&lower)),
+        ProviderKind::Codex => Some(codex_model_profile(&lower)),
+        ProviderKind::Agy => {
+            if lower.contains("claude")
+                || lower.contains("opus")
+                || lower.contains("sonnet")
+                || lower.contains("haiku")
+            {
+                Some(claude_model_profile(&lower))
+            } else if lower.contains("gemini") {
+                Some(agy_model_profile(&lower))
+            } else {
+                None
+            }
+        }
+        ProviderKind::Opencode | ProviderKind::Copilot => None,
     }
 }
 

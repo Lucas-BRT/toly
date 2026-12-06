@@ -30,18 +30,25 @@ use std::io::Write;
 /// Top-level CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List accounts with remaining quota and cooldowns (default).
-    Ls(ls::Ls),
-    /// Show local token, cache, and context telemetry.
-    Telemetry(telemetry::Telemetry),
-    /// Automatic routing and background probing.
-    Auto(auto::Auto),
-    /// Open an interactive live dashboard.
-    #[command(visible_alias = "dashboard")]
+    /// The interactive dashboard. Not a command: `toly` alone opens it at a terminal.
+    #[command(skip)]
     Dash(dash::Dash),
+    /// Route to the best account and run its CLI.
+    #[command(visible_aliases = ["r", "x"])]
+    Run(run::Run),
+    /// Pick a saved or active session and continue it, across all providers.
+    Resume(resume::Resume),
+    /// List accounts with remaining quota and cooldowns (what `toly` alone does outside a terminal).
+    Ls(ls::Ls),
+    /// Show which account would be used right now.
+    Where(run::Where),
     /// Register an account and log in.
     Add(add::Add),
-    /// Edit an account's label or selection priority.
+    /// Discover installed CLIs and import their credentials.
+    Import(import::Import),
+    /// Authenticate an existing account.
+    Login(login::Login),
+    /// Change an account's label, priority or shared settings.
     Edit(account_ops::Edit),
     /// Include an account in automatic routing.
     Enable(account_ops::Enable),
@@ -49,38 +56,32 @@ pub enum Command {
     Disable(account_ops::Disable),
     /// Remove an account.
     Rm(rm::Rm),
-    /// Authenticate an existing account.
-    Login(login::Login),
-    /// Discover installed CLIs and import their credentials.
-    Import(import::Import),
     /// Pin routing for this project, or the global policy with `--global`.
     Use(use_::Use),
-    /// Route to the best account and run its CLI.
-    #[command(visible_aliases = ["r", "x"])]
-    Run(run::Run),
-    /// Manage staged agent tasks (`start`, `status`, `cancel`, `resume`, `rm`).
-    Task(task::Task),
-    /// List or resume saved and active sessions across all providers.
-    Resume(resume::Resume),
-    /// Show which account would be used right now.
-    Where(run::Where),
     /// Refresh quota windows by probing each provider CLI.
     Probe(probe::Probe),
-    /// Validate binaries, profiles and credential permissions.
-    Doctor(doctor::Doctor),
-    /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
-    Activate(activate::Activate),
+    /// Unattended runs for scripts and cron (`auto run`), and background probing (`auto probe`).
+    Auto(auto::Auto),
+    /// Token, cache and context use per account (`sessions`, `history`, `report`, `overhead`, `calibrate`).
+    Telemetry(telemetry::Telemetry),
+    /// Run staged agent tasks from a task file (`start`, `step`, `run`, `status`, `resume`, `cancel`, `rm`).
+    Task(task::Task),
     /// Configure background probing or opt in to shell wrappers.
     Setup(setup::Setup),
     /// Read or write global settings.
     Config(config::Config),
-    /// Update toly itself.
-    Update(update::Update),
+    /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
+    Activate(activate::Activate),
+    /// Validate binaries, profiles and credential permissions.
+    Doctor(doctor::Doctor),
     /// Manage installed provider CLIs.
     Providers(providers::Providers),
+    /// Update toly itself.
+    Update(update::Update),
     /// Remove toly hooks, timer, and binary.
     Uninstall(uninstall::Uninstall),
     /// Bring over the data of tayassu, the former name of toly.
+    #[command(hide = true)]
     Migrate(migrate::Migrate),
     /// Manage cooldowns by hand.
     #[command(hide = true)]

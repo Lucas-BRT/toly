@@ -174,11 +174,11 @@ impl TelemetryFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let (title, count) = match self.state.view {
             TelemetryViewMode::Live => (
-                " Telemetry · [Live] Captured (v) ".to_owned(),
+                " Telemetry · live sessions  (v: history) ".to_owned(),
                 format!(" {} accounts ", self.state.summaries.len()),
             ),
             TelemetryViewMode::Captured => (
-                " Telemetry · Live [Captured] (v) ".to_owned(),
+                " Telemetry · history  (v: live sessions) ".to_owned(),
                 format!(" {} sessions ", self.state.store.sessions.len()),
             ),
         };
@@ -317,8 +317,8 @@ impl TelemetryFrame<'_> {
         let wide = area.width >= WIDE_TOTALS_WIDTH;
         let cost_text = match (cost, wide) {
             (Some(c), _) => format!("  reported ${c:.3}"),
-            (None, true) => "  reported - (CLI omits cost; press v for est.)".to_owned(),
-            (None, false) => "  rep - (v: est.)".to_owned(),
+            (None, true) => "  cost not logged".to_owned(),
+            (None, false) => String::new(),
         };
         let summary_row = if wide {
             format!(
@@ -340,7 +340,7 @@ impl TelemetryFrame<'_> {
             )
         };
         let tier_row = format!(
-            "cache TTL: 5m {}  1h {}  other {}  reasoning {}  (? terms)",
+            "cache writes: 5-min {}  1-hour {}  unlabeled {}   reasoning {}   ? explains",
             compact_tokens(usage.cache_write_5m),
             compact_tokens(usage.cache_write_1h),
             compact_tokens(usage.cache_write_unknown),
@@ -409,7 +409,15 @@ impl TelemetryFrame<'_> {
                 let ctx_short = item
                     .latest_context
                     .map_or_else(|| "-".to_owned(), |c| compact_tokens(c.context_tokens));
-                let mut row = if show_io {
+                let idle = item.turns == 0;
+                let mut row = if idle {
+                    // A row of dashes reads like broken data; say what it means instead.
+                    format!(
+                        "{marker}{:<acct_w$} {:<8} no sessions found",
+                        truncate(item.account_id.as_str(), acct_w),
+                        item.provider.as_str(),
+                    )
+                } else if show_io {
                     format!(
                         "{marker}{:<acct_w$} {:<8} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6} {:>6}",
                         truncate(item.account_id.as_str(), acct_w),
@@ -442,6 +450,8 @@ impl TelemetryFrame<'_> {
                     line.style(self.theme.selected())
                 } else if selected {
                     line.style(self.theme.ink())
+                } else if idle {
+                    line.style(self.theme.muted())
                 } else {
                     line
                 });
@@ -684,7 +694,7 @@ impl TelemetryFrame<'_> {
                 let tag = if cache_cold { "cold" } else { "warm" };
                 Some(Span::styled(
                     format!(
-                        "  ! compact now (est. {save}, payback {break_even_turns:.1}t, {tag} cache)"
+                        "  ! compact now: saves ~{save}, pays back in {break_even_turns:.0} turns ({tag} cache)"
                     ),
                     self.theme.warn(),
                 ))
@@ -695,11 +705,11 @@ impl TelemetryFrame<'_> {
                 if self.state.autocompact.hide_defer_advice {
                     return None;
                 }
-                let be = break_even_turns.map_or_else(|| "-".to_owned(), |n| format!("{n:.1}"));
-                Some(Span::styled(
-                    format!("  keep going (payback {be}t)"),
-                    self.theme.muted(),
-                ))
+                let be = break_even_turns.map_or_else(
+                    || "no need to compact yet".to_owned(),
+                    |n| format!("no need to compact yet (it would pay back after {n:.0} turns)"),
+                );
+                Some(Span::styled(format!("  {be}"), self.theme.muted()))
             }
         }
     }
@@ -733,13 +743,12 @@ impl TelemetryFrame<'_> {
         self.render_context_chart(frame, ctx_chart_area, timelines);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("Cache hit % & cum. weighted cost %  ", self.theme.ink()),
-                Span::styled("━ cache hit%  ", self.theme.leaf()),
-                Span::styled("━ cum. cost%", self.theme.warn()),
+                Span::styled("Cache hit per turn  ", self.theme.ink()),
+                Span::styled("━ share of input read from cache", self.theme.leaf()),
             ])),
             hit_label_area,
         );
-        self.render_hit_cost_chart(frame, hit_chart_area, timelines);
+        self.render_hit_chart(frame, hit_chart_area, timelines);
     }
 
     fn render_timeline_breakdown(
@@ -752,7 +761,7 @@ impl TelemetryFrame<'_> {
     ) {
         let ttft_text = avg_ttft.map_or_else(|| "-".to_owned(), |ms| format!("{ms}ms"));
         let cost_text = cost_usd.map_or_else(
-            || "  reported - (see v for est.)".to_owned(),
+            || "  cost not logged".to_owned(),
             |c| format!("  reported ${c:.3}"),
         );
         let breakdown = vec![
@@ -845,7 +854,10 @@ impl TelemetryFrame<'_> {
                 Axis::default()
                     .style(self.theme.line())
                     .bounds([1.0, max_x])
-                    .labels([Span::raw("t=1"), Span::raw(format!("t={total_turns}"))]),
+                    .labels([
+                        Span::raw("turn 1"),
+                        Span::raw(format!("turn {total_turns}")),
+                    ]),
             )
             .y_axis(
                 Axis::default()
@@ -861,45 +873,32 @@ impl TelemetryFrame<'_> {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn render_hit_cost_chart(
+    fn render_hit_chart(
         &self,
         frame: &mut Frame<'_>,
         area: Rect,
         timelines: &[Vec<SessionTurnPoint>],
     ) {
-        let total_eq: f64 = timelines
-            .iter()
-            .flat_map(|seg| seg.iter())
-            .map(|p| p.usage.equivalent_cost_units())
-            .sum::<f64>()
-            .max(1.0);
-        let mut running_eq = 0.0;
         let mut total_turns = 0u64;
+        let mut lowest = PERCENT_MAX;
         let mut hit_series: Vec<Vec<(f64, f64)>> = Vec::with_capacity(timelines.len());
-        let mut eq_points = Vec::new();
-
         for seg in timelines {
             let mut seg_hits = Vec::with_capacity(seg.len().max(2));
             for point in seg {
-                let x = point.turn as f64;
                 total_turns = total_turns.max(point.turn);
                 let hit = point.usage.cache_hit_percent().unwrap_or(0.0);
-                running_eq += point.usage.equivalent_cost_units();
-                let eq_pct = (running_eq / total_eq) * PERCENT_MAX;
-                seg_hits.push((x, hit));
-                eq_points.push((x, eq_pct));
+                lowest = lowest.min(hit);
+                seg_hits.push((point.turn as f64, hit));
             }
             if seg_hits.len() == 1 && timelines.len() == 1 {
                 seg_hits.push((2.0, seg_hits[0].1));
             }
             hit_series.push(seg_hits);
         }
-        if eq_points.len() == 1 {
-            eq_points.push((2.0, eq_points[0].1));
-        }
-
+        // Zoom to the range the line uses, with headroom so a line near 100% stays visible.
+        let floor = ((lowest / 10.0).floor() * 10.0).clamp(0.0, 90.0);
         let max_x = (total_turns as f64).max(2.0);
-        let mut datasets: Vec<Dataset<'_>> = hit_series
+        let datasets: Vec<Dataset<'_>> = hit_series
             .iter()
             .map(|pts| {
                 Dataset::default()
@@ -909,13 +908,6 @@ impl TelemetryFrame<'_> {
                     .data(pts)
             })
             .collect();
-        datasets.push(
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.warn())
-                .data(&eq_points),
-        );
 
         let chart = Chart::new(datasets)
             .legend_position(None)
@@ -923,13 +915,20 @@ impl TelemetryFrame<'_> {
                 Axis::default()
                     .style(self.theme.line())
                     .bounds([1.0, max_x])
-                    .labels([Span::raw("t=1"), Span::raw(format!("t={total_turns}"))]),
+                    .labels([
+                        Span::raw("turn 1"),
+                        Span::raw(format!("turn {total_turns}")),
+                    ]),
             )
             .y_axis(
                 Axis::default()
                     .style(self.theme.line())
-                    .bounds([0.0, PERCENT_MAX])
-                    .labels([Span::raw("0%"), Span::raw("50%"), Span::raw("100%")]),
+                    .bounds([floor, PERCENT_MAX + 2.0])
+                    .labels([
+                        Span::raw(format!("{floor:.0}%")),
+                        Span::raw(format!("{:.0}%", f64::midpoint(floor, PERCENT_MAX))),
+                        Span::raw("100%"),
+                    ]),
             );
         frame.render_widget(chart, area);
     }
@@ -943,7 +942,9 @@ fn format_session_row(
     rest_width: usize,
 ) -> String {
     let id_short = truncate(&session.session_id, id_w);
-    let model = truncate(session.model.as_deref().unwrap_or("-"), model_w);
+    // The provider column already says Claude; the prefix only pushes the version off-screen.
+    let model = session.model.as_deref().unwrap_or("-");
+    let model = truncate(model.strip_prefix("claude-").unwrap_or(model), model_w);
     let cmp = session.compaction_count();
     let cmp_badge = if cmp > 0 {
         format!(" c{cmp}")
@@ -979,6 +980,14 @@ fn format_session_row(
     row
 }
 
+/// Cuts `value` to `max_chars`, ending with `…` when something was cut.
 pub(super) fn truncate(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
+    if value.chars().count() <= max_chars {
+        return value.to_owned();
+    }
+    let mut out: String = value.chars().take(max_chars.saturating_sub(1)).collect();
+    if max_chars > 0 {
+        out.push('\u{2026}');
+    }
+    out
 }

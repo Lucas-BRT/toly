@@ -133,7 +133,7 @@ fn without_a_terminal_paid_usage_is_never_used() {
 
 #[cfg(unix)]
 #[test]
-fn run_captures_stderr_rate_limit_and_failover_switches_account() {
+fn a_rate_limit_ends_the_run_and_its_cooldown_steers_the_next_one() {
     let env = TestEnv::new();
 
     let rate_limited_script = env.write_mock_script(
@@ -166,30 +166,23 @@ fn run_captures_stderr_rate_limit_and_failover_switches_account() {
         &healthy_script,
     ]);
 
-    // Without --failover: command exits non-zero, but cooldown is recorded automatically.
-    let first_run = env.run_cli(&["run", "claude", "--no-failover"]);
-    assert!(!first_run.status.success());
+    // A rate limit ends the run with the agent's status and records the cooldown.
+    let first_run = env.run_cli(&["run", "claude"]);
+    assert_eq!(first_run.status.code(), Some(7));
     let first_stderr = String::from_utf8_lossy(&first_run.stderr);
     assert!(first_stderr.contains("rate limit detected on 'claude-primary'"));
+    assert!(!String::from_utf8_lossy(&first_run.stdout).contains("served-by-fallback"));
 
     let status_after = env.run_ok(&["ls"]);
     assert!(status_after.contains("claude-primary"));
     assert!(status_after.contains("COOLDOWN (45m)"));
 
-    env.run_ok(&["disable", "claude-backup"]);
-    env.run_ok(&["cooldown", "clear", "claude-primary"]);
-    let no_fallback = env.run_cli(&["run", "claude"]);
-    assert_eq!(no_fallback.status.code(), Some(7));
-    assert!(String::from_utf8_lossy(&no_fallback.stderr).contains("no fallback account"));
-    env.run_ok(&["enable", "claude-backup"]);
+    // The cooldown steers the next run to the other account.
+    let next_run = env.run_ok(&["run", "claude"]);
+    assert!(next_run.contains("served-by-fallback"));
 
-    // Clear cooldown and verify --failover automatically retries on claude-backup.
-    env.run_ok(&["cooldown", "clear", "claude-primary"]);
-    let failover_out = env.run_ok(&["run", "claude"]);
-    assert!(failover_out.contains("served-by-fallback"));
-
-    let status_final = env.run_ok(&["ls"]);
-    assert!(status_final.contains("COOLDOWN (45m)"));
+    // Shell wrappers of older versions still pass `--no-failover`; it changes nothing.
+    env.run_ok(&["run", "claude", "--no-failover"]);
 }
 
 #[cfg(unix)]
@@ -423,7 +416,7 @@ fn run_and_where_support_positional_account_and_validate_provider() {
             .contains("account 'claude-work' belongs to claude, not agy")
     );
 
-    let bad_flag_combo = env.run_cli(&["run", "agy-marilia", "--no-failover"]);
+    let bad_flag_combo = env.run_cli(&["run", "agy-marilia", "--require-quota"]);
     assert!(!bad_flag_combo.status.success());
 }
 

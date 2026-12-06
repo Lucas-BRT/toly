@@ -1299,6 +1299,7 @@ mod tests {
                 account_id: account.clone(),
                 provider: ProviderKind::Claude,
                 model: Some("claude-sonnet-5-5".to_owned()),
+                effort: None,
                 model_attribution: crate::QuotaModelAttribution::default(),
                 window_name: "5h".to_owned(),
                 bucket: ModelBucket::default_bucket(),
@@ -1306,6 +1307,7 @@ mod tests {
                 quota_before_pct: 90,
                 quota_after_pct: 84,
                 quota_delta_pct: 6,
+                plan_tier: None,
                 tokens_delta: TokenUsage {
                     cache_read: 4_000_000 + (i as u64) * 100_000,
                     cache_write_1h: 100_000,
@@ -1319,6 +1321,8 @@ mod tests {
                 spontaneous_eviction_turns: 0,
                 compactions_in_interval: 0,
                 reported_cost_usd_delta: None,
+                quota_before_hundredths: None,
+                quota_after_hundredths: None,
             })
             .collect();
         let sample_refs: Vec<&_> = samples.iter().collect();

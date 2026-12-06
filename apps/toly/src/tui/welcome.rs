@@ -1,5 +1,6 @@
-//! The first run: whether the armadillo draws well, the logins already on the computer,
-//! and what there is to run with. Each step can be skipped, and so can the whole of it.
+//! The first run: the logins already on the computer, whether to share anonymous usage,
+//! whether the armadillo draws well, and what there is to run with. Each step can be
+//! skipped, and so can the whole of it.
 
 #[cfg(test)]
 mod tests;
@@ -15,11 +16,15 @@ pub(super) use view::WelcomeFrame;
 /// Where the setup is.
 #[derive(Debug, Clone, Default)]
 enum Step {
+    Import(ImportList),
+    /// Whether the cursor is on sharing.
+    Share {
+        share: bool,
+    },
     /// Whether the cursor is on using text only.
     Armadillo {
         text_only: bool,
     },
-    Import(ImportList),
     /// What was imported, if anything.
     Summary(Vec<Imported>),
     #[default]
@@ -31,12 +36,14 @@ enum Step {
 pub(super) enum WelcomeEffect {
     None,
     Quit,
-    /// Keep the armadillo, or use text only; then look for logins to import.
+    /// Keep the armadillo, or use text only; then the summary.
     Choose {
         text_only: bool,
     },
-    /// Look for logins to import.
-    ReadImport,
+    /// Share anonymous usage or not; then the armadillo.
+    Share {
+        share: bool,
+    },
     Import(Vec<ProviderKind>),
     /// Leave the setup for the home, and do not open it again.
     Finish,
@@ -47,21 +54,18 @@ pub(super) enum WelcomeEffect {
 pub(super) struct WelcomeState {
     step: Step,
     notice: Option<String>,
+    /// What the import step brought in, shown in the summary.
+    imported: Vec<Imported>,
 }
 
 impl WelcomeState {
-    /// The setup at its first step.
+    /// The setup at its first step, the logins to import (still being looked for).
     pub(super) fn start() -> Self {
         Self {
-            step: Step::Armadillo { text_only: false },
+            step: Step::Import(ImportList::default()),
             notice: None,
+            imported: Vec::new(),
         }
-    }
-
-    /// Goes on to the logins to import, which are still being looked for.
-    pub(super) fn go_to_import(&mut self) {
-        self.notice = None;
-        self.step = Step::Import(ImportList::default());
     }
 
     /// Shows what was found to import.
@@ -71,10 +75,23 @@ impl WelcomeState {
         }
     }
 
-    /// Goes on to the summary.
+    /// Keeps what was imported and asks about sharing.
     pub(super) fn imported(&mut self, imported: Vec<Imported>) {
         self.notice = None;
-        self.step = Step::Summary(imported);
+        self.imported = imported;
+        self.step = Step::Share { share: true };
+    }
+
+    /// Goes on to the armadillo.
+    pub(super) fn go_to_armadillo(&mut self) {
+        self.notice = None;
+        self.step = Step::Armadillo { text_only: false };
+    }
+
+    /// Goes on to the summary.
+    pub(super) fn go_to_summary(&mut self) {
+        self.notice = None;
+        self.step = Step::Summary(std::mem::take(&mut self.imported));
     }
 
     /// Replaces the answer to the last choice.
@@ -96,6 +113,19 @@ impl WelcomeState {
             return WelcomeEffect::Finish;
         }
         match &mut self.step {
+            Step::Share { share } => match code {
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
+                    *share = !*share;
+                    WelcomeEffect::None
+                }
+                KeyCode::Enter => WelcomeEffect::Share { share: *share },
+                // Skipping leaves sharing off, which is the default.
+                KeyCode::Char('s') => {
+                    self.go_to_armadillo();
+                    WelcomeEffect::None
+                }
+                _ => WelcomeEffect::None,
+            },
             Step::Armadillo { text_only } => match code {
                 KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
                     *text_only = !*text_only;
@@ -106,8 +136,8 @@ impl WelcomeState {
                 },
                 // Skipping keeps the armadillo, which is the default.
                 KeyCode::Char('s') => {
-                    self.go_to_import();
-                    WelcomeEffect::ReadImport
+                    self.go_to_summary();
+                    WelcomeEffect::None
                 }
                 _ => WelcomeEffect::None,
             },

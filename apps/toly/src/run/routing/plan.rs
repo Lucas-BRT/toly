@@ -5,7 +5,6 @@ use crate::notice;
 use crate::run::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
-use crate::run::handover::Carried;
 use crate::run::routing::request::RunRequest;
 use anyhow::Context;
 use anyhow::Result;
@@ -31,9 +30,7 @@ impl App {
     ) -> Result<Selection> {
         match self.resolve_run_target(req, project_cfg, cwd, router, &self.config.accounts, state) {
             Ok(selection) => Ok(selection),
-            Err(error) => self
-                .paid_selection(req, project_cfg, &[], state)?
-                .ok_or(error),
+            Err(error) => self.paid_selection(req, project_cfg, state)?.ok_or(error),
         }
     }
 
@@ -67,24 +64,6 @@ impl App {
         let asks_for_paid_usage = state
             .status_for(&account.id)
             .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
-        let mut handovers: Vec<Carried> = Vec::new();
-        if req.failover
-            && let Some(from) = self.written_for(req, project_cfg)?
-        {
-            let planned = decision.selection.account.provider;
-            for target in self.run_targets(req, project_cfg, state)? {
-                if target.provider != planned
-                    && handovers.iter().all(|known| known.to != target.provider)
-                {
-                    handovers.extend(Carried::between(
-                        &self.config,
-                        from,
-                        target.provider,
-                        &req.args,
-                    ));
-                }
-            }
-        }
         Ok(RunPlan {
             decision,
             executable,
@@ -92,7 +71,6 @@ impl App {
             arguments,
             asks_for_paid_usage,
             start,
-            handovers,
         })
     }
 

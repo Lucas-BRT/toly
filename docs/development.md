@@ -74,7 +74,7 @@ checksums to GitHub Releases.
 
 ## Release and telemetry server
 
-The `toly-server` crate serves the release mirror and the Carcara quota
+The `toly-server` crate serves the release mirror and the Toly quota
 dashboard. For a local run, set writable data paths and a loopback bind address.
 
 ```sh
@@ -82,7 +82,7 @@ TOLY_SERVER_BIND=127.0.0.1:3000 TOLY_MIRROR_DATA=/tmp/toly-releases \
   TOLY_TELEMETRY_DB=/tmp/toly-telemetry.db cargo run --locked -p toly-server
 ```
 
-The dashboard is at `/`. Telemetry uses `POST /v1/samples`,
+The landing page is at `/` and the quota dashboard is at `/quota`. Telemetry uses `POST /v1/samples`,
 `GET /v1/report.json`, and `GET /v1/weights.json`. The installer and release
 publishing routes use the existing `TOLY_MIRROR_PUBLIC_URL` and
 `TOLY_MIRROR_TOKEN` settings. `GET /health` is the shared health endpoint.
@@ -100,17 +100,26 @@ docker push "$image"
 Configure Dokploy's Docker image provider with the pushed image digest.
 Route traffic to port 3000 and mount persistent storage at `/data`. The
 runtime image serves releases from `/data/releases` and quota samples from
-`/data/carcara.db`. Carcara's existing SQLite schema and sample hashes are
-compatible with the server. Use a SQLite backup snapshot when moving an
-existing database so committed WAL contents are included.
+`/data/toly-metrics.db`. On startup, if `/data/toly-metrics.db` does not exist
+and a legacy `/data/carcara.db` is present, the server runs a SQLite
+`PRAGMA wal_checkpoint(TRUNCATE)` and renames it to `/data/toly-metrics.db`
+automatically. Before upgrading an existing Dokploy deployment, take a backup
+copy of `/data/carcara.db` and remove any explicit `TOLY_TELEMETRY_DB=/data/carcara.db`
+override so the new default path takes effect.
 
-Set `TOLY_TELEMETRY_UPLOAD_TOKEN` on the server to a randomly generated secret
-and give authorized clients the matching token file described in
-[Configuration](configuration.md#top-level-keys). Without the secret, uploads
-are disabled. Historical samples remain visible on the dashboard. Only samples
-submitted with the token contribute to downloadable weights.
+Uploads are anonymous and take no authentication token.
+
+Each client IP may add 1,000 accepted samples per day
+(`TOLY_RATE_LIMIT_SAMPLES_PER_DAY`). Duplicates and rejected samples do not
+count; the rest are reported in the upload response's `over_daily_limit` field,
+and clients send them again later. Requests are also limited per minute
+(`TOLY_RATE_LIMIT_SAMPLES_PER_MIN`, `TOLY_RATE_LIMIT_REPORT_PER_MIN`).
 
 The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
-samples per report. Uploads cannot grow the database past 10,000 sample rows.
-At capacity, new rows are counted in the upload response's `at_capacity` field.
-Existing rows remain available for review or archiving.
+samples per report. The database keeps the newest 50,000 sample rows and rotates
+out the oldest on ingest (`at_capacity` remains `0` for older clients). Window
+names are stored in canonical form (`5h`, `weekly`, `weekly-<model>` for
+Claude's per-model weeks), and existing rows are renamed at startup. Multi-machine
+drops sharing an opaque `window_key` (hiding the provider account ID and reset
+time) and identical quota bounds merge within that reset period, while differing
+overlapping ranges in the same window period are excluded from fits.

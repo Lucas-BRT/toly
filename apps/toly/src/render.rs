@@ -269,6 +269,7 @@ mod tests {
             bucket: "gemini".parse().expect("bucket"),
             remaining: Some(RemainingPercent::try_from(GEMINI_PCT).expect("pct")),
             resets_at: None,
+            remaining_hundredths: None,
         });
         cooling_status.set_cooldown(CooldownEntry {
             bucket: ModelBucket::default_bucket(),

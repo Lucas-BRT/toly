@@ -12,7 +12,7 @@
 │        ╭────────────────────────────────────────────────────────────╮        │
 │        │> press Tab to search, / for commands                       │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
-│        > Run claude on claude-11       this account only, no failover        │
+│        > Run claude on claude-11       this account only                     │
 │          Continue last session         this account in current folder        │
 │          Account details               quotas, login, profile                │
 │          Add account                   new isolated profile                  │

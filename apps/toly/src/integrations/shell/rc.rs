@@ -124,10 +124,9 @@ pub trait RcShell: Shell {
     }
 }
 
-fn posix_wrapper(provider: ProviderKind, failover: bool) -> String {
-    let flag = if failover { "" } else { " --no-failover" };
+fn posix_wrapper(provider: ProviderKind) -> String {
     format!(
-        "{}() {{ if [ ! -x \"$(command -v toly)\" ] || [ \"$(command toly __has-account {})\" = false ]; then command {} \"$@\"; else command toly run {}{flag} -- \"$@\"; fi; }}",
+        "{}() {{ if [ ! -x \"$(command -v toly)\" ] || [ \"$(command toly __has-account {})\" = false ]; then command {} \"$@\"; else command toly run {} -- \"$@\"; fi; }}",
         provider.default_binary(),
         provider.as_str(),
         provider.default_binary(),
@@ -158,8 +157,8 @@ impl Shell for PosixRcShell {
     fn name(&self) -> &'static str {
         self.name
     }
-    fn wrapper(&self, provider: ProviderKind, failover: bool) -> String {
-        posix_wrapper(provider, failover)
+    fn wrapper(&self, provider: ProviderKind) -> String {
+        posix_wrapper(provider)
     }
     fn completion(&self) -> String {
         format!("eval \"$({COMPLETION_ENV}={} toly)\"", self.name)

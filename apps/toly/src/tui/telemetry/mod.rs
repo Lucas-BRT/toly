@@ -156,8 +156,7 @@ impl TelemetryState {
             TelemetryFocus::Sessions => self
                 .selected_session_summary()
                 .filter(|session| !session.turn_history.is_empty())
-                .map(|session| vec![session.turn_history.clone()])
-                .unwrap_or_default(),
+                .map_or_default(|session| vec![session.turn_history.clone()]),
             TelemetryFocus::Accounts => {
                 let Some(account) = self.selected_account() else {
                     return Vec::new();

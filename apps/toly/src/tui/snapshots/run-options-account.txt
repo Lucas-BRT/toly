@@ -5,7 +5,6 @@
 │   Quota group   < default >  model quota group                               │
 │   Policy        n/a, a named account is not ranked                           │
 │   Arguments     [                                                         ]  │
-│   Failover      n/a, a named account never fails over                        │
 │   Probe quota   n/a, not available for a named account                       │
 │                                                                              │
 │   CACHED CHOICE no available account for claude: claude-work is cooling      │
@@ -13,6 +12,7 @@
 │                 `toly ls claude` and `toly doctor`                           │
 │                                                                              │
 │   SHELL         toly run claude --account claude-work                        │
+│                                                                              │
 │                                                                              │
 │ > Launch      Dry run      Cancel                                            │
 │                                                                              │

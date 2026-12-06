@@ -128,8 +128,7 @@ impl AgyStatusLine {
         fs::read(&self.saved)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .map(|saved| saved[SAVED_KEY].clone())
-            .unwrap_or_default()
+            .map_or_default(|saved| saved[SAVED_KEY].clone())
     }
 
     /// The settings, empty when there is no file; `None` when toly must not touch it.

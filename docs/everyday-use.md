@@ -134,7 +134,7 @@ account failures.
 ## Use the dashboard
 
 ```bash
-toly            # or toly dash
+toly            # at a terminal; there is no separate dash command
 ```
 
 Without a command, `toly` opens the dashboard when standard input
@@ -160,7 +160,7 @@ page follows. The line below shows its name, provider, state and quota; `<` and
 - **The selection starts on the recommended account** and follows it. There the
   suggestions are the general ones described below.
 - **On any other account** the lines are about it: run its agent on that account,
-  which never fails over, or log it in; then its details, the run options aimed
+  or log it in; then its details, the run options aimed
   at it, probe and accounts. `Esc` goes back to the recommendation.
 
 The balloon names one problem at a time: a login, then a failed probe, then quota
@@ -252,7 +252,7 @@ recommended one:
 | Model | The default bucket, or another one measured on those accounts. |
 | Policy | The default, shown with where it comes from, or one policy for this run. |
 | Arguments | Passed to the agent, quoted as in a shell. `Ctrl-U` clears the line. |
-| Failover, Quota | The same as leaving out `--no-failover` and adding `--require-quota`. |
+| Probe quota | The same as adding `--require-quota`. |
 
 Lines that do not apply to the target say why. The screen shows the account that
 would run and the `toly run` command that asks for the same run. **Dry run** shows
@@ -264,11 +264,9 @@ A short handoff screen names the agent and the account, unless animations are of
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
 it without closing the dashboard.
 
-When the agent stops at a usage limit and another account can take over, the
-dashboard counts down 3 seconds before starting it again with the same arguments.
-It is a new run of the agent, not a continued conversation. `Esc` stops it;
-`Ctrl-C` does too. Other keys do nothing. Accounts named explicitly and resumed
-conversations never fail over, as on the command line.
+When the agent stops at a usage limit that toly detects, nothing else is
+started: the summary shows the cooldown, and the next run goes to another
+account. See [rate limits](advanced.md#rate-limits).
 
 Every run ends on a summary: how the agent exited and for how long it ran, the
 accounts used, any cooldown, why nothing else was tried, and the quota of the last
@@ -339,7 +337,7 @@ runs toly, for that session only. No file of yours is changed.
   it moved forward: the limit reset since, or more of it is used. The periodic
   probe stays, and is delayed only when the reading covers every limit recorded
   for the account.
-- A reading removes a [detected cooldown](advanced.md#failover-after-a-rate-limit) only
+- A reading removes a [detected cooldown](advanced.md#rate-limits) only
   when it includes every window the cooldown is judged by and at least one of
   them moved forward.
 - Claude Code runs a status line only in trusted folders and in interactive
@@ -374,12 +372,22 @@ plain JSON is left alone.
 ### Status bar across providers
 
 With `statusline-enabled` on, toly renders the same unified status bar in
-Claude Code, `agy`, Codex (MCP footer), and `OpenCode` (TUI plugin); GitHub
-Copilot CLI has no status bar hook.
+Claude Code, `agy`, Codex (MCP footer), GitHub Copilot CLI (`$COPILOT_HOME/settings.json`
+`statusLine` command), and `OpenCode` (TUI plugin).
 
+- For Copilot CLI, toly edits `settings.json` only inside the account's toly
+  profile, keeps any existing `statusLine` entry (such as `padding` or
+  `refreshInterval`) to run your own command or restore it when disabled, and
+  leaves symlinks or invalid JSON untouched. Because Copilot CLI's status line
+  input does not carry plan quota, the bar shows the account's last probed
+  quota alongside local session telemetry.
 - Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
   percentage is `left` or `used` and, with `statusline-reset on`, shows
   `(resets in ...)`.
+- When a live reading hits a usage limit (0% left / 100% used), toly records a
+  cooldown immediately without interrupting the session and shows
+  `limit reached · resets HH:MM · next run: <id>` in the status bar (omitting
+  `next run` when no other account is eligible).
 - Optional session telemetry (`statusline-telemetry on`) uses plain labels:
   `cache`, `context`, `turns`, and `cost`.
 - When `autocompact` is `observe` or `adaptive`, all status bar providers show
@@ -405,8 +413,8 @@ toly where claude                              # the same explanation
 
 `r` and `x` are short aliases of `run`. How an account is chosen is described in
 [routing](advanced.md#how-an-account-is-chosen). When the provider CLI exits with
-an error, `toly run` exits with the same status (unless
-[failover](advanced.md#failover-after-a-rate-limit) starts another account).
+an error, `toly run` exits with the same status. A
+[rate limit](advanced.md#rate-limits) is saved as a cooldown for the next run.
 
 ### Paid usage
 
@@ -434,9 +442,11 @@ provider.
 
 ## First run of the dashboard
 
-When no account is configured, `toly dash` opens a setup of three
-steps: whether the armadillo looks right (answering no uses text instead), the
-import checklist and a summary. `s` skips a step and `esc`
+When no account is configured, `toly` opens a setup of four steps: the
+import checklist, whether to share anonymous usage (token counts, quota drops,
+model, effort and plan tier; never prompts, code, file names, account names or
+times of day), whether the armadillo looks right (answering no uses text
+instead) and a summary. No update check runs until the setup is finished. `s` skips a step and `esc`
 leaves the setup. Finishing or leaving it is remembered, so it does not open
 again; quitting with `Ctrl-C` is not. It never opens when there is an account.
 

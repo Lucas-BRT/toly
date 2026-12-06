@@ -23,6 +23,7 @@ pub use agy::statusline::AgyStatusLine;
 pub use claude::statusline::parse_claude_statusline;
 pub use codex::statusline::{CodexStatusLine, parse_codex_statusline};
 pub use collect::read_account;
+pub use copilot::statusline::CopilotStatusLine;
 pub use error::UsageError;
 pub use opencode::statusline::OpencodeStatusLine;
 pub use overhead::scan_static_overhead;

@@ -1,10 +1,10 @@
 //! Lending the terminal to a run and taking it back.
 
-use super::view::{FailoverFrame, HandoffFrame};
-use super::{FAILOVER_DELAY, Limit, SessionEnd, SessionRecord, seconds_left, stops_failover};
+use super::view::HandoffFrame;
+use super::{Limit, SessionEnd, SessionRecord};
 use crate::run::decision::Selection;
 use crate::run::handover::HandoverQuestion;
-use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::observer::RunObserver;
 use crate::run::paid_usage::PaidQuestion;
 use crate::run::routing::RunRequest;
 use crate::run::session::INTERRUPTS;
@@ -13,8 +13,7 @@ use crate::tui::terminal::TerminalGuard;
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use anyhow::{Context, Result};
-use chrono::Utc;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event;
 use ratatui::Frame;
 use std::time::{Duration, Instant};
 use toly_core::{AccountId, CooldownEntry};
@@ -100,44 +99,10 @@ pub(in crate::tui) fn take_back(guard: &mut TerminalGuard) -> Result<()> {
     discard_typed_ahead()
 }
 
-/// Follows a run, taking the terminal for the time of a failover countdown.
+/// Follows a run, taking the terminal back for the questions asked before it starts.
 struct Following<'a> {
     guard: &'a mut TerminalGuard,
-    look: Look,
     record: SessionRecord,
-}
-
-impl Following<'_> {
-    /// Waits out the failover delay; `false` if the user stopped it.
-    fn countdown(&mut self, next: &Selection) -> Result<bool> {
-        let Some(limit) = self.record.limits.last().cloned() else {
-            return Ok(true);
-        };
-        let started = Instant::now();
-        while let Some(seconds) = seconds_left(started.elapsed()) {
-            let view = FailoverFrame {
-                theme: &self.look.theme,
-                mascot: self.look.mascot,
-                from: &limit,
-                to: &next.account,
-                now: Utc::now(),
-                elapsed: started.elapsed(),
-                seconds,
-            };
-            draw(self.guard, &self.look.theme, |frame| view.render(frame))?;
-            let left = FAILOVER_DELAY.saturating_sub(started.elapsed());
-            if !event::poll(left.min(FRAME)).context("failed to poll terminal events")? {
-                continue;
-            }
-            if let Event::Key(key) = event::read().context("failed to read terminal event")?
-                && key.kind == KeyEventKind::Press
-                && stops_failover(key.code, key.modifiers)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }
 
 impl RunObserver for Following<'_> {
@@ -146,21 +111,10 @@ impl RunObserver for Following<'_> {
     }
 
     fn rate_limited(&mut self, account: &AccountId, cooldown: &CooldownEntry) {
-        self.record.limits.push(Limit {
+        self.record.limit = Some(Limit {
             account: account.clone(),
             resets_at: cooldown.resets_at,
         });
-    }
-
-    fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
-        take_back(self.guard)?;
-        let go = self.countdown(next)?;
-        if go {
-            self.guard.release();
-        } else {
-            self.record.stopped = true;
-        }
-        Ok(go)
     }
 
     /// Nothing is counted down: leaving the questions at no keeps the run where it is.
@@ -175,10 +129,6 @@ impl RunObserver for Following<'_> {
         take_back(self.guard)?;
         self.guard.release();
         question.ask()
-    }
-
-    fn no_failover(&mut self, reason: NoFailover) {
-        self.record.no_failover = Some(reason);
     }
 }
 
@@ -221,7 +171,6 @@ pub(in crate::tui) fn run_session(
     let started = Instant::now();
     let mut following = Following {
         guard: &mut *guard,
-        look,
         record: SessionRecord::default(),
     };
     let result = host

@@ -5,7 +5,6 @@ use crate::probing::probe_accounts;
 use crate::run::builtin_chains::BuiltinChain;
 use crate::run::decision::{Selection, SkipCause, SkippedAccount};
 use crate::run::routing::request::RunRequest;
-use crate::run::spawn::AgentExit;
 use anyhow::Context;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -28,31 +27,24 @@ impl App {
             .unwrap_or(self.config.default_policy)
     }
 
-    /// Chooses the account for one launch attempt, leaving out those that already failed.
+    /// Chooses the account for a launch.
     ///
     /// With `--require-quota` the choice only sees quota fetched by this call.
-    pub(in crate::run::routing) fn select_for_attempt(
+    pub(in crate::run::routing) fn select_account(
         &mut self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
         router: AccountRouter,
-        failed_accounts: &[(AccountId, AgentExit)],
     ) -> Result<Selection> {
         if req.require_quota {
-            // The previous agent may have run for hours: probing an account removed
+            // The dashboard may have been open for hours: probing an account removed
             // meanwhile would recreate its profile.
             self.config.accounts = AppConfig::load(&self.paths.config_file)
                 .with_context(|| format!("failed to load {}", self.paths.config_file.display()))?
                 .accounts;
         }
-        let candidates: Vec<_> = self
-            .config
-            .accounts
-            .iter()
-            .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
-            .cloned()
-            .collect();
+        let candidates = self.config.accounts.clone();
         let measured;
         let state = if req.require_quota {
             measured = self.refresh_routing_quota(req, project_cfg, cwd, &candidates)?;

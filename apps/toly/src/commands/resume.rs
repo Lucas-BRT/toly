@@ -132,7 +132,6 @@ impl Execute for Resume {
                     autocompact: None,
                     dry_run: false,
                     require_quota: false,
-                    failover: false,
                     resume: Some(ResumeMode::Id(id)),
                     args: self.args,
                 }

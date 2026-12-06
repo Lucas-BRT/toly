@@ -4,9 +4,9 @@
 │        │> /_                                                        │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │ > /run                          Route to the best account and run its CLI    │
-│   /sessions                     List and resume saved or active sessions     │
-│   /resume                       Resume a saved or active session             │
+│   /resume                       Continue a saved or active session           │
 │   /accounts                     Quotas, cooldowns, logins and profiles       │
+│   /telemetry                    Usage, cache hits, reported vs estimated cost│
 │   /add                          Create an isolated profile and log in        │
 │   /import                       Copy installed CLI logins into profiles      │
 │   /login                        Authenticate or re-login an account          │
@@ -15,9 +15,9 @@
 │   /doctor                       Check binaries, profiles and permissions     │
 │   /settings                     Preferences, theme, mascot and autocompact   │
 │   /setup                        Background probe timer and shell setup       │
-│   /update                       Update toly and installed provider CLIs      │
+│   /update                       Update toly and provider CLIs, or uninstall  │
 │   /help                         Keys of this screen                          │
-│   ↓ 3 more                                                                   │
+│   /quit                         Leave toly                                   │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ ↑↓ choose  enter filter  tab complete  esc close                             │

@@ -360,18 +360,21 @@ mod tests {
             window_name: "weekly".to_owned(),
             remaining: RemainingPercent::rounded_up(0.0),
             resets_at: Some(future),
+            remaining_hundredths: None,
         });
         status.windows.push(QuotaWindow {
             bucket: "claude".parse().expect("bucket"),
             window_name: "5h".to_owned(),
             remaining: RemainingPercent::rounded_up(30.0),
             resets_at: Some(future),
+            remaining_hundredths: None,
         });
         status.windows.push(QuotaWindow {
             bucket: "claude".parse().expect("bucket"),
             window_name: "weekly".to_owned(),
             remaining: RemainingPercent::rounded_up(65.0),
             resets_at: Some(future),
+            remaining_hundredths: None,
         });
 
         let summary = all_buckets_left(&status, now).expect("summary");

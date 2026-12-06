@@ -45,10 +45,11 @@ const REFRESHED: [ProviderKind; 5] = [
     ProviderKind::Opencode,
 ];
 /// The providers with a status line integration.
-const STATUSLINE_PROVIDERS: [ProviderKind; 4] = [
+const STATUSLINE_PROVIDERS: [ProviderKind; 5] = [
     ProviderKind::Agy,
     ProviderKind::Claude,
     ProviderKind::Codex,
+    ProviderKind::Copilot,
     ProviderKind::Opencode,
 ];
 
@@ -850,10 +851,10 @@ impl Setting {
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
             Self::Mascot => "Use text only where the drawing does not render well.",
             Self::AutoRefresh => {
-                "Auto-probe while toly dash is open (dashboard only). For background probes when closed, use /setup."
+                "Auto-probe while the dashboard is open (dashboard only). For background probes when closed, use /setup."
             }
             Self::Interval(_) => {
-                "Dashboard-only cadence while toly dash is open (not the systemd timer). Too frequent may rate-limit."
+                "Dashboard-only cadence while the dashboard is open (not the systemd timer). Too frequent may rate-limit."
             }
             Self::StatuslineBridge => {
                 "Shows account and quota in launched sessions; records quota without extra polling."
@@ -911,7 +912,7 @@ impl Setting {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
             Self::TelemetryShare => {
-                "Opt-in: send anonymized numeric quota-drop samples to Carcara (no IDs, paths, or prompts)."
+                "Opt-in: send anonymized numeric quota-drop samples to the telemetry server (no IDs, paths, or prompts)."
             }
         }
     }

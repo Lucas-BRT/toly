@@ -284,6 +284,9 @@ pub struct QuotaBurnSample {
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Reasoning effort attributed together with `model`, when the provider reports it separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Whether observed activity supports attributing this interval to its model.
     #[serde(default)]
     pub model_attribution: QuotaModelAttribution,
@@ -299,6 +302,15 @@ pub struct QuotaBurnSample {
     pub quota_after_pct: u8,
     /// Positive percentage points burned (`quota_before_pct - quota_after_pct`).
     pub quota_delta_pct: u8,
+    /// Subscription tier (`pro`, `max`, `plus`, ...) when the provider reveals it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tier: Option<String>,
+    /// Remaining quota in hundredths of a percent at the start and end of the interval,
+    /// set only when both readings carried a fraction (Claude's `utilization_precise`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_before_hundredths: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_after_hundredths: Option<u16>,
     /// Disjoint token deltas consumed during `[timestamp_start, timestamp_end]`.
     pub tokens_delta: TokenUsage,
     /// Turns observed during the interval.
@@ -332,6 +344,62 @@ impl QuotaBurnSample {
         }
         Some((f64::from(self.quota_delta_pct) * TOKENS_PER_MTOK) / eq_tokens)
     }
+}
+
+/// Token fields a provider's logs do not carry, as toly reads them: a zero there means
+/// "not reported", not "none used".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TokenField {
+    CacheWrite,
+    ReasoningOutput,
+}
+
+impl TokenField {
+    /// The fields `provider` does not report.
+    #[must_use]
+    pub const fn unreported_by(provider: ProviderKind) -> &'static [Self] {
+        match provider {
+            // Codex 0.174 rollouts carry `cache_write_input_tokens`, always 0.
+            ProviderKind::Codex => &[Self::CacheWrite],
+            ProviderKind::Agy => &[Self::CacheWrite, Self::ReasoningOutput],
+            ProviderKind::Claude | ProviderKind::Copilot | ProviderKind::Opencode => &[],
+        }
+    }
+}
+
+/// One model call as the provider logged it: the per-turn row of the local telemetry
+/// ledger. It stays on the device; uploads are derived from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerTurn {
+    pub provenance: TelemetryProvenance,
+    pub account_id: AccountId,
+    pub provider: ProviderKind,
+    pub session_id: String,
+    /// 1-based position of the turn in its session, as parsed.
+    pub turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<DateTime<Utc>>,
+    /// Seconds since the previous turn of the session, when both have a timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_secs: Option<i64>,
+    /// What the provider logged about this call; `model` and `effort` fall back to the
+    /// session's latest when the provider does not log them per call.
+    #[serde(flatten)]
+    pub detail: crate::telemetry::TurnDetail,
+    pub usage: TokenUsage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_reported: Vec<TokenField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Toly's reading of a compaction from the context drop; the context is kept so it can
+    /// be judged again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compacted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_turn: bool,
 }
 
 #[cfg(test)]
@@ -388,6 +456,7 @@ mod tests {
             context: None,
             compacted: false,
             is_summary_turn: false,
+            detail: crate::telemetry::TurnDetail::default(),
         };
         let miss_fast = SessionTurnPoint {
             turn: 2,
@@ -400,6 +469,7 @@ mod tests {
             context: None,
             compacted: false,
             is_summary_turn: false,
+            detail: crate::telemetry::TurnDetail::default(),
         };
         assert_eq!(
             CacheMissKind::classify(&miss_fast, Some(&prev), 360),

@@ -94,6 +94,7 @@ fn append_codex_windows(
             bucket: bucket.clone(),
             remaining: Some(remaining),
             resets_at,
+            remaining_hundredths: None,
         });
     }
     Ok(())
@@ -130,6 +131,7 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
                 bucket: ModelBucket::default_bucket(),
                 remaining: None,
                 resets_at,
+                remaining_hundredths: None,
             });
             continue;
         }
@@ -144,6 +146,7 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
             bucket: ModelBucket::default_bucket(),
             remaining: Some(percent_left(percent)?),
             resets_at,
+            remaining_hundredths: None,
         });
     }
     Ok(windows)

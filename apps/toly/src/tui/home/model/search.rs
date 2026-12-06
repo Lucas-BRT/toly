@@ -28,7 +28,7 @@ impl HomeModel {
         } else {
             Action::Add
         };
-        let specs: [(&str, &str, &[&str], Action); 17] = [
+        let specs: [(&str, &str, &[&str], Action); 15] = [
             (
                 "/run",
                 "Route to the best account and run its CLI",
@@ -36,15 +36,11 @@ impl HomeModel {
                 Action::Search("run ".to_owned()),
             ),
             (
-                "/sessions",
-                "List and resume saved or active sessions",
-                &["history", "recent"],
-                Action::Sessions(None),
-            ),
-            (
                 "/resume",
-                "Resume a saved or active session",
-                &["continue", "last", "reopen"],
+                "Continue a saved or active session",
+                &[
+                    "sessions", "continue", "last", "reopen", "history", "recent",
+                ],
                 Action::Sessions(None),
             ),
             (
@@ -52,6 +48,12 @@ impl HomeModel {
                 "Quotas, cooldowns, logins and profiles",
                 &["profiles", "quotas", "list", "status", "cooldowns"],
                 Action::Accounts(None),
+            ),
+            (
+                "/telemetry",
+                "Usage, cache hits, reported vs estimated cost",
+                &["metrics", "tokens", "cache", "latency", "cost", "stats"],
+                Action::Telemetry(None),
             ),
             (
                 "/add",
@@ -80,7 +82,7 @@ impl HomeModel {
             (
                 "/routing",
                 "Project pins, chains and selection policy",
-                &["route", "pin", "policy", "chain", "chains", "failover"],
+                &["route", "pin", "policy", "chain", "chains"],
                 Action::Routing,
             ),
             (
@@ -111,8 +113,15 @@ impl HomeModel {
             ),
             (
                 "/update",
-                "Update toly and installed provider CLIs",
-                &["upgrade", "release", "version"],
+                "Update toly and provider CLIs, or uninstall",
+                &[
+                    "upgrade",
+                    "release",
+                    "version",
+                    "uninstall",
+                    "remove",
+                    "purge",
+                ],
                 Action::Maintenance(MaintenanceStart::Menu),
             ),
             (
@@ -126,18 +135,6 @@ impl HomeModel {
                 "Leave toly",
                 &["exit", "bye", "close", "leave"],
                 Action::Quit,
-            ),
-            (
-                "/telemetry",
-                "Usage, cache hits, reported vs estimated cost",
-                &["metrics", "tokens", "cache", "latency", "cost", "stats"],
-                Action::Telemetry(None),
-            ),
-            (
-                "/uninstall",
-                "Preview what toly uninstall removes",
-                &["remove", "purge", "delete"],
-                Action::Maintenance(MaintenanceStart::UninstallPreview),
             ),
         ];
         specs

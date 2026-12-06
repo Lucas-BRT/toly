@@ -16,7 +16,6 @@ pub(crate) struct RunRequest {
     pub(crate) autocompact: Option<AutocompactMode>,
     pub(crate) dry_run: bool,
     pub(crate) require_quota: bool,
-    pub(crate) failover: bool,
     pub(crate) resume: Option<ResumeMode>,
     pub(crate) args: Vec<String>,
 }

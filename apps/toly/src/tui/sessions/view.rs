@@ -154,7 +154,7 @@ impl SessionsFrame<'_> {
                 Span::styled(format!("  ({shown} of {total})"), self.theme.muted()),
             ]);
         }
-        let recovery = "Session recovery: resumes on owning account (failover off)";
+        let recovery = "Session recovery: resumes on the account that owns it";
         let summary = if self.state.loading {
             recovery.to_owned()
         } else {

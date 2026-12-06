@@ -154,7 +154,10 @@ pub(in crate::tui) fn render_list(
     match &list.items {
         None => lines.push(Line::raw("Looking for installed CLIs...")),
         Some(items) if items.is_empty() => lines.extend([
-            Line::raw("No installed agent CLI was found."),
+            Line::raw("No supported agent CLI was found on this computer."),
+            Line::raw(
+                "toly works with claude, codex, copilot, agy and opencode: install one first.",
+            ),
             Line::raw(otherwise),
         ]),
         Some(items) => {

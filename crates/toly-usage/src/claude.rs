@@ -272,6 +272,7 @@ fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWind
                 bucket: bucket.clone(),
                 remaining: Some(RemainingPercent::try_from(remaining)?),
                 resets_at: Some(resets_at),
+                remaining_hundredths: None,
             });
             current = None;
         }
