@@ -436,145 +436,134 @@ const fn on_or_off(value: bool) -> &'static str {
     if value { "on" } else { "off" }
 }
 
-/// A subject of settings.
+/// A settings category in the left-hand sidebar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
     Interface,
-    Quota,
     Statusline,
+    Quota,
     Autocompact,
-    Updates,
     Routing,
+    Privacy,
+    Updates,
+    Advanced,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Interface,
-        Self::Quota,
         Self::Statusline,
+        Self::Quota,
         Self::Autocompact,
-        Self::Updates,
         Self::Routing,
+        Self::Privacy,
+        Self::Updates,
+        Self::Advanced,
     ];
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Interface => "interface",
-            Self::Quota => "quota",
-            Self::Statusline => "status line",
-            Self::Autocompact => "autocompact",
-            Self::Updates => "updates",
-            Self::Routing => "routing",
+            Self::Interface => "Interface",
+            Self::Statusline => "Status line",
+            Self::Quota => "Quota checks",
+            Self::Autocompact => "Autocompact",
+            Self::Routing => "Routing",
+            Self::Privacy => "Privacy",
+            Self::Updates => "Updates",
+            Self::Advanced => "Advanced",
         }
     }
 
-    #[cfg(test)]
     pub(super) fn lines(self, now: Option<&Preferences>) -> Vec<Setting> {
-        self.lines_for(now, false, false)
-    }
-
-    pub(super) fn lines_for(
-        self,
-        now: Option<&Preferences>,
-        statusline_advanced: bool,
-        autocompact_advanced: bool,
-    ) -> Vec<Setting> {
         match self {
             Self::Interface => vec![
-                Setting::Animations,
                 Setting::Theme,
-                Setting::Mouse,
+                Setting::Animations,
                 Setting::Mascot,
+                Setting::Mouse,
+            ],
+            Self::Statusline => vec![
+                Setting::StatuslineBridge,
+                Setting::StatuslineProvidersRow,
+                Setting::StatuslineDirection,
+                Setting::StatuslineStyle,
+                Setting::StatuslineShowReset,
+                Setting::StatuslineColor,
+                Setting::StatuslineTelemetry,
+                Setting::StatuslineTelemetryDetail,
+                Setting::StatuslineTelemetryStyle,
             ],
             Self::Quota => std::iter::once(Setting::AutoRefresh)
                 .chain(REFRESHED.map(Setting::Interval))
                 .collect(),
-            Self::Statusline => {
-                let mut rows = vec![
-                    Setting::StatuslineBridge,
-                    Setting::StatuslineDirection,
-                    Setting::StatuslineStyle,
-                    Setting::StatuslineColor,
-                    Setting::StatuslineShowReset,
-                    Setting::StatuslineTelemetry,
-                    Setting::StatuslineTelemetryDetail,
-                    Setting::StatuslineTelemetryStyle,
-                ];
-                rows.extend(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider));
-                rows.push(Setting::StatuslineAdvanced);
-                if statusline_advanced {
-                    rows.extend([
-                        Setting::StatuslineCompactDiagnostics,
-                        Setting::StatuslineCompactSavings,
-                        Setting::StatuslineCompactBreakEven,
-                    ]);
-                    rows.extend(TelemetryMetric::ALL.into_iter().flat_map(|metric| {
-                        [
-                            Setting::StatuslineMetricEnabled(metric),
-                            Setting::StatuslineMetricStyle(metric),
-                        ]
-                    }));
-                }
-                rows
-            }
-            Self::Autocompact => {
-                let mut rows = vec![
-                    Setting::Autocompact,
-                    Setting::AutocompactPreset,
-                    Setting::AutocompactCalibrationType,
-                    Setting::AutocompactCalibrationInterval,
-                    Setting::AutocompactCalibrate,
-                    Setting::ModelSelect,
-                    Setting::AutocompactPreview,
-                    Setting::AutocompactAdvanced,
-                ];
-                if autocompact_advanced {
-                    rows.extend([
-                        Setting::AutocompactHideDefer,
-                        Setting::TelemetryPanel,
-                        Setting::AutocompactTtl,
-                        Setting::AutocompactWarmMargin,
-                        Setting::AutocompactColdMargin,
-                        Setting::AutocompactHorizon,
-                    ]);
-                    rows.extend(REFRESHED.map(Setting::AutocompactProvider));
-                    rows.extend(
-                        (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
-                            .map(Setting::AutocompactAccount),
-                    );
-                    rows.extend([
-                        Setting::ModelMode,
-                        Setting::ModelContextWindow,
-                        Setting::ModelCliff,
-                        Setting::ModelLongContextInputMult,
-                        Setting::ModelLongContextOutputMult,
-                        Setting::ModelTtl,
-                        Setting::ModelMinCache,
-                        Setting::ModelReadWeight,
-                        Setting::ModelWriteWeight,
-                        Setting::ModelOutputWeight,
-                        Setting::ModelInputUsd,
-                        Setting::ModelOutputUsd,
-                        Setting::ModelWarmMargin,
-                        Setting::ModelColdMargin,
-                        Setting::ModelHorizon,
-                        Setting::ModelReset,
-                    ]);
-                }
-                rows
-            }
-            Self::Updates => vec![
-                Setting::UpdateCheck,
-                Setting::UpdateChannel,
-                Setting::TelemetryShare,
+            Self::Autocompact => vec![
+                Setting::Autocompact,
+                Setting::AutocompactPreset,
+                Setting::AutocompactCalibrationType,
+                Setting::AutocompactCalibrationInterval,
+                Setting::ModelSelect,
+                Setting::AutocompactActionsRow,
             ],
             Self::Routing => vec![Setting::DefaultPolicy],
+            Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
+            Self::Updates => vec![Setting::UpdateCheck, Setting::UpdateChannel],
+            Self::Advanced => {
+                let mut rows = vec![
+                    Setting::StatuslineCompactDiagnostics,
+                    Setting::StatuslineCompactSavings,
+                    Setting::StatuslineCompactBreakEven,
+                ];
+                rows.extend(TelemetryMetric::ALL.map(Setting::StatuslineMetricRow));
+                rows.extend([
+                    Setting::AutocompactHideDefer,
+                    Setting::TelemetryPanel,
+                    Setting::AutocompactTtl,
+                    Setting::AutocompactWarmMargin,
+                    Setting::AutocompactColdMargin,
+                    Setting::AutocompactHorizon,
+                ]);
+                rows.extend(REFRESHED.map(Setting::AutocompactProvider));
+                rows.extend(
+                    (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
+                        .map(Setting::AutocompactAccount),
+                );
+                rows.extend([
+                    Setting::ModelMode,
+                    Setting::ModelContextWindow,
+                    Setting::ModelCliff,
+                    Setting::ModelLongContextInputMult,
+                    Setting::ModelLongContextOutputMult,
+                    Setting::ModelTtl,
+                    Setting::ModelMinCache,
+                    Setting::ModelReadWeight,
+                    Setting::ModelWriteWeight,
+                    Setting::ModelOutputWeight,
+                    Setting::ModelInputUsd,
+                    Setting::ModelOutputUsd,
+                    Setting::ModelWarmMargin,
+                    Setting::ModelColdMargin,
+                    Setting::ModelHorizon,
+                    Setting::ModelReset,
+                ]);
+                rows
+            }
         }
     }
 }
 
-/// A line of a tab.
+/// Which pane has keyboard focus in Settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SettingsPane {
+    Categories,
+    #[default]
+    Items,
+}
+
+/// Maximum number of choices edited inline without opening a list on `Enter`.
+const LONG_LIST_THRESHOLD: usize = 4;
+
+/// A selectable row inside a settings category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     DefaultPolicy,
@@ -582,9 +571,7 @@ pub(super) enum Setting {
     AutocompactPreset,
     AutocompactCalibrationType,
     AutocompactCalibrationInterval,
-    AutocompactCalibrate,
-    AutocompactPreview,
-    AutocompactAdvanced,
+    AutocompactActionsRow,
     AutocompactHideDefer,
     AutocompactProvider(ProviderKind),
     AutocompactAccount(usize),
@@ -617,6 +604,7 @@ pub(super) enum Setting {
     AutoRefresh,
     Interval(ProviderKind),
     StatuslineBridge,
+    StatuslineProvidersRow,
     StatuslineDirection,
     StatuslineStyle,
     StatuslineColor,
@@ -624,16 +612,14 @@ pub(super) enum Setting {
     StatuslineTelemetry,
     StatuslineTelemetryDetail,
     StatuslineTelemetryStyle,
-    StatuslineAdvanced,
     StatuslineCompactDiagnostics,
     StatuslineCompactSavings,
     StatuslineCompactBreakEven,
-    StatuslineMetricEnabled(TelemetryMetric),
-    StatuslineMetricStyle(TelemetryMetric),
-    StatuslineProvider(ProviderKind),
+    StatuslineMetricRow(TelemetryMetric),
     UpdateCheck,
     UpdateChannel,
     TelemetryShare,
+    PrivacyActionsRow,
 }
 
 /// A value a setting can take, and whether it is the one in force.
@@ -679,72 +665,172 @@ fn interval_choices(now: &Preferences, provider: ProviderKind) -> Vec<Choice> {
 }
 
 impl Setting {
-    fn name(self, now: Option<&Preferences>) -> String {
+    /// Section heading printed above this row inside its category.
+    pub(super) const fn group(self) -> &'static str {
         match self {
-            Self::DefaultPolicy => "default policy".to_owned(),
-            Self::Autocompact => "mode".to_owned(),
-            Self::AutocompactPreset => "preset".to_owned(),
-            Self::AutocompactCalibrationType => "calibration".to_owned(),
-            Self::AutocompactCalibrationInterval => "calibration interval".to_owned(),
-            Self::AutocompactCalibrate => "[auto-calibrate]".to_owned(),
-            Self::AutocompactPreview => "[view preview]".to_owned(),
-            Self::AutocompactAdvanced | Self::StatuslineAdvanced => "advanced".to_owned(),
-            Self::AutocompactHideDefer => "hide defer advice".to_owned(),
-            Self::AutocompactProvider(provider)
-            | Self::Interval(provider)
-            | Self::StatuslineProvider(provider) => {
-                format!("  {provider}")
-            }
-            Self::AutocompactAccount(index) => now
-                .and_then(|prefs| prefs.autocompact_accounts.get(index))
-                .map_or_else(|| "  account".to_owned(), |id| format!("  {id}")),
-            Self::AutocompactTtl => "cache ttl".to_owned(),
-            Self::AutocompactWarmMargin => "warm min savings".to_owned(),
-            Self::AutocompactColdMargin => "cold min savings".to_owned(),
-            Self::AutocompactHorizon => "payback horizon".to_owned(),
-            Self::ModelSelect => "model profile".to_owned(),
-            Self::ModelMode => "  mode".to_owned(),
-            Self::ModelContextWindow => "  ctx window".to_owned(),
-            Self::ModelCliff => "  long-ctx cliff".to_owned(),
-            Self::ModelLongContextInputMult => "  long-ctx in mult".to_owned(),
-            Self::ModelLongContextOutputMult => "  long-ctx out mult".to_owned(),
-            Self::ModelTtl => "  cache ttl".to_owned(),
-            Self::ModelMinCache => "  min cache".to_owned(),
-            Self::ModelReadWeight => "  read mult".to_owned(),
-            Self::ModelWriteWeight => "  write mult".to_owned(),
-            Self::ModelOutputWeight => "  output mult".to_owned(),
-            Self::ModelInputUsd => "  input $/MTok".to_owned(),
-            Self::ModelOutputUsd => "  output $/MTok".to_owned(),
-            Self::ModelWarmMargin => "  warm min savings".to_owned(),
-            Self::ModelColdMargin => "  cold min savings".to_owned(),
-            Self::ModelHorizon => "  payback horizon".to_owned(),
-            Self::ModelReset => "  reset model".to_owned(),
-            Self::TelemetryPanel => "telemetry panel".to_owned(),
-            Self::Animations => "animations".to_owned(),
-            Self::Theme => "theme".to_owned(),
-            Self::Mouse => "mouse".to_owned(),
-            Self::Mascot => "armadillo".to_owned(),
-            Self::AutoRefresh => "dashboard refresh".to_owned(),
-            Self::StatuslineBridge => "enabled".to_owned(),
-            Self::StatuslineDirection => "direction".to_owned(),
-            Self::StatuslineStyle => "quota format".to_owned(),
-            Self::StatuslineColor => "color".to_owned(),
-            Self::StatuslineShowReset => "show reset".to_owned(),
-            Self::StatuslineTelemetry => "show telemetry".to_owned(),
-            Self::StatuslineTelemetryDetail => "telemetry detail".to_owned(),
-            Self::StatuslineTelemetryStyle => "telemetry format".to_owned(),
-            Self::StatuslineCompactDiagnostics => "compact diagnostics".to_owned(),
-            Self::StatuslineCompactSavings => "compact savings".to_owned(),
-            Self::StatuslineCompactBreakEven => "compact break-even".to_owned(),
-            Self::StatuslineMetricEnabled(metric) => format!("  {}", metric.label()),
-            Self::StatuslineMetricStyle(metric) => format!("  {} style", metric.label()),
-            Self::UpdateCheck => "check for updates".to_owned(),
-            Self::UpdateChannel => "update channel".to_owned(),
-            Self::TelemetryShare => "share quota telemetry".to_owned(),
+            Self::Theme | Self::Animations | Self::Mascot => "APPEARANCE",
+            Self::Mouse => "INPUT",
+            Self::StatuslineBridge | Self::StatuslineProvidersRow => "GENERAL",
+            Self::StatuslineDirection
+            | Self::StatuslineStyle
+            | Self::StatuslineShowReset
+            | Self::StatuslineColor => "QUOTA",
+            Self::StatuslineTelemetry
+            | Self::StatuslineTelemetryDetail
+            | Self::StatuslineTelemetryStyle => "SESSION SUMMARY",
+            Self::AutoRefresh | Self::Interval(_) => "DASHBOARD REFRESH",
+            Self::Autocompact
+            | Self::AutocompactPreset
+            | Self::AutocompactCalibrationType
+            | Self::AutocompactCalibrationInterval => "POLICY",
+            Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
+            Self::DefaultPolicy => "DEFAULT POLICY",
+            Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
+            Self::UpdateCheck | Self::UpdateChannel => "RELEASES",
+            Self::StatuslineCompactDiagnostics
+            | Self::StatuslineCompactSavings
+            | Self::StatuslineCompactBreakEven => "COMPACTION HINTS",
+            Self::StatuslineMetricRow(_) => "METRICS IN STATUS LINE",
+            Self::AutocompactHideDefer
+            | Self::TelemetryPanel
+            | Self::AutocompactTtl
+            | Self::AutocompactWarmMargin
+            | Self::AutocompactColdMargin
+            | Self::AutocompactHorizon
+            | Self::AutocompactProvider(_)
+            | Self::AutocompactAccount(_)
+            | Self::ModelMode
+            | Self::ModelContextWindow
+            | Self::ModelCliff
+            | Self::ModelLongContextInputMult
+            | Self::ModelLongContextOutputMult
+            | Self::ModelTtl
+            | Self::ModelMinCache
+            | Self::ModelReadWeight
+            | Self::ModelWriteWeight
+            | Self::ModelOutputWeight
+            | Self::ModelInputUsd
+            | Self::ModelOutputUsd
+            | Self::ModelWarmMargin
+            | Self::ModelColdMargin
+            | Self::ModelHorizon
+            | Self::ModelReset => "AUTOCOMPACT TUNING",
         }
     }
 
-    /// What the line says about itself under the list.
+    /// Whether this row renders as an inline `[x]` / `[ ]` boolean checkbox.
+    pub(super) const fn is_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::Mouse
+                | Self::AutoRefresh
+                | Self::StatuslineBridge
+                | Self::StatuslineShowReset
+                | Self::StatuslineTelemetry
+                | Self::StatuslineCompactDiagnostics
+                | Self::StatuslineCompactSavings
+                | Self::StatuslineCompactBreakEven
+                | Self::AutocompactHideDefer
+                | Self::TelemetryPanel
+                | Self::UpdateCheck
+                | Self::TelemetryShare
+        )
+    }
+
+    /// Current boolean value when [`Self::is_boolean`] is true.
+    pub(super) const fn bool_value(self, now: &Preferences) -> Option<bool> {
+        match self {
+            Self::Mouse => Some(now.mouse),
+            Self::AutoRefresh => Some(now.refresh.enabled),
+            Self::StatuslineBridge => Some(now.statusline.enabled),
+            Self::StatuslineShowReset => Some(now.statusline.show_reset),
+            Self::StatuslineTelemetry => Some(now.statusline.show_telemetry),
+            Self::StatuslineCompactDiagnostics => Some(now.statusline.show_compact_diagnostics),
+            Self::StatuslineCompactSavings => Some(now.statusline.show_compact_savings),
+            Self::StatuslineCompactBreakEven => Some(now.statusline.show_compact_break_even),
+            Self::AutocompactHideDefer => Some(now.autocompact.hide_defer_advice),
+            Self::TelemetryPanel => Some(now.telemetry_panel),
+            Self::UpdateCheck => Some(now.update_check),
+            Self::TelemetryShare => Some(now.telemetry_share),
+            _ => None,
+        }
+    }
+
+    /// Short muted helper text displayed to the right of select enum values.
+    pub(super) fn inline_note(self, now: &Preferences) -> Option<&'static str> {
+        match self {
+            Self::StatuslineDirection => Some("(left / used)"),
+            Self::StatuslineTelemetryDetail => Some(match now.statusline.telemetry_detail {
+                StatuslineTelemetryDetail::Compact => "cache, context",
+                StatuslineTelemetryDetail::Standard => "cache, context + window",
+                StatuslineTelemetryDetail::Full => "cache, context, turns, cost",
+            }),
+            _ => None,
+        }
+    }
+
+    fn name(self, now: Option<&Preferences>) -> String {
+        match self {
+            Self::DefaultPolicy => "Default policy".to_owned(),
+            Self::Autocompact => "Mode".to_owned(),
+            Self::AutocompactPreset => "Preset".to_owned(),
+            Self::AutocompactCalibrationType => "Calibration".to_owned(),
+            Self::AutocompactCalibrationInterval => "Calibration interval".to_owned(),
+            Self::AutocompactActionsRow | Self::PrivacyActionsRow => String::new(),
+            Self::AutocompactHideDefer => "Hide defer advice".to_owned(),
+            Self::AutocompactProvider(provider) | Self::Interval(provider) => {
+                format!("{provider}")
+            }
+            Self::AutocompactAccount(index) => now
+                .and_then(|prefs| prefs.autocompact_accounts.get(index))
+                .map_or_else(|| "account".to_owned(), ToString::to_string),
+            Self::AutocompactTtl => "Cache TTL".to_owned(),
+            Self::AutocompactWarmMargin => "Warm min savings".to_owned(),
+            Self::AutocompactColdMargin => "Cold min savings".to_owned(),
+            Self::AutocompactHorizon => "Payback horizon".to_owned(),
+            Self::ModelSelect => "Model profile".to_owned(),
+            Self::ModelMode => "Model mode".to_owned(),
+            Self::ModelContextWindow => "Context window".to_owned(),
+            Self::ModelCliff => "Long-context cliff".to_owned(),
+            Self::ModelLongContextInputMult => "Long-ctx in mult".to_owned(),
+            Self::ModelLongContextOutputMult => "Long-ctx out mult".to_owned(),
+            Self::ModelTtl => "Model cache TTL".to_owned(),
+            Self::ModelMinCache => "Min cache tokens".to_owned(),
+            Self::ModelReadWeight => "Cache read mult".to_owned(),
+            Self::ModelWriteWeight => "Cache write mult".to_owned(),
+            Self::ModelOutputWeight => "Output mult".to_owned(),
+            Self::ModelInputUsd => "Input $/MTok".to_owned(),
+            Self::ModelOutputUsd => "Output $/MTok".to_owned(),
+            Self::ModelWarmMargin => "Model warm savings".to_owned(),
+            Self::ModelColdMargin => "Model cold savings".to_owned(),
+            Self::ModelHorizon => "Model horizon".to_owned(),
+            Self::ModelReset => "Reset model".to_owned(),
+            Self::TelemetryPanel => "Account stats panel".to_owned(),
+            Self::Animations => "Animations".to_owned(),
+            Self::Theme => "Theme".to_owned(),
+            Self::Mouse => "Mouse".to_owned(),
+            Self::Mascot => "Mascot".to_owned(),
+            Self::AutoRefresh => "Refresh while open".to_owned(),
+            Self::StatuslineBridge => "Show status line".to_owned(),
+            Self::StatuslineProvidersRow => "Show for".to_owned(),
+            Self::StatuslineDirection => "Count".to_owned(),
+            Self::StatuslineStyle => "Format".to_owned(),
+            Self::StatuslineColor => "Color".to_owned(),
+            Self::StatuslineShowReset => "Show reset time".to_owned(),
+            Self::StatuslineTelemetry => "Show summary".to_owned(),
+            Self::StatuslineTelemetryDetail => "Detail".to_owned(),
+            Self::StatuslineTelemetryStyle => "Summary format".to_owned(),
+            Self::StatuslineCompactDiagnostics => "Diagnostics".to_owned(),
+            Self::StatuslineCompactSavings => "Savings estimate".to_owned(),
+            Self::StatuslineCompactBreakEven => "Break-even point".to_owned(),
+            Self::StatuslineMetricRow(metric) => metric_plain_name(metric).to_owned(),
+            Self::UpdateCheck => "Check for updates".to_owned(),
+            Self::UpdateChannel => "Release channel".to_owned(),
+            Self::TelemetryShare => "Share quota telemetry".to_owned(),
+        }
+    }
+
+    /// What the line says about itself in the bottom description pane.
     #[allow(clippy::too_many_lines)]
     fn hint(self, now: Option<&Preferences>) -> &'static str {
         match self {
@@ -783,23 +869,17 @@ impl Setting {
             Self::AutocompactCalibrationInterval => {
                 "Minimum elapsed time between periodic automatic calibrations."
             }
-            Self::AutocompactCalibrate => {
-                "Preview exact per-model trigger and mode changes from local logs before saving."
-            }
-            Self::AutocompactPreview => {
-                "Open simulated 40-turn context and estimated cost charts comparing compaction vs no compaction."
-            }
-            Self::AutocompactAdvanced => {
-                "Show or hide manual cache TTL, savings margins, payback turns, and per-model overrides."
+            Self::AutocompactActionsRow => {
+                "Auto-calibrate previews per-model triggers before saving; View preview opens the 40-turn forecast."
             }
             Self::AutocompactHideDefer => {
-                "Hide 'keep going' (defer) tips in telemetry; show advice only when compacting saves estimated cost."
+                "Hide 'keep going' tips in Usage; show advice only when compacting saves estimated cost."
             }
             Self::AutocompactProvider(_) => {
-                "Per-provider autocompact override (inherit uses the default mode)."
+                "Per-provider autocompact override (default uses the global mode)."
             }
             Self::AutocompactAccount(_) => {
-                "Per-account autocompact override (inherit uses the provider or default mode)."
+                "Per-account autocompact override (default uses the provider or global mode)."
             }
             Self::AutocompactTtl => {
                 "Prompt-cache lifetime (TTL) used to distinguish warm cache hits from expired cold cache."
@@ -814,10 +894,10 @@ impl Setting {
                 "Turns ahead to amortize compaction overhead when estimating whether compacting pays off."
             }
             Self::ModelSelect => {
-                "Choose which <provider>/<model> profile to inspect or override below."
+                "Choose which <provider>/<model> profile to preview or tune (advanced overrides live under Advanced)."
             }
             Self::ModelMode => {
-                "Per-model autocompact mode override (inherit uses account, provider, or global mode)."
+                "Per-model autocompact mode override (default uses account, provider, or global mode)."
             }
             Self::ModelContextWindow => "Maximum context window size for the selected model.",
             Self::ModelCliff => "Token threshold where long-context pricing kicks in (if any).",
@@ -842,77 +922,82 @@ impl Setting {
                 "Clear manual overrides for this model and restore researched defaults."
             }
             Self::TelemetryPanel => {
-                "Show the side-by-side telemetry panel next to quota in Account Details."
+                "Show the side-by-side usage summary panel next to quota in Account Details."
             }
-            Self::Animations => "auto reduces them over SSH.",
+            Self::Animations => "Auto reduces motion over SSH.",
             Self::Theme => {
-                "auto uses your terminal's native background; dark and light paint the Mata palette."
+                "Auto picks a theme from the terminal background; dark and light paint the Mata palette."
             }
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
-            Self::Mascot => "Use text only where the drawing does not render well.",
+            Self::Mascot => "Use text only where the armadillo drawing does not render well.",
             Self::AutoRefresh => {
-                "Auto-probe while the dashboard is open (dashboard only). For background probes when closed, use /setup."
+                "Auto-probe while the dashboard is open. For background probes when closed, use /setup."
             }
             Self::Interval(_) => {
-                "Dashboard-only cadence while the dashboard is open (not the systemd timer). Too frequent may rate-limit."
+                "Dashboard-only cadence while open (not the systemd timer). Too frequent may rate-limit."
             }
             Self::StatuslineBridge => {
                 "Shows account and quota in launched sessions; records quota without extra polling."
             }
-            Self::StatuslineDirection => "Show quota remaining until limit or quota already used.",
+            Self::StatuslineProvidersRow => {
+                "Choose which providers get toly's status line. Use ←→ to pick a provider and space to toggle."
+            }
+            Self::StatuslineDirection => "Show quota left until limit or quota already used.",
             Self::StatuslineStyle => "How each quota window is drawn in the status line.",
             Self::StatuslineColor => {
-                "mascot uses each session's armadillo coat; theme follows CLI colors."
+                "Mascot uses each session's armadillo coat; theme follows CLI colors."
             }
             Self::StatuslineShowReset => "Include the time until the quota window resets.",
             Self::StatuslineTelemetry => {
-                "Append live cache and context telemetry from the active session."
+                "Append live cache and context summary from the active session."
             }
             Self::StatuslineTelemetryDetail => {
-                "Session summary detail: compact (cache/context), standard (+window size), or full (+turns/cost)."
+                "Summary detail: compact (cache, context), standard (+window size), or full (+turns, cost)."
             }
             Self::StatuslineTelemetryStyle => {
-                "Format for telemetry meters (inherit follows quota format)."
-            }
-            Self::StatuslineAdvanced => {
-                "Show or hide advanced compaction diagnostics, savings, break-even, and per-metric overrides."
+                "Format for summary meters (default follows the quota format)."
             }
             Self::StatuslineCompactDiagnostics => {
-                "Opt-in: show cache state and why compaction advice was suppressed."
+                "Show cache state and explain why compaction advice was suppressed."
             }
             Self::StatuslineCompactSavings => {
-                "Opt-in: show estimated compaction savings (~USD or ~eq tokens; never guaranteed)."
+                "Append estimated compaction savings (~USD or ~eq tokens; never guaranteed)."
             }
             Self::StatuslineCompactBreakEven => {
-                "Opt-in: show estimated break-even turns alongside compaction advice."
+                "Append estimated break-even turns alongside compaction advice."
             }
-            Self::StatuslineMetricEnabled(metric) => match metric {
-                TelemetryMetric::Hit => "Override cache hit % visibility in the status bar.",
-                TelemetryMetric::Ctx => "Override context occupancy visibility in the status bar.",
-                TelemetryMetric::Tokens => {
-                    "Opt-in: show read/write/new/out token breakdown in the status bar."
+            Self::StatuslineMetricRow(metric) => match metric {
+                TelemetryMetric::Hit => {
+                    "Cache hit % visibility and style. ←→/space changes column; enter switches shown/style."
                 }
-                TelemetryMetric::Cost => "Override session USD cost visibility in the status bar.",
+                TelemetryMetric::Ctx => {
+                    "Context window visibility and style. ←→/space changes column; enter switches shown/style."
+                }
+                TelemetryMetric::Tokens => {
+                    "Token breakdown (read/write/new/out). ←→/space changes column; enter switches shown/style."
+                }
+                TelemetryMetric::Cost => {
+                    "Reported session cost visibility and style. ←→/space changes column; enter switches shown/style."
+                }
                 TelemetryMetric::Ttft => {
-                    "Opt-in: show average TTFT latency diagnostic in the status bar."
+                    "Average first-token latency diagnostic. ←→/space changes column; enter switches shown/style."
                 }
                 TelemetryMetric::Turns => {
-                    "Override turn and compaction counts visibility in the status bar."
+                    "Turn and compaction counts. ←→/space changes column; enter switches shown/style."
                 }
                 TelemetryMetric::CompactWarning => {
-                    "Override plain compaction advice visibility in the status bar."
+                    "Compaction hint visibility and style. ←→/space changes column; enter switches shown/style."
                 }
             },
-            Self::StatuslineMetricStyle(_) => {
-                "Visual style override for this specific status bar metric."
-            }
-            Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
-            Self::UpdateCheck => "Applies the next time toly starts.",
+            Self::UpdateCheck => "Check for newer toly releases in the background once per day.",
             Self::UpdateChannel => {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
             Self::TelemetryShare => {
-                "Opt-in: send anonymized numeric quota-drop samples to the telemetry server (no IDs, paths, or prompts)."
+                "Opt-in: share anonymous numeric quota drops so community quota weights stay accurate."
+            }
+            Self::PrivacyActionsRow => {
+                "Inspect the exact fields included in shared samples or open your local usage ledger."
             }
         }
     }
@@ -941,9 +1026,10 @@ impl Setting {
             | Self::AutocompactColdMargin
             | Self::AutocompactHorizon
             | Self::TelemetryPanel => autocompact_choices(self, now),
-            Self::AutocompactCalibrate
-            | Self::AutocompactPreview
-            | Self::AutocompactAdvanced
+            Self::AutocompactActionsRow
+            | Self::PrivacyActionsRow
+            | Self::StatuslineProvidersRow
+            | Self::StatuslineMetricRow(_)
             | Self::ModelSelect
             | Self::ModelMode
             | Self::ModelContextWindow
@@ -960,8 +1046,7 @@ impl Setting {
             | Self::ModelWarmMargin
             | Self::ModelColdMargin
             | Self::ModelHorizon
-            | Self::ModelReset
-            | Self::StatuslineAdvanced => Vec::new(),
+            | Self::ModelReset => Vec::new(),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
                 ("full", AnimationSetting::Full),
@@ -1014,10 +1099,7 @@ impl Setting {
             | Self::StatuslineTelemetryStyle
             | Self::StatuslineCompactDiagnostics
             | Self::StatuslineCompactSavings
-            | Self::StatuslineCompactBreakEven
-            | Self::StatuslineMetricEnabled(_)
-            | Self::StatuslineMetricStyle(_)
-            | Self::StatuslineProvider(_) => statusline_choices(self, now),
+            | Self::StatuslineCompactBreakEven => statusline_choices(self, now),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
             Self::UpdateChannel => choice_list(
                 &[UpdateChannel::Stable, UpdateChannel::Preview],
@@ -1029,6 +1111,30 @@ impl Setting {
     }
 }
 
+/// Plain-language display name for each status-line metric row in Advanced.
+const fn metric_plain_name(metric: TelemetryMetric) -> &'static str {
+    match metric {
+        TelemetryMetric::Hit => "Cache hits",
+        TelemetryMetric::Ctx => "Context used",
+        TelemetryMetric::Tokens => "Token breakdown",
+        TelemetryMetric::Cost => "Cost",
+        TelemetryMetric::Ttft => "First-token latency",
+        TelemetryMetric::Turns => "Turns",
+        TelemetryMetric::CompactWarning => "Compaction hint",
+    }
+}
+
+/// Plain-language label for a [`StatuslineTelemetryStyle`] (`default` instead of `inherit`).
+const fn telemetry_style_label(style: StatuslineTelemetryStyle) -> &'static str {
+    match style {
+        StatuslineTelemetryStyle::Inherit => "default",
+        StatuslineTelemetryStyle::Percent => "percent",
+        StatuslineTelemetryStyle::Ascii => "ascii",
+        StatuslineTelemetryStyle::Blocks => "blocks",
+        StatuslineTelemetryStyle::Compact => "compact",
+    }
+}
+
 /// Choices of a status line appearance setting.
 #[allow(clippy::too_many_lines)]
 fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
@@ -1036,11 +1142,18 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         Setting::StatuslineBridge => {
             switch(now.statusline.enabled, PreferenceChange::StatuslineBridge)
         }
-        Setting::StatuslineDirection => choice_list(
-            &[StatuslineDirection::Remaining, StatuslineDirection::Used],
-            now.statusline.direction,
-            PreferenceChange::StatuslineDirection,
-        ),
+        Setting::StatuslineDirection => [
+            ("left", StatuslineDirection::Remaining),
+            ("used", StatuslineDirection::Used),
+        ]
+        .map(|(label, value)| {
+            (
+                label.to_owned(),
+                PreferenceChange::StatuslineDirection(value),
+                value == now.statusline.direction,
+            )
+        })
+        .to_vec(),
         Setting::StatuslineStyle => choice_list(
             &[
                 StatuslineStyle::Percent,
@@ -1078,17 +1191,22 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.statusline.telemetry_detail,
             PreferenceChange::StatuslineTelemetryDetail,
         ),
-        Setting::StatuslineTelemetryStyle => choice_list(
-            &[
-                StatuslineTelemetryStyle::Inherit,
-                StatuslineTelemetryStyle::Percent,
-                StatuslineTelemetryStyle::Ascii,
-                StatuslineTelemetryStyle::Blocks,
-                StatuslineTelemetryStyle::Compact,
-            ],
-            now.statusline.telemetry_style,
-            PreferenceChange::StatuslineTelemetryStyle,
-        ),
+        Setting::StatuslineTelemetryStyle => [
+            StatuslineTelemetryStyle::Inherit,
+            StatuslineTelemetryStyle::Percent,
+            StatuslineTelemetryStyle::Ascii,
+            StatuslineTelemetryStyle::Blocks,
+            StatuslineTelemetryStyle::Compact,
+        ]
+        .into_iter()
+        .map(|value| {
+            (
+                telemetry_style_label(value).to_owned(),
+                PreferenceChange::StatuslineTelemetryStyle(value),
+                value == now.statusline.telemetry_style,
+            )
+        })
+        .collect(),
         Setting::StatuslineCompactDiagnostics => switch(
             now.statusline.show_compact_diagnostics,
             PreferenceChange::StatuslineCompactDiagnostics,
@@ -1101,48 +1219,19 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.statusline.show_compact_break_even,
             PreferenceChange::StatuslineCompactBreakEven,
         ),
-        Setting::StatuslineMetricEnabled(metric) => statusline_metric_enabled_choices(metric, now),
-        Setting::StatuslineMetricStyle(metric) => {
-            let current = now.statusline.telemetry_metrics.get(metric).style;
-            [
-                StatuslineTelemetryStyle::Inherit,
-                StatuslineTelemetryStyle::Percent,
-                StatuslineTelemetryStyle::Ascii,
-                StatuslineTelemetryStyle::Blocks,
-                StatuslineTelemetryStyle::Compact,
-            ]
-            .into_iter()
-            .map(|value| {
-                (
-                    value.to_string(),
-                    PreferenceChange::StatuslineMetricStyle(metric, value),
-                    value == current,
-                )
-            })
-            .collect()
-        }
-        Setting::StatuslineProvider(provider) => {
-            let enabled = now.statusline.providers.enabled_for(provider);
-            [true, false]
-                .map(|value| {
-                    (
-                        on_or_off(value).to_owned(),
-                        PreferenceChange::StatuslineProvider(provider, value),
-                        value == enabled,
-                    )
-                })
-                .to_vec()
-        }
         _ => Vec::new(),
     }
 }
 
-/// Choices for toggling one per-metric visibility override.
-fn statusline_metric_enabled_choices(metric: TelemetryMetric, now: &Preferences) -> Vec<Choice> {
+/// Choices for toggling one per-metric visibility override (plain language: `default (off)`).
+pub(super) fn statusline_metric_enabled_choices(
+    metric: TelemetryMetric,
+    now: &Preferences,
+) -> Vec<Choice> {
     let enabled = now.statusline.telemetry_metrics.get(metric).enabled;
     let inherited = now.statusline.inherited_metric_enabled(metric);
     [
-        (format!("inherit ({})", on_or_off(inherited)), None),
+        (format!("default ({})", on_or_off(inherited)), None),
         ("on".to_owned(), Some(true)),
         ("off".to_owned(), Some(false)),
     ]
@@ -1152,6 +1241,30 @@ fn statusline_metric_enabled_choices(metric: TelemetryMetric, now: &Preferences)
             label,
             PreferenceChange::StatuslineMetricEnabled(metric, value),
             value == enabled,
+        )
+    })
+    .collect()
+}
+
+/// Choices for one per-metric style override (plain language: `default` instead of `inherit`).
+pub(super) fn statusline_metric_style_choices(
+    metric: TelemetryMetric,
+    now: &Preferences,
+) -> Vec<Choice> {
+    let current = now.statusline.telemetry_metrics.get(metric).style;
+    [
+        StatuslineTelemetryStyle::Inherit,
+        StatuslineTelemetryStyle::Percent,
+        StatuslineTelemetryStyle::Ascii,
+        StatuslineTelemetryStyle::Blocks,
+        StatuslineTelemetryStyle::Compact,
+    ]
+    .into_iter()
+    .map(|value| {
+        (
+            telemetry_style_label(value).to_owned(),
+            PreferenceChange::StatuslineMetricStyle(metric, value),
+            value == current,
         )
     })
     .collect()
@@ -1237,7 +1350,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             .collect(),
         Setting::AutocompactProvider(provider) => {
             let stored = now.autocompact.providers.get(&provider).copied();
-            autocompact_mode_choices("inherit".to_owned(), stored, |value| {
+            autocompact_mode_choices("default".to_owned(), stored, |value| {
                 PreferenceChange::AutocompactProvider(provider, value)
             })
         }
@@ -1246,7 +1359,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
                 return Vec::new();
             };
             let stored = now.autocompact.accounts.get(account).copied();
-            autocompact_mode_choices("inherit".to_owned(), stored, |value| {
+            autocompact_mode_choices("default".to_owned(), stored, |value| {
                 PreferenceChange::AutocompactAccount(account.clone(), value)
             })
         }
@@ -1413,7 +1526,7 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
     };
     match setting {
         Setting::ModelMode => {
-            autocompact_mode_choices("inherit".to_owned(), ovr.and_then(|o| o.mode), |v| {
+            autocompact_mode_choices("default".to_owned(), ovr.and_then(|o| o.mode), |v| {
                 PreferenceChange::ModelMode(key.clone(), v)
             })
         }
@@ -1545,7 +1658,7 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
 
 /// The open list of values of one setting.
 #[derive(Debug, Clone)]
-struct Chooser {
+pub(super) struct Chooser {
     setting: Setting,
     choices: Vec<Choice>,
     cursor: usize,
@@ -1560,9 +1673,10 @@ pub(super) enum SettingsEffect {
     Quit,
     Save(PreferenceChange),
     CalibrateAutocompact(AutocompactPreset),
+    /// Open the Usage (telemetry) screen to inspect the local ledger.
+    OpenTelemetry,
 }
 
-/// Chart layout shown inside the full-size BRT forecast modal.
 /// Unsaved calibration consequences modal state.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CalibrationPreviewState {
@@ -1570,25 +1684,34 @@ pub(super) struct CalibrationPreviewState {
     pub(super) confirm: bool,
 }
 
+/// Active modal or overlay on top of the Settings screen.
+#[derive(Debug, Clone, Default)]
+pub(super) enum SettingsOverlay {
+    #[default]
+    None,
+    Help,
+    PreviewModal,
+    PrivacyInfo,
+    CalibrationPreview(CalibrationPreviewState),
+    Chooser(Chooser),
+}
+
 /// Page step when scrolling the calibration preview modal.
 const CALIBRATION_PREVIEW_PAGE: usize = 6;
 
 /// What the user has chosen on the settings screen.
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
 pub(super) struct SettingsState {
     /// Absent until it is read, or when it cannot be.
     preferences: Option<Preferences>,
     tab: Tab,
+    pane: SettingsPane,
     line: usize,
+    /// Focused sub-element inside compound rows (provider checkbox, button, or metric column).
+    sub_cursor: usize,
     model_cursor: usize,
-    statusline_advanced: bool,
-    autocompact_advanced: bool,
-    preview_modal: bool,
-    calibration_preview: Option<CalibrationPreviewState>,
     calibration_max_scroll: Cell<Option<usize>>,
-    chooser: Option<Chooser>,
-    help: bool,
+    overlay: SettingsOverlay,
     notice: Option<String>,
 }
 
@@ -1606,25 +1729,18 @@ impl SettingsState {
         *self = Self::default();
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        !matches!(self.overlay, SettingsOverlay::None)
+    }
+
     pub(super) fn show(&mut self, preferences: Preferences) {
-        let len = self
-            .tab
-            .lines_for(
-                Some(&preferences),
-                self.statusline_advanced,
-                self.autocompact_advanced,
-            )
-            .len();
+        let len = self.tab.lines(Some(&preferences)).len();
         self.line = self.line.min(len.saturating_sub(1));
         self.preferences = Some(preferences);
     }
 
     pub(super) fn visible_settings(&self) -> Vec<Setting> {
-        self.tab.lines_for(
-            self.preferences.as_ref(),
-            self.statusline_advanced,
-            self.autocompact_advanced,
-        )
+        self.tab.lines(self.preferences.as_ref())
     }
 
     const fn is_model_setting(setting: Setting) -> bool {
@@ -1661,23 +1777,21 @@ impl SettingsState {
             Setting::AutocompactPreset
             | Setting::AutocompactCalibrationType
             | Setting::AutocompactCalibrationInterval
-            | Setting::AutocompactCalibrate
             | Setting::AutocompactHideDefer
             | Setting::AutocompactTtl
             | Setting::AutocompactWarmMargin
             | Setting::AutocompactColdMargin
             | Setting::AutocompactHorizon => now.autocompact.mode == AutocompactMode::Native,
-            Setting::StatuslineDirection
+            Setting::StatuslineProvidersRow
+            | Setting::StatuslineDirection
             | Setting::StatuslineStyle
             | Setting::StatuslineColor
             | Setting::StatuslineShowReset
             | Setting::StatuslineTelemetry
-            | Setting::StatuslineProvider(_)
             | Setting::StatuslineCompactDiagnostics
             | Setting::StatuslineCompactSavings
             | Setting::StatuslineCompactBreakEven
-            | Setting::StatuslineMetricEnabled(_)
-            | Setting::StatuslineMetricStyle(_) => !now.statusline.enabled,
+            | Setting::StatuslineMetricRow(_) => !now.statusline.enabled,
             Setting::StatuslineTelemetryDetail | Setting::StatuslineTelemetryStyle => {
                 !now.statusline.enabled || !now.statusline.show_telemetry
             }
@@ -1698,7 +1812,7 @@ impl SettingsState {
     pub(super) fn preview_autocompact(&self, now: &Preferences) -> (String, AutocompactSettings) {
         let mut model_key = self.selected_model_key(now);
         let mut preview = now.autocompact.clone();
-        if let Some(chooser) = &self.chooser {
+        if let SettingsOverlay::Chooser(chooser) = &self.overlay {
             if chooser.setting == Setting::ModelSelect {
                 let models = known_models(now);
                 if let Some(key) = models.get(chooser.cursor) {
@@ -1716,54 +1830,30 @@ impl SettingsState {
         (model_key, preview)
     }
 
-    fn setting_value(&self, setting: Setting, now: &Preferences) -> String {
-        match setting {
-            Setting::AutocompactCalibrate => {
-                let count = now.calibration_reports.len();
-                if count > 0 {
-                    format!("{count} models")
-                } else {
-                    "run".to_owned()
-                }
-            }
-            Setting::AutocompactPreview => "open modal".to_owned(),
-            Setting::StatuslineAdvanced => {
-                if self.statusline_advanced {
-                    "▾ hide".to_owned()
-                } else {
-                    "▸ show".to_owned()
-                }
-            }
-            Setting::AutocompactAdvanced => {
-                if self.autocompact_advanced {
-                    "▾ hide".to_owned()
-                } else {
-                    "▸ show".to_owned()
-                }
-            }
-            _ => {
-                let choices = if Self::is_model_setting(setting) {
-                    let key = self.selected_model_key(now);
-                    model_choices(setting, now, &key)
-                } else {
-                    setting.choices(now)
-                };
-                choices
-                    .into_iter()
-                    .find_map(|(label, _, in_force)| in_force.then_some(label))
-                    .unwrap_or_default()
-            }
+    fn choices_for(&self, setting: Setting, now: &Preferences) -> Vec<Choice> {
+        if Self::is_model_setting(setting) {
+            let key = self.selected_model_key(now);
+            model_choices(setting, now, &key)
+        } else {
+            setting.choices(now)
         }
+    }
+
+    pub(super) fn setting_value(&self, setting: Setting, now: &Preferences) -> String {
+        self.choices_for(setting, now)
+            .into_iter()
+            .find_map(|(label, _, in_force)| in_force.then_some(label))
+            .unwrap_or_default()
     }
 
     fn handle_calibration_preview_key(&mut self, code: KeyCode) -> SettingsEffect {
         let max_scroll = self.calibration_max_scroll.get();
-        let Some(modal) = &mut self.calibration_preview else {
+        let SettingsOverlay::CalibrationPreview(modal) = &mut self.overlay else {
             return SettingsEffect::None;
         };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.calibration_preview = None;
+                self.overlay = SettingsOverlay::None;
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
                 modal.confirm = !modal.confirm;
@@ -1792,7 +1882,7 @@ impl SettingsState {
             }
             KeyCode::Enter => {
                 let confirm = modal.confirm;
-                self.calibration_preview = None;
+                self.overlay = SettingsOverlay::None;
                 if confirm && let Some(preferences) = &self.preferences {
                     return SettingsEffect::CalibrateAutocompact(preferences.autocompact.preset);
                 }
@@ -1803,7 +1893,7 @@ impl SettingsState {
     }
 
     fn handle_chooser_key(&mut self, code: KeyCode) -> SettingsEffect {
-        let Some(chooser) = &mut self.chooser else {
+        let SettingsOverlay::Chooser(chooser) = &mut self.overlay else {
             return SettingsEffect::None;
         };
         let count = chooser.choices.len();
@@ -1814,21 +1904,21 @@ impl SettingsState {
             KeyCode::Up | KeyCode::Char('k') => {
                 chooser.cursor = stepped(chooser.cursor, count, false);
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.chooser = None,
+            KeyCode::Esc | KeyCode::Char('q') => self.overlay = SettingsOverlay::None,
             KeyCode::Enter => {
                 let setting = chooser.setting;
+                let cursor = chooser.cursor;
                 if setting == Setting::ModelSelect {
-                    self.model_cursor = chooser.cursor;
-                    self.chooser = None;
+                    self.model_cursor = cursor;
+                    self.overlay = SettingsOverlay::None;
                     return SettingsEffect::None;
                 }
-                // Picking the value in force saves nothing.
                 let picked = chooser
                     .choices
-                    .get(chooser.cursor)
+                    .get(cursor)
                     .filter(|(.., in_force)| !in_force)
                     .map(|(_, change, _)| change.clone());
-                self.chooser = None;
+                self.overlay = SettingsOverlay::None;
                 if let Some(change) = picked {
                     return SettingsEffect::Save(change);
                 }
@@ -1836,6 +1926,33 @@ impl SettingsState {
             _ => {}
         }
         SettingsEffect::None
+    }
+
+    fn handle_preview_modal_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                self.overlay = SettingsOverlay::None;
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                let count = self
+                    .preferences
+                    .as_ref()
+                    .map_or(0, |prefs| known_models(prefs).len());
+                if count > 0 {
+                    self.model_cursor = stepped(self.model_cursor, count, true);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                let count = self
+                    .preferences
+                    .as_ref()
+                    .map_or(0, |prefs| known_models(prefs).len());
+                if count > 0 {
+                    self.model_cursor = stepped(self.model_cursor, count, false);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Handles one key.
@@ -1848,69 +1965,199 @@ impl SettingsState {
             };
         }
         let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
-        if self.help {
-            self.help = !(closes || code == KeyCode::Char('?'));
-            return SettingsEffect::None;
-        }
-        if self.preview_modal {
-            match code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => self.preview_modal = false,
-                KeyCode::Right | KeyCode::Char('l') => {
-                    let count = self
-                        .preferences
-                        .as_ref()
-                        .map_or(0, |prefs| known_models(prefs).len());
-                    if count > 0 {
-                        self.model_cursor = stepped(self.model_cursor, count, true);
-                    }
+        match &self.overlay {
+            SettingsOverlay::Help => {
+                if closes || code == KeyCode::Char('?') {
+                    self.overlay = SettingsOverlay::None;
                 }
-                KeyCode::Left | KeyCode::Char('h') => {
-                    let count = self
-                        .preferences
-                        .as_ref()
-                        .map_or(0, |prefs| known_models(prefs).len());
-                    if count > 0 {
-                        self.model_cursor = stepped(self.model_cursor, count, false);
-                    }
-                }
-                _ => {}
+                return SettingsEffect::None;
             }
-            return SettingsEffect::None;
-        }
-        if self.calibration_preview.is_some() {
-            return self.handle_calibration_preview_key(code);
-        }
-        if self.chooser.is_some() {
-            return self.handle_chooser_key(code);
+            SettingsOverlay::PrivacyInfo => {
+                if closes || code == KeyCode::Enter {
+                    self.overlay = SettingsOverlay::None;
+                }
+                return SettingsEffect::None;
+            }
+            SettingsOverlay::PreviewModal => {
+                self.handle_preview_modal_key(code);
+                return SettingsEffect::None;
+            }
+            SettingsOverlay::CalibrationPreview(_) => {
+                return self.handle_calibration_preview_key(code);
+            }
+            SettingsOverlay::Chooser(_) => return self.handle_chooser_key(code),
+            SettingsOverlay::None => {}
         }
         if closes {
             return SettingsEffect::Back;
         }
+        if code == KeyCode::Char('?') {
+            self.overlay = SettingsOverlay::Help;
+            return SettingsEffect::None;
+        }
+        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
+            self.pane = match self.pane {
+                SettingsPane::Categories => SettingsPane::Items,
+                SettingsPane::Items => SettingsPane::Categories,
+            };
+            self.notice = None;
+            return SettingsEffect::None;
+        }
+        match self.pane {
+            SettingsPane::Categories => self.handle_category_key(code),
+            SettingsPane::Items => self.handle_item_key(code),
+        }
+    }
+
+    fn handle_category_key(&mut self, code: KeyCode) -> SettingsEffect {
         match code {
-            KeyCode::Char('?') => self.help = true,
-            KeyCode::Tab | KeyCode::Right => self.switch_tab(true),
-            KeyCode::BackTab | KeyCode::Left => self.switch_tab(false),
+            KeyCode::Down | KeyCode::Char('j') => self.switch_tab(true),
+            KeyCode::Up | KeyCode::Char('k') => self.switch_tab(false),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                self.pane = SettingsPane::Items;
+            }
+            _ => {}
+        }
+        SettingsEffect::None
+    }
+
+    fn handle_item_key(&mut self, code: KeyCode) -> SettingsEffect {
+        match code {
             KeyCode::Down | KeyCode::Char('j') => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, true);
+                self.sub_cursor = 0;
+                SettingsEffect::None
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, false);
+                self.sub_cursor = 0;
+                SettingsEffect::None
             }
-            KeyCode::Enter => return self.activate_selected(),
-            _ => {}
+            KeyCode::Left | KeyCode::Char('h') => self.step_selected(false),
+            KeyCode::Right | KeyCode::Char('l') => self.step_selected(true),
+            KeyCode::Char(' ') => self.toggle_selected(),
+            KeyCode::Char('s') => {
+                if matches!(
+                    self.visible_settings().get(self.line),
+                    Some(Setting::StatuslineMetricRow(_))
+                ) {
+                    self.sub_cursor = (self.sub_cursor + 1) % 2;
+                }
+                SettingsEffect::None
+            }
+            KeyCode::Enter => self.activate_selected(),
+            _ => SettingsEffect::None,
         }
-        SettingsEffect::None
     }
 
     fn switch_tab(&mut self, forward: bool) {
         let at = Tab::ALL.iter().position(|tab| *tab == self.tab);
         self.tab = Tab::ALL[stepped(at.unwrap_or_default(), Tab::ALL.len(), forward)];
         self.line = 0;
+        self.sub_cursor = 0;
         self.notice = None;
     }
 
+    /// Moves sub-cursor or cycles inline value with `←`/`→`.
+    fn step_selected(&mut self, forward: bool) -> SettingsEffect {
+        let Some(preferences) = &self.preferences else {
+            return SettingsEffect::None;
+        };
+        let Some(setting) = self.visible_settings().get(self.line).copied() else {
+            return SettingsEffect::None;
+        };
+        self.notice = None;
+        match setting {
+            Setting::StatuslineProvidersRow => {
+                self.sub_cursor = stepped(self.sub_cursor, STATUSLINE_PROVIDERS.len(), forward);
+                SettingsEffect::None
+            }
+            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
+                self.sub_cursor = stepped(self.sub_cursor, 2, forward);
+                SettingsEffect::None
+            }
+            Setting::StatuslineMetricRow(metric) => {
+                let choices = if self.sub_cursor.is_multiple_of(2) {
+                    statusline_metric_enabled_choices(metric, preferences)
+                } else {
+                    statusline_metric_style_choices(metric, preferences)
+                };
+                cycle_choices(&choices, forward)
+            }
+            Setting::ModelSelect => {
+                let count = known_models(preferences).len();
+                if count > 0 {
+                    self.model_cursor = stepped(self.model_cursor, count, forward);
+                }
+                SettingsEffect::None
+            }
+            _ => {
+                let choices = self.choices_for(setting, preferences);
+                cycle_choices(&choices, forward)
+            }
+        }
+    }
+
+    /// Toggles booleans, focused checkboxes, buttons, or cycles the current setting on `Space`.
+    fn toggle_selected(&mut self) -> SettingsEffect {
+        let Some(preferences) = &self.preferences else {
+            return SettingsEffect::None;
+        };
+        let Some(setting) = self.visible_settings().get(self.line).copied() else {
+            return SettingsEffect::None;
+        };
+        self.notice = None;
+        match setting {
+            Setting::StatuslineProvidersRow => {
+                let provider = STATUSLINE_PROVIDERS[self.sub_cursor % STATUSLINE_PROVIDERS.len()];
+                let enabled = preferences.statusline.providers.enabled_for(provider);
+                SettingsEffect::Save(PreferenceChange::StatuslineProvider(provider, !enabled))
+            }
+            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
+                self.activate_button(setting)
+            }
+            Setting::StatuslineMetricRow(metric) => {
+                let choices = if self.sub_cursor.is_multiple_of(2) {
+                    statusline_metric_enabled_choices(metric, preferences)
+                } else {
+                    statusline_metric_style_choices(metric, preferences)
+                };
+                cycle_choices(&choices, true)
+            }
+            Setting::ModelSelect => self.step_selected(true),
+            _ => {
+                let choices = self.choices_for(setting, preferences);
+                cycle_choices(&choices, true)
+            }
+        }
+    }
+
+    fn activate_button(&mut self, setting: Setting) -> SettingsEffect {
+        self.notice = None;
+        match (setting, self.sub_cursor % 2) {
+            (Setting::AutocompactActionsRow, 0) => {
+                self.calibration_max_scroll.set(None);
+                self.overlay =
+                    SettingsOverlay::CalibrationPreview(CalibrationPreviewState::default());
+                SettingsEffect::None
+            }
+            (Setting::AutocompactActionsRow, _) => {
+                self.overlay = SettingsOverlay::PreviewModal;
+                SettingsEffect::None
+            }
+            (Setting::PrivacyActionsRow, 0) => {
+                self.overlay = SettingsOverlay::PrivacyInfo;
+                SettingsEffect::None
+            }
+            (Setting::PrivacyActionsRow, _) => SettingsEffect::OpenTelemetry,
+            _ => SettingsEffect::None,
+        }
+    }
+
+    /// `Enter` activates buttons, toggles booleans/checkboxes, switches metric columns, and opens
+    /// a selection list only for long lists (`> LONG_LIST_THRESHOLD` values).
     fn activate_selected(&mut self) -> SettingsEffect {
         let Some(preferences) = &self.preferences else {
             return SettingsEffect::None;
@@ -1918,53 +2165,53 @@ impl SettingsState {
         let Some(setting) = self.visible_settings().get(self.line).copied() else {
             return SettingsEffect::None;
         };
+        self.notice = None;
         match setting {
-            Setting::AutocompactCalibrate => {
-                self.notice = None;
-                self.calibration_max_scroll.set(None);
-                self.calibration_preview = Some(CalibrationPreviewState {
-                    scroll: 0,
-                    confirm: false,
-                });
+            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
+                return self.activate_button(setting);
+            }
+            Setting::StatuslineProvidersRow => return self.toggle_selected(),
+            Setting::StatuslineMetricRow(_) => {
+                self.sub_cursor = (self.sub_cursor + 1) % 2;
                 return SettingsEffect::None;
             }
-            Setting::AutocompactPreview => {
-                self.preview_modal = true;
-                self.notice = None;
-                return SettingsEffect::None;
+            Setting::ModelReset => {
+                let key = self.selected_model_key(preferences);
+                return SettingsEffect::Save(PreferenceChange::ModelReset(key));
             }
-            Setting::StatuslineAdvanced => {
-                self.statusline_advanced = !self.statusline_advanced;
-                let count = self.visible_settings().len();
-                self.line = self.line.min(count.saturating_sub(1));
-                self.notice = None;
-                return SettingsEffect::None;
-            }
-            Setting::AutocompactAdvanced => {
-                self.autocompact_advanced = !self.autocompact_advanced;
-                let count = self.visible_settings().len();
-                self.line = self.line.min(count.saturating_sub(1));
-                self.notice = None;
-                return SettingsEffect::None;
-            }
+            _ if setting.is_boolean() => return self.toggle_selected(),
             _ => {}
         }
-        let choices = if Self::is_model_setting(setting) {
-            let key = self.selected_model_key(preferences);
-            model_choices(setting, preferences, &key)
-        } else {
-            setting.choices(preferences)
-        };
-        let cursor = choices
-            .iter()
-            .position(|(.., in_force)| *in_force)
-            .unwrap_or_default();
-        self.notice = None;
-        self.chooser = Some(Chooser {
-            setting,
-            choices,
-            cursor,
-        });
-        SettingsEffect::None
+        let choices = self.choices_for(setting, preferences);
+        if choices.len() > LONG_LIST_THRESHOLD {
+            let cursor = choices
+                .iter()
+                .position(|(.., in_force)| *in_force)
+                .unwrap_or_default();
+            self.overlay = SettingsOverlay::Chooser(Chooser {
+                setting,
+                choices,
+                cursor,
+            });
+            return SettingsEffect::None;
+        }
+        cycle_choices(&choices, true)
     }
+}
+
+/// Steps to the next or previous choice relative to the active choice.
+fn cycle_choices(choices: &[Choice], forward: bool) -> SettingsEffect {
+    if choices.len() < 2 {
+        return SettingsEffect::None;
+    }
+    let current = choices
+        .iter()
+        .position(|(.., in_force)| *in_force)
+        .unwrap_or_default();
+    let next = stepped(current, choices.len(), forward);
+    choices
+        .get(next)
+        .map_or(SettingsEffect::None, |(_, change, _)| {
+            SettingsEffect::Save(change.clone())
+        })
 }

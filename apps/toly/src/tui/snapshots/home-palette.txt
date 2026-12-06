@@ -1,8 +1,10 @@
 ╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
+│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
 │                                                                              │
-│        ╭ Commands ──────────────────────────────────────────────────╮        │
-│        │> /_                                                        │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
+│      ╭ Commands ──────────────────────────────────────────────────────╮      │
+│      │> /_                                                            │      │
+│      ╰────────────────────────────────────────────────────────────────╯      │
 │ > /run                          Route to the best account and run its CLI    │
 │   /resume                       Continue a saved or active session           │
 │   /accounts                     Quotas, cooldowns, logins and profiles       │
@@ -15,9 +17,7 @@
 │   /doctor                       Check binaries, profiles and permissions     │
 │   /settings                     Preferences, theme, mascot and autocompact   │
 │   /setup                        Background probe timer and shell setup       │
-│   /update                       Update toly and provider CLIs, or uninstall  │
-│   /help                         Keys of this screen                          │
-│   /quit                         Leave toly                                   │
+│   ↓ 3 more                                                                   │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ ↑↓ choose  enter filter  tab complete  esc close                             │

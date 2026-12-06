@@ -131,7 +131,7 @@ impl HomeModel {
             };
             if !logins.is_empty() {
                 let verb = if logins.len() == 1 { "needs" } else { "need" };
-                summary = format!("{summary}, {} {verb} login", logins.len());
+                summary = format!("{summary} · {} {verb} login", logins.len());
             }
             summary
         };
@@ -143,7 +143,7 @@ impl HomeModel {
                 detail: format!(
                     "{}, {}",
                     reading.account.provider,
-                    reading.health.dashboard_badge()
+                    plain_health_label(reading.health)
                 ),
                 aliases: &[],
                 action: Action::Accounts(Some(reading.account.id.clone())),
@@ -249,5 +249,19 @@ impl HomeModel {
         } else {
             global_banner.or(member_banner)
         }
+    }
+}
+
+/// Plain-language health label for Home search rows.
+const fn plain_health_label(health: AccountHealth) -> &'static str {
+    match health {
+        AccountHealth::Disabled => "disabled",
+        AccountHealth::AuthRequired => "login needed",
+        AccountHealth::ProbeError => "probe error",
+        AccountHealth::Cooling(_) => "cooling down",
+        AccountHealth::Exhausted => "out of quota",
+        AccountHealth::Partial => "partial",
+        AccountHealth::Unknown => "not measured",
+        AccountHealth::Ready => "ready",
     }
 }

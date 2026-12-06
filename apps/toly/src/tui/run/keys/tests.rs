@@ -260,12 +260,9 @@ fn a_new_preference_is_handed_to_the_loop_to_save() {
         .settings
         .show(Preferences::of(&AppConfig::default()));
 
-    for code in [KeyCode::Enter, KeyCode::Up] {
-        assert_eq!(world.press(&mut interface, code), Step::Stay);
-    }
     assert!(matches!(
-        world.press(&mut interface, KeyCode::Enter),
-        Step::Manage(Manage::Prefer(PreferenceChange::Animations(_)))
+        world.press(&mut interface, KeyCode::Right),
+        Step::Manage(Manage::Prefer(PreferenceChange::Theme(_)))
     ));
 }
 
@@ -393,6 +390,49 @@ fn home_shortcuts_open_add_import_and_probe_directly() {
         world.press(&mut probe_iface, KeyCode::Char('r')),
         Step::Probe
     );
+}
+
+#[test]
+fn digits_switch_top_level_tabs_except_while_typing_in_text_fields() {
+    let world = World::new();
+    let mut iface = on(Screen::Home);
+
+    assert_eq!(world.press(&mut iface, KeyCode::Char('2')), Step::Stay);
+    assert_eq!(iface.screen, Screen::Accounts);
+    assert_eq!(
+        world.press(&mut iface, KeyCode::Char('3')),
+        Step::LoadSessions
+    );
+    assert_eq!(iface.screen, Screen::Sessions);
+    assert_eq!(
+        world.press(&mut iface, KeyCode::Char('4')),
+        Step::LoadTelemetry(None)
+    );
+    assert_eq!(iface.screen, Screen::Telemetry);
+    assert_eq!(
+        world.press(&mut iface, KeyCode::Char('5')),
+        Step::Manage(Manage::ReadPreferences)
+    );
+    assert_eq!(iface.screen, Screen::Settings);
+    assert_eq!(
+        world.press(&mut iface, KeyCode::Char('6')),
+        Step::Manage(Manage::Check)
+    );
+    assert_eq!(iface.screen, Screen::Doctor);
+    assert_eq!(world.press(&mut iface, KeyCode::Char('1')), Step::Stay);
+    assert_eq!(iface.screen, Screen::Home);
+
+    // Command palette on Home owns digits while typing.
+    world.press(&mut iface, KeyCode::Char('/'));
+    assert_eq!(world.press(&mut iface, KeyCode::Char('2')), Step::Stay);
+    assert_eq!(iface.screen, Screen::Home);
+    world.press(&mut iface, KeyCode::Esc);
+
+    // Add-account form owns digits while open.
+    world.press(&mut iface, KeyCode::Char('a'));
+    assert_eq!(iface.screen, Screen::Accounts);
+    assert_eq!(world.press(&mut iface, KeyCode::Char('1')), Step::Stay);
+    assert_eq!(iface.screen, Screen::Accounts);
 }
 
 #[test]

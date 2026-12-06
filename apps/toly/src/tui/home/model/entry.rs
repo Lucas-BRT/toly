@@ -104,6 +104,11 @@ impl Entry {
         self.aliases = aliases;
         self
     }
+
+    pub(in crate::tui::home::model) const fn in_section(mut self, section: &'static str) -> Self {
+        self.section = section;
+        self
+    }
 }
 
 pub(in crate::tui::home::model) fn login_entry(id: AccountId) -> Entry {

@@ -172,6 +172,16 @@ impl AccountsState {
         self.notice = Some(notice.into());
     }
 
+    /// Whether a form, overlay, or probe screen currently owns digit keys.
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.edit.is_some()
+            || self.add.is_some()
+            || self.import.is_some()
+            || self.removal.is_some()
+            || self.help
+            || self.progress
+    }
+
     /// Handles one key.
     pub(in crate::tui) fn handle_key(
         &mut self,

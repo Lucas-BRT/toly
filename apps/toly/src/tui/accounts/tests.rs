@@ -152,7 +152,7 @@ fn problems_come_first_and_the_view_can_be_sorted_and_filtered() {
     assert_eq!(world.order(&state), ["alpha"]);
     let screen = world.screen(&state, None);
     assert!(
-        screen.contains("sort: priority   filter: problems"),
+        screen.contains("sort ‹ priority ›   show ‹ problems ›"),
         "{screen}"
     );
     assert!(screen.contains("1 failed"), "{screen}");
@@ -238,7 +238,7 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
         .status()
         .set_probe_failure(ProbeFailure::other("timed out"));
     let screen = world.screen(&AccountsState::default(), None);
-    assert!(World::line_with(&screen, "> codex-a").contains("ERROR ~72%"));
+    assert!(World::line_with(&screen, "> codex-a").contains("probe error ~72%"));
     assert!(screen.contains("Probe error: timed out"), "{screen}");
 }
 

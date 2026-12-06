@@ -20,6 +20,7 @@ use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launc
 use crate::tui::sessions::SessionsEffect;
 use crate::tui::settings::SettingsEffect;
 use crate::tui::telemetry::TelemetryEffect;
+use crate::tui::view::MainTab;
 use crate::tui::welcome::WelcomeEffect;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::Duration;
@@ -321,6 +322,10 @@ impl Interface {
             SettingsEffect::CalibrateAutocompact(preset) => {
                 Step::Manage(Manage::CalibrateAutocompact(preset))
             }
+            SettingsEffect::OpenTelemetry => {
+                self.screen = Screen::Telemetry;
+                Step::LoadTelemetry(None)
+            }
         }
     }
 
@@ -357,6 +362,63 @@ impl Interface {
         }
     }
 
+    /// Whether global `1`-`6` tab keys should switch screens right now.
+    fn accepts_tab_digits(&self) -> bool {
+        match self.screen {
+            Screen::Welcome => false,
+            Screen::Home => !self.home.captures_digits(),
+            Screen::Accounts => !self.accounts.captures_digits(),
+            Screen::Sessions => !self.sessions.captures_digits(),
+            Screen::Telemetry => !self.telemetry.captures_digits(),
+            Screen::Settings => !self.settings.captures_digits(),
+            Screen::Doctor => !self.doctor.captures_digits(),
+            Screen::Routing => !self.routing.captures_digits(),
+            Screen::Maintenance => !self.maintenance.captures_digits(),
+            Screen::Options => !self
+                .options
+                .as_ref()
+                .is_some_and(OptionsState::captures_digits),
+            Screen::DryRun | Screen::Summary => true,
+        }
+    }
+
+    /// Switches directly to one of the six top-level tabs.
+    fn open_tab(&mut self, tab: MainTab) -> Step {
+        match tab {
+            MainTab::Home => self.go_home(),
+            MainTab::Accounts => {
+                self.accounts.open(None);
+                self.screen = Screen::Accounts;
+                Step::Stay
+            }
+            MainTab::Sessions => {
+                let filter = SessionFilter {
+                    provider: None,
+                    account: None,
+                    directory: Some(self.cwd.clone()),
+                    limit_per_account: DEFAULT_SESSION_LIMIT,
+                };
+                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                self.screen = Screen::Sessions;
+                Step::LoadSessions
+            }
+            MainTab::Usage => {
+                self.screen = Screen::Telemetry;
+                Step::LoadTelemetry(None)
+            }
+            MainTab::Settings => {
+                self.settings.open();
+                self.screen = Screen::Settings;
+                Step::Manage(Manage::ReadPreferences)
+            }
+            MainTab::Doctor => {
+                self.doctor.open();
+                self.screen = Screen::Doctor;
+                Step::Manage(Manage::Check)
+            }
+        }
+    }
+
     /// Gives one key to the open screen.
     pub(in crate::tui::run) fn on_key(
         &mut self,
@@ -365,6 +427,13 @@ impl Interface {
         shown: Shown<'_>,
         elapsed: Duration,
     ) -> Step {
+        if modifiers.is_empty()
+            && let KeyCode::Char(ch) = code
+            && let Some(tab) = MainTab::from_digit(ch)
+            && self.accepts_tab_digits()
+        {
+            return self.open_tab(tab);
+        }
         match self.screen {
             Screen::Home => self.on_home_key(code, modifiers, shown, elapsed),
             Screen::Accounts => {

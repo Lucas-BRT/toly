@@ -3,7 +3,9 @@
 use super::SessionsState;
 use crate::ops::sessions::ListedSession;
 use crate::tui::theme::Theme;
-use crate::tui::view::{padded, panel, render_footer, render_keys, scroll_offset, truncate_end};
+use crate::tui::view::{
+    MainTab, padded, panel, render_footer, render_keys, render_tab_bar, scroll_offset, truncate_end,
+};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -56,7 +58,7 @@ impl SessionsFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let block = panel(" Sessions · recovery ".to_owned(), true, self.theme)
             .border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Sessions, self.theme);
         frame.render_widget(block, area);
 
         let [scope_row, search_row, _, body, notice_area, bottom] = Layout::vertical([

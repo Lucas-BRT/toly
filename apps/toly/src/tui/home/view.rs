@@ -4,7 +4,7 @@ use super::HomeState;
 use super::herd::{self, HERD_ROWS, Herd, state_style};
 use super::model::{AlertLevel, Entry, HomeModel};
 use crate::tui::theme::Theme;
-use crate::tui::view::{render_keys, stage};
+use crate::tui::view::{MainTab, render_keys, render_tab_bar, stage, truncate_project_line};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -14,7 +14,7 @@ use std::time::Duration;
 use toly_mascot::Mascot;
 
 /// Blank columns left of the prompt and the suggestions.
-const INDENT: u16 = 8;
+const INDENT: u16 = 6;
 /// Width of a line's label before its detail.
 const LABEL_WIDTH: usize = 29;
 /// Rows of the prompt box.
@@ -22,7 +22,7 @@ const PROMPT_ROWS: u16 = 3;
 /// Rows for the answer to a choice or the progress of a probe.
 const NOTICE_ROWS: u16 = 2;
 /// Rows above the project line at the minimum size, which larger terminals centre.
-const STAGE_ROWS: u16 = 19;
+const STAGE_ROWS: u16 = 17;
 /// Rows of the project line, the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 3;
 /// Minimum rows needed before drawing top/bottom scroll indicators.
@@ -30,6 +30,7 @@ const MIN_INDICATOR_ROWS: usize = 3;
 
 /// Every key of the home.
 const HELP_KEYS: &[(&str, &str)] = &[
+    ("1-6", "switch top-level tab"),
     ("up down, j k", "choose an action"),
     ("enter", "do the selected action"),
     ("left right, h l", "select an account"),
@@ -38,8 +39,8 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("a / i", "add account / import installed CLIs"),
     ("o / r", "run options / probe quotas"),
     ("esc", "close search; back to recommendation"),
-    ("? / q / esc", "close this help"),
-    ("ctrl+c", "quit"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Everything one frame of the home is drawn from.
@@ -83,7 +84,7 @@ impl HomeFrame<'_> {
             .border_style(self.theme.line())
             .title(Span::styled(" toly ", self.theme.heading()))
             .title(Line::raw(format!(" {} ", self.model.summary)).alignment(Alignment::Right));
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Home, self.theme);
         frame.render_widget(block, area);
         // The lines take the rows of the notice while there is nothing to say.
         let notice_rows = if self.state.notice.is_none() && self.status.is_none() {
@@ -112,19 +113,23 @@ impl HomeFrame<'_> {
         }
     }
 
-    /// The armadillos, the prompt and the suggestions.
+    /// The armadillos and the grouped action menu (RECOMMENDED / ACCOUNTS).
     fn render_rest(&self, frame: &mut Frame<'_>, area: Rect) {
-        let [alert, _, sprites, detail, prompt, lines] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(HERD_ROWS),
-            Constraint::Length(1),
-            Constraint::Length(PROMPT_ROWS),
+        let selected = self.state.member(self.model);
+        let banner = self.model.banner(selected, self.state.account.is_some());
+        let alert_rows = u16::from(banner.is_some());
+        let sprites_rows = if self.model.herd.is_empty() {
+            0
+        } else {
+            HERD_ROWS
+        };
+        let [alert, sprites, lines] = Layout::vertical([
+            Constraint::Length(alert_rows),
+            Constraint::Length(sprites_rows),
             Constraint::Min(0),
         ])
         .areas(area);
-        let selected = self.state.member(self.model);
-        if let Some((level, text)) = self.model.banner(selected, self.state.account.is_some()) {
+        if let Some((level, text)) = banner {
             let (formatted, style) = match level {
                 AlertLevel::Danger => (
                     format!("! {text}"),
@@ -142,10 +147,12 @@ impl HomeFrame<'_> {
                 alert,
             );
         }
-        self.herd().render(sprites, self.theme, frame.buffer_mut());
-        self.render_detail(frame, detail);
-        self.render_prompt(frame, prompt);
-        self.render_lines(frame, lines, &self.state.lines(self.model), false);
+        if !self.model.herd.is_empty() {
+            self.herd().render(sprites, self.theme, frame.buffer_mut());
+        }
+        let entries = self.state.lines(self.model);
+        let show_sections = !self.model.herd.is_empty();
+        self.render_lines(frame, lines, &entries, show_sections);
     }
 
     /// The prompt on top and every match under it.
@@ -168,45 +175,37 @@ impl HomeFrame<'_> {
         }
     }
 
-    /// The selected account, emphasized and framed by page navigation arrows when paged.
-    fn render_detail(&self, frame: &mut Frame<'_>, area: Rect) {
+    /// Heading line for the `RECOMMENDED` section, including the selected account's summary.
+    fn recommended_heading(&self) -> Line<'static> {
         let selected = self.state.member(self.model);
-        let Some(member) = self.model.herd.get(selected) else {
-            return;
+        let title = if self.state.account.is_some() && selected != self.model.recommended {
+            "SELECTED"
+        } else {
+            "RECOMMENDED"
         };
-        let total_pages = herd::pages(self.model.herd.len());
-        let page = self.state.scroll.page();
-        let before = if page > 0 { "< " } else { "" };
-        let after = if page + 1 < total_pages { " >" } else { "" };
-        let mut spans = Vec::new();
-        if !before.is_empty() {
-            spans.push(Span::styled(before, self.theme.heading()));
-        }
-        spans.push(Span::styled(member.id.to_string(), self.theme.heading()));
-        spans.push(Span::styled(" | ", self.theme.muted()));
-        spans.push(Span::styled(
-            member.provider.to_string(),
-            self.theme.muted(),
-        ));
-        spans.push(Span::styled(" | ", self.theme.muted()));
-        spans.push(Span::styled(
-            member.state,
-            state_style(member.state, self.theme),
-        ));
-        if let Some(extra) = &member.detail_extra {
-            spans.push(Span::styled(" | ", self.theme.muted()));
-            spans.push(Span::styled(extra.clone(), self.theme.ink()));
-        }
-        if total_pages > 1 {
+        let mut spans = vec![Span::styled(format!("  {title}"), self.theme.heading())];
+        if let Some(member) = self.model.herd.get(selected) {
+            let total_pages = herd::pages(self.model.herd.len());
+            let page = self.state.scroll.page();
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(member.id.to_string(), self.theme.ink()));
+            spans.push(Span::styled(" · ", self.theme.muted()));
             spans.push(Span::styled(
-                format!("  [{}/{}]", page + 1, total_pages),
-                self.theme.muted(),
+                member.state,
+                state_style(member.state, self.theme),
             ));
+            if let Some(extra) = &member.detail_extra {
+                spans.push(Span::styled(" · ", self.theme.muted()));
+                spans.push(Span::styled(extra.clone(), self.theme.ink()));
+            }
+            if total_pages > 1 {
+                spans.push(Span::styled(
+                    format!("  [{}/{}]", page + 1, total_pages),
+                    self.theme.muted(),
+                ));
+            }
         }
-        if !after.is_empty() {
-            spans.push(Span::styled(after, self.theme.heading()));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)).centered(), area);
+        Line::from(spans)
     }
 
     fn render_prompt(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -259,7 +258,11 @@ impl HomeFrame<'_> {
         for (index, entry) in entries.iter().enumerate() {
             if sections && entry.section != section {
                 section = entry.section;
-                lines.push(Line::styled(format!("  {section}"), self.theme.muted()));
+                if !self.state.typing && section == "RECOMMENDED" {
+                    lines.push(self.recommended_heading());
+                } else {
+                    lines.push(Line::styled(format!("  {section}"), self.theme.muted()));
+                }
             }
             let selected = index == self.state.selected;
             if selected {
@@ -315,7 +318,10 @@ impl HomeFrame<'_> {
             Paragraph::new(Line::styled(
                 format!(
                     " {}",
-                    keep_end(self.project, usize::from(project.width).saturating_sub(1))
+                    truncate_project_line(
+                        self.project,
+                        usize::from(project.width).saturating_sub(1)
+                    )
                 ),
                 self.theme.muted(),
             )),
@@ -332,33 +338,26 @@ impl HomeFrame<'_> {
             .lines(self.model)
             .get(self.state.selected)
             .map_or("open", |entry| entry.action.enter_label());
-        let several = self.model.herd.len() > 1;
-        let mut keys = if !self.state.typing && several {
-            vec![("↑↓←→", "move")]
-        } else {
-            vec![("↑↓", "choose")]
-        };
-        if self.state.typing {
-            keys.push(("enter", enter_verb));
+        let mut keys = if self.state.typing {
+            let mut k = vec![("↑↓", "choose"), ("enter", enter_verb)];
             if self.state.query.starts_with('/') {
-                keys.push(("tab", "complete"));
+                k.push(("tab", "complete"));
             }
-            keys.push(("esc", "close"));
+            k.push(("esc", "close"));
+            k
         } else {
-            keys.push(("enter", enter_verb));
-            if !self.model.herd.is_empty() {
-                keys.push(("o", "opts"));
+            let mut k = vec![("1-6", "tabs"), ("↑↓", "choose"), ("enter", enter_verb)];
+            if self.model.herd.is_empty() {
+                k.push(("a", "add"));
+                k.push(("i", "import"));
+            } else {
+                k.push(("o", "options"));
             }
-            keys.extend([
-                ("a", "add"),
-                ("i", "import"),
-                ("/", "cmd"),
-                ("?", "help"),
-                ("ctrl+c", "quit"),
-            ]);
-        }
+            k.extend([("/", "commands"), ("?", "help"), ("q", "quit")]);
+            k
+        };
         let spans: Vec<_> = keys
-            .into_iter()
+            .drain(..)
             .flat_map(|(key, action)| {
                 [
                     Span::styled(format!(" {key} "), self.theme.heading()),
@@ -408,17 +407,6 @@ fn windowed_lines(
         ));
     }
     out
-}
-
-/// Fits `text` by cutting its start, so the branch and policy at the end stay readable
-/// when the folder path is long.
-fn keep_end(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars || max_chars < 2 {
-        return text.to_owned();
-    }
-    let tail: String = text.chars().skip(count - (max_chars - 1)).collect();
-    format!("\u{2026}{tail}")
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {

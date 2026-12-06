@@ -1,16 +1,16 @@
 ╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
+│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
 │                                                                              │
-│        ╭ Search ────────────────────────────────────────────────────╮        │
-│        │> cod_                                                      │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
+│      ╭ Search ────────────────────────────────────────────────────────╮      │
+│      │> cod_                                                          │      │
+│      ╰────────────────────────────────────────────────────────────────╯      │
 │   ACCOUNTS                                                                   │
-│ > codex-main                    codex, READY                                 │
+│ > codex-main                    codex, ready                                 │
 │   ACTIONS                                                                    │
 │   Run codex on codex-main       5h 72% left, week 72% left                   │
 │   Log in to codex-main          re-authenticate (leaves toly)                │
 │   Run claude on claude-work     5h 72% left, week 72% left                   │
-│                                                                              │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

@@ -90,6 +90,10 @@ impl SessionsState {
         &self.filter
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.searching || self.help
+    }
+
     pub(in crate::tui) fn set_report(&mut self, report: SessionScanReport) {
         self.loading = false;
         self.notice = report.warnings.first().map(|first| {

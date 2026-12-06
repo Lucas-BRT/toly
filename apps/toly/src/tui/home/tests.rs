@@ -248,7 +248,7 @@ fn a_login_follows_the_recommendation_that_still_has_an_account() {
         labels(&model)[..2],
         ["Run claude on claude-work", "Log in to codex-main"]
     );
-    assert_eq!(model.summary, "1 of 2 ready, 1 needs login");
+    assert_eq!(model.summary, "1 of 2 ready · 1 needs login");
     assert_eq!(
         model.alert.as_deref(),
         Some("codex-main logged out. One sign-in fixes it.")
@@ -516,13 +516,11 @@ fn on_another_account_the_lines_and_the_options_are_about_it() {
         [
             "Run codex on codex-main",
             "Continue last session",
+            "Run with options…",
             "Account details",
             "Add account",
             "Import installed CLIs",
-            "Browse sessions",
-            "Run options",
             "Probe quotas",
-            "All accounts"
         ]
     );
     assert_eq!(
@@ -553,14 +551,14 @@ fn a_logged_out_account_offers_the_login_and_a_cooling_one_says_when_it_is_back(
     let model = world.model();
 
     assert_eq!(model.herd[1].alert(), Some("needs login"));
-    assert_eq!(model.herd[1].detail, "codex-main | codex | needs login");
+    assert_eq!(model.herd[1].detail, "codex-main · codex · needs login");
     assert_eq!(
         model.herd[1].actions[0].action,
         Action::Login("codex-main".parse().expect("id"))
     );
     assert_eq!(
         model.herd[2].detail,
-        "agy-lab | agy | cooldown | back in 1h00m"
+        "agy-lab · agy · cooldown · back in 1h00m"
     );
     assert_eq!(model.herd[0].alert(), None);
 }
@@ -681,8 +679,8 @@ fn home_preserves_selected_action_and_account_intent_across_refresh() {
     let model = world.model();
     let mut home = HomeState::default();
 
-    // Highlight `Add account` (index 3) on claude-work.
-    press_times(&mut home, &model, KeyCode::Down, 3);
+    // Highlight `Add account` (index 4) on claude-work.
+    press_times(&mut home, &model, KeyCode::Down, 4);
     assert_eq!(home.lines(&model)[home.selected].action, Action::Add);
 
     // Background refresh shifts recommendation to codex-main and logs claude-work out.
@@ -708,23 +706,20 @@ fn home_preserves_selected_action_and_account_intent_across_refresh() {
 }
 
 #[test]
-fn home_shows_add_import_and_scroll_indicators_even_with_existing_accounts() {
+fn home_shows_all_grouped_actions_without_overflow_hiding() {
     let model = two_accounts().model();
-    let mut home = HomeState::default();
+    let home = HomeState::default();
     let initial = screen(&home, &model);
+    assert!(initial.contains("RECOMMENDED"), "{initial}");
+    assert!(initial.contains("ACCOUNTS"), "{initial}");
+    assert!(initial.contains("Run with options…"), "{initial}");
     assert!(initial.contains("Add account"), "{initial}");
     assert!(initial.contains("Import installed CLIs"), "{initial}");
+    assert!(initial.contains("Probe quotas"), "{initial}");
     assert!(
-        initial.contains("a add") && initial.contains("i import"),
-        "{initial}"
+        !initial.contains(" more"),
+        "unexpected overflow hiding:\n{initial}"
     );
-    assert!(initial.contains("↓ 4 more"), "{initial}");
-
-    // Scrolling down keeps selection visible and shows the top indicator.
-    press_times(&mut home, &model, KeyCode::Down, 6);
-    let scrolled = screen(&home, &model);
-    assert!(scrolled.contains("↑ 4 above"), "{scrolled}");
-    assert!(scrolled.contains("> Run options"), "{scrolled}");
 }
 
 #[test]
@@ -840,8 +835,8 @@ fn the_home_stays_in_the_middle_of_a_large_terminal() {
         press(&mut searching, &model, KeyCode::Tab);
         type_text(&mut searching, &model, "run");
         for home in [HomeState::default(), searching] {
-            // A search keeps the prompt where it was and lists below it.
-            let rows = if home.typing { 1..5 } else { 1..18 };
+            // Below the 2-row full-width top tab bar, the stage stays centred.
+            let rows = if home.typing { 3..7 } else { 3..20 };
             assert_centred(rows, |frame, theme| {
                 HomeFrame {
                     state: &home,
@@ -903,7 +898,7 @@ fn as_text_only_nothing_stands_in_for_the_armadillos() {
 }
 
 #[test]
-fn recommended_account_menu_is_contextual_and_does_not_leak_other_logins() {
+fn recommended_section_stays_contextual_while_accounts_surfaces_login() {
     let world = World::default()
         .account("agy-marilia", ProviderKind::Agy)
         .quota(PLENTY)
@@ -913,9 +908,24 @@ fn recommended_account_menu_is_contextual_and_does_not_leak_other_logins() {
         .route(ProviderKind::Claude, None);
     let model = world.model();
     let home = HomeState::default();
-    let lines: Vec<_> = home.lines(&model).iter().map(|e| e.label.clone()).collect();
-    assert!(lines.contains(&"Continue last session".to_owned()));
-    assert!(!lines.iter().any(|l| l.contains("claude-kauandavi")));
+    let entries = home.lines(&model);
+    let recommended: Vec<_> = entries
+        .iter()
+        .filter(|e| e.section == "RECOMMENDED")
+        .map(|e| e.label.as_str())
+        .collect();
+    let accounts: Vec<_> = entries
+        .iter()
+        .filter(|e| e.section == "ACCOUNTS")
+        .map(|e| e.label.as_str())
+        .collect();
+    assert!(recommended.contains(&"Continue last session"));
+    assert!(!recommended.iter().any(|l| l.contains("claude-kauandavi")));
+    assert!(
+        accounts
+            .iter()
+            .any(|l| l.contains("Log in to claude-kauandavi"))
+    );
     assert_eq!(model.herd[0].balloon.as_deref(), Some("Ready to roll."));
     assert_eq!(
         model.herd[1].balloon.as_deref(),

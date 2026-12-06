@@ -230,6 +230,10 @@ impl RoutingState {
         *self = Self::default();
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.chooser.is_some() || self.editor.is_some() || self.deletion.is_some() || self.help
+    }
+
     /// Shows the settings as read, keeping the selection.
     pub(super) fn show(&mut self, view: RoutingView) {
         self.setting = self.setting.min(view.settings().len().saturating_sub(1));

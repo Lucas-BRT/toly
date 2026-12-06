@@ -18,6 +18,27 @@ fn press(state: &mut SettingsState, code: KeyCode) -> SettingsEffect {
     state.handle_key(code, KeyModifiers::NONE)
 }
 
+fn go_tab(state: &mut SettingsState, target: Tab) {
+    if state.pane != SettingsPane::Categories {
+        press(state, KeyCode::Tab);
+    }
+    let idx = Tab::ALL
+        .iter()
+        .position(|tab| *tab == target)
+        .expect("tab index");
+    let cur = Tab::ALL
+        .iter()
+        .position(|tab| *tab == state.tab)
+        .unwrap_or(0);
+    let steps = (idx + Tab::ALL.len() - cur) % Tab::ALL.len();
+    for _ in 0..steps {
+        press(state, KeyCode::Down);
+    }
+    press(state, KeyCode::Tab);
+    assert_eq!(state.tab, target);
+    assert_eq!(state.pane, SettingsPane::Items);
+}
+
 fn screen(state: &SettingsState) -> String {
     let theme = Theme::default();
     with_single_spaces(&rows_drawn(|frame| {
@@ -42,85 +63,184 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "[interface] quota status line autocompact updates routing",
-            "> animations auto",
-            "theme auto",
-            "mouse off",
+            "Interface",
+            "Status line",
+            "Quota checks",
+            "Autocompact",
+            "Routing",
+            "Privacy",
+            "Updates",
+            "Advanced",
+            "APPEARANCE",
+            "> Theme ‹ auto ›",
+            "Animations ‹ auto ›",
+            "Mascot ‹ drawn ›",
+            "INPUT",
+            "Mouse [ ] off",
         ],
     );
-    assert!(!screen(&state).contains("see /doctor"));
+    assert!(!screen(&state).contains("see 6 Doctor"));
 
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Statusline);
     shows(
         &state,
         &[
-            "> dashboard refresh on",
-            "dashboard only",
-            "/setup",
-            "claude every 10 min",
-            "codex every 5 min",
+            "GENERAL",
+            "> Show status line [ ] off",
+            "For [x] agy [x] claude [x] codex [x] copilot [x] opencode",
+            "QUOTA",
+            "Count ‹ left › (left / used)",
+            "Format ‹ percent ›",
+            "Show reset time [ ] off",
+            "Color ‹ mascot ›",
+            "SESSION SUMMARY",
+            "Show summary [ ] off",
+            "Detail ‹ compact › cache, context",
         ],
     );
-    press(&mut state, KeyCode::Tab);
+
+    go_tab(&mut state, Tab::Quota);
     shows(
         &state,
         &[
-            "> enabled off",
-            "direction remaining",
-            "quota format percent",
-            "color mascot",
-            "show reset off",
-            "show telemetry off",
-            "telemetry detail compact",
+            "DASHBOARD REFRESH",
+            "> Refresh while open [x] on",
+            "claude ‹ every 10 min ›",
+            "codex ‹ every 5 min ›",
         ],
     );
-    for _ in 0..12 {
-        press(&mut state, KeyCode::Down);
-    }
-    shows(&state, &["advanced ▸ show"]);
-    press(&mut state, KeyCode::Tab);
+
+    go_tab(&mut state, Tab::Autocompact);
     shows(
         &state,
         &[
-            "[autocompact]",
-            "> mode native",
-            "preset balanced",
-            "[auto-calibrate] run",
-            "model profile",
-            "advanced ▸ show",
+            "POLICY",
+            "> Mode ‹ native ›",
+            "Preset ‹ balanced ›",
+            "MODEL & ACTIONS",
+            "Model profile",
+            "[ Auto-calibrate ] [ View preview ]",
         ],
     );
-    press(&mut state, KeyCode::Tab);
+
+    go_tab(&mut state, Tab::Routing);
+    shows(
+        &state,
+        &["DEFAULT POLICY", "> Default policy ‹ most-quota ›"],
+    );
+
+    go_tab(&mut state, Tab::Privacy);
     shows(
         &state,
         &[
-            "> check for updates on",
-            "update channel stable",
-            "next time toly starts",
+            "SHARING",
+            "> Share quota telemetry [ ] off",
+            "Numbers only: tokens, % drop, model. No ids/paths/prompts.",
+            "[ View what is sent ] [ View local ledger ]",
         ],
     );
-    press(&mut state, KeyCode::Tab);
-    shows(&state, &["> default policy most-quota"]);
-    press(&mut state, KeyCode::Tab);
-    shows(&state, &["[interface]"]);
+
+    go_tab(&mut state, Tab::Updates);
+    shows(
+        &state,
+        &[
+            "RELEASES",
+            "> Check for updates [x] on",
+            "Release channel ‹ stable ›",
+        ],
+    );
+
+    go_tab(&mut state, Tab::Advanced);
+    shows(
+        &state,
+        &[
+            "COMPACTION HINTS",
+            "> Diagnostics [ ] off",
+            "Savings estimate [ ] off",
+            "Break-even point [ ] off",
+            "METRICS IN STATUS LINE",
+            "Cache hits ‹ default (off) › ‹ default ›",
+            "Context used ‹ default (off) › ‹ default ›",
+        ],
+    );
 }
 
 #[test]
-fn only_another_value_is_saved_and_it_reaches_the_configuration() {
-    let mut state = opened();
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["> auto (now)", "reduces them over SSH"]);
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-
-    press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Up);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
-        panic!("nothing saved");
-    };
-    assert_eq!(change, PreferenceChange::Animations(AnimationSetting::Off));
+fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     let mut config = AppConfig::default();
+    let mut state = opened();
+
+    // Left/Right cycles Theme inline without opening a picker.
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+        panic!("expected inline enum save");
+    };
+    assert_eq!(change, PreferenceChange::Theme(ThemeSetting::Dark));
     change.apply(&mut config);
-    assert_eq!(config.animations, AnimationSetting::Off);
+    state.show(Preferences::of(&config));
+
+    // Space toggles Mouse boolean inline.
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+        panic!("expected inline bool toggle");
+    };
+    assert_eq!(change, PreferenceChange::Mouse(true));
+    change.apply(&mut config);
+    assert!(config.mouse);
+
+    // Status line provider checkbox row: move right to copilot (index 3) and toggle with space.
+    go_tab(&mut state, Tab::Statusline);
+    press(&mut state, KeyCode::Down);
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Right);
+    }
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+        panic!("expected copilot checkbox toggle");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::StatuslineProvider(ProviderKind::Copilot, false)
+    );
+    change.apply(&mut config);
+    assert!(!config.effective_statusline().providers.copilot);
+
+    // Advanced metric row: space cycles shown, enter switches to style, right cycles style.
+    go_tab(&mut state, Tab::Advanced);
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+        panic!("expected metric shown save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::StatuslineMetricEnabled(toly_store::TelemetryMetric::Hit, Some(true))
+    );
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+        panic!("expected metric style save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::StatuslineMetricStyle(
+            toly_store::TelemetryMetric::Hit,
+            toly_store::StatuslineTelemetryStyle::Percent,
+        )
+    );
+
+    // Privacy action buttons: View what is sent modal and View local ledger effect.
+    go_tab(&mut state, Tab::Privacy);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["What quota telemetry sends", "Never sent:"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::OpenTelemetry
+    );
+
     PreferenceChange::Interval(ProviderKind::Codex, RefreshInterval::OFF).apply(&mut config);
     assert_eq!(config.refresh.interval(ProviderKind::Codex), None);
     PreferenceChange::StatuslineDirection(StatuslineDirection::Used).apply(&mut config);
@@ -150,9 +270,10 @@ fn an_interval_written_by_hand_stays_on_offer() {
     config.refresh.agy = interval(90);
     let mut state = SettingsState::default();
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
-    shows(&state, &["> agy every 90 s"]);
+    shows(&state, &["> agy ‹ every 90 s ›"]);
+    // Interval has >4 choices, so Enter opens the list picker.
     press(&mut state, KeyCode::Enter);
 
     shows(
@@ -173,7 +294,9 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
     let mut state = SettingsState::default();
     state.show(preferences);
 
-    shows(&state, &["! 2 accounts share as when added: see /doctor"]);
+    shows(&state, &["! 2 accounts share as when added: see 6 Doctor"]);
+    go_tab(&mut state, Tab::Quota);
+    press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Enter);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::Back);
@@ -182,17 +305,17 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
 #[test]
 fn autocompact_tab_shows_live_brt_preview_panel() {
     let mut state = opened();
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    let preview_idx = state
+    go_tab(&mut state, Tab::Autocompact);
+    let actions_idx = state
         .visible_settings()
         .iter()
-        .position(|s| *s == Setting::AutocompactPreview)
-        .expect("AutocompactPreview");
-    for _ in 0..preview_idx {
+        .position(|s| *s == Setting::AutocompactActionsRow)
+        .expect("AutocompactActionsRow");
+    for _ in 0..actions_idx {
         press(&mut state, KeyCode::Down);
     }
+    // Second button is [ View preview ].
+    press(&mut state, KeyCode::Right);
     press(&mut state, KeyCode::Enter);
     shows(
         &state,
@@ -225,17 +348,16 @@ fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
     let mut state = SettingsState::default();
     state.open();
     state.show(prefs);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    let preview_idx = state
+    go_tab(&mut state, Tab::Autocompact);
+    let actions_idx = state
         .visible_settings()
         .iter()
-        .position(|s| *s == Setting::AutocompactPreview)
-        .expect("AutocompactPreview");
-    for _ in 0..preview_idx {
+        .position(|s| *s == Setting::AutocompactActionsRow)
+        .expect("AutocompactActionsRow");
+    for _ in 0..actions_idx {
         press(&mut state, KeyCode::Down);
     }
+    press(&mut state, KeyCode::Right);
     press(&mut state, KeyCode::Enter);
     shows(&state, &["200k window", "from logs"]);
 }
@@ -265,9 +387,7 @@ fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
     let mut state = SettingsState::default();
     state.open();
     state.show(prefs);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
     let select_idx = Tab::Autocompact
         .lines(state.preferences.as_ref())
         .iter()
@@ -283,7 +403,7 @@ fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
 }
 
 #[test]
-fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
+fn advanced_tab_edits_account_override_and_remaining_model_fields() {
     use toly_core::{
         AccountConfig, AccountId, AutocompactMode, ModelProfileOverride, ProviderKind,
     };
@@ -308,38 +428,24 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-
-    // Expand Advanced section first to reach per-account and manual model overrides.
-    let adv_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactAdvanced)
-        .expect("AutocompactAdvanced");
-    for _ in 0..adv_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    go_tab(&mut state, Tab::Advanced);
 
     let lines = state.visible_settings();
     let acc_idx = lines
         .iter()
         .position(|s| matches!(s, Setting::AutocompactAccount(0)))
         .expect("AutocompactAccount");
-    for _ in adv_idx..acc_idx {
+    for _ in 0..acc_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> claude-work inherit"]);
-    press(&mut state, KeyCode::Enter);
-    shows(
-        &state,
-        &["> inherit (now)", "native", "observe", "adaptive"],
-    );
-    press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+    shows(&state, &["> claude-work ‹ default ›"]);
+    // Cycle inline: default -> native -> observe.
+    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Right) else {
+        panic!("expected native save");
+    };
+    c1.apply(&mut config);
+    state.show(Preferences::of(&config));
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
         panic!("expected account override save");
     };
     assert_eq!(
@@ -359,7 +465,7 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
     for _ in acc_idx..long_in_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> long-ctx in mult default (1.0x)"]);
+    shows(&state, &["> Long-ctx in mult ‹ default (1.0x) ›"]);
 
     let output_usd_idx = lines
         .iter()
@@ -370,7 +476,10 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
     }
     shows(
         &state,
-        &["long-ctx out mult default (1.0x)", "> output $/MTok $12.50"],
+        &[
+            "Long-ctx out mult ‹ default (1.0x) ›",
+            "> Output $/MTok ‹ $12.50/M ›",
+        ],
     );
 
     let key = "claude/claude-opus-5-5".to_owned();
@@ -405,19 +514,19 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    assert_eq!(state.tab, Tab::Autocompact);
+    go_tab(&mut state, Tab::Autocompact);
 
     let total_lines = state.visible_settings().len();
     let theme = Theme::default();
     for _ in 0..total_lines {
         let setting = state.visible_settings()[state.line];
-        let label = setting.name(state.preferences.as_ref());
-        let label = label.trim();
+        let label = if setting == Setting::AutocompactActionsRow {
+            "Auto-calibrate".to_owned()
+        } else {
+            setting.name(state.preferences.as_ref())
+        };
         for &(w, h) in &VIEWPORTS {
-            assert_frame_invariants(w, h, &["[autocompact]", "> ", label], |frame| {
+            assert_frame_invariants(w, h, &["Autocompact", "> ", label.trim()], |frame| {
                 SettingsFrame {
                     state: &state,
                     theme: &theme,
@@ -432,7 +541,7 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
 proptest::proptest! {
     #[test]
     fn settings_screen_invariants_hold_for_arbitrary_keys_and_sizes(
-        actions in proptest::collection::vec(0u8..8, 1..40),
+        actions in proptest::collection::vec(0u8..10, 1..40),
         width in 80u16..140,
         height in 24u16..42,
     ) {
@@ -458,10 +567,12 @@ proptest::proptest! {
                 1 => KeyCode::BackTab,
                 2 => KeyCode::Down,
                 3 => KeyCode::Up,
-                4 => KeyCode::Enter,
-                5 => KeyCode::Esc,
-                6 => KeyCode::Char('?'),
-                _ => KeyCode::Char('j'),
+                4 => KeyCode::Left,
+                5 => KeyCode::Right,
+                6 => KeyCode::Char(' '),
+                7 => KeyCode::Enter,
+                8 => KeyCode::Esc,
+                _ => KeyCode::Char('?'),
             };
             let effect = press(&mut state, key);
             if let SettingsEffect::Save(change) = effect {
@@ -472,13 +583,12 @@ proptest::proptest! {
         }
 
         let theme = Theme::default();
-        let tab_marker = format!("[{}]", state.tab.name());
-        let expected_marker = if state.preview_modal {
-            "Token Economy"
-        } else if state.calibration_preview.is_some() {
-            "Calibration Preview"
-        } else {
-            tab_marker.as_str()
+        let expected_marker = match &state.overlay {
+            SettingsOverlay::Help => "Keys",
+            SettingsOverlay::PreviewModal => "Token Economy",
+            SettingsOverlay::CalibrationPreview(_) => "Calibration Preview",
+            SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
+            _ => state.tab.name(),
         };
         let text = assert_frame_invariants(width, height, &[expected_marker], |frame| {
             SettingsFrame {
@@ -487,13 +597,14 @@ proptest::proptest! {
             }
             .render(frame, frame.area());
         });
-        if !state.help
-            && !state.preview_modal
-            && state.chooser.is_none()
-            && state.calibration_preview.is_none()
-        {
+        if matches!(state.overlay, SettingsOverlay::None) {
             let current = state.visible_settings()[state.line];
-            let label = current.name(state.preferences.as_ref());
+            let label = match current {
+                Setting::AutocompactActionsRow => "Auto-calibrate".to_owned(),
+                Setting::PrivacyActionsRow => "View what is sent".to_owned(),
+                Setting::StatuslineProvidersRow => "opencode".to_owned(),
+                other => other.name(state.preferences.as_ref()),
+            };
             proptest::prop_assert!(
                 text.contains(label.trim()),
                 "missing `{}` in:\n{text}",
@@ -509,16 +620,11 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
 
-    // Move to preset -> choose Focus.
+    // Move to preset -> cycle right to Focus.
     press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["economic", "> balanced (now)", "focus"]);
-    press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
         panic!("expected preset save");
     };
     assert_eq!(
@@ -531,14 +637,16 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         toly_core::AutocompactPreset::Focus
     );
 
-    // Refresh preferences, skip calibration & calibration interval, and open [auto-calibrate] preview.
+    // Move to actions button row (index 5) and open [ Auto-calibrate ] preview.
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Down);
-    // Opening calibration shows unsaved preview first and defaults to Cancel.
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Down);
+    }
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert!(state.calibration_preview.is_some());
+    assert!(matches!(
+        state.overlay,
+        SettingsOverlay::CalibrationPreview(_)
+    ));
     shows(
         &state,
         &[
@@ -550,7 +658,7 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     );
     // Enter on Cancel saves nothing.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert!(state.calibration_preview.is_none());
+    assert!(matches!(state.overlay, SettingsOverlay::None));
 
     // Re-open, switch to Save calibration, and confirm.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
@@ -578,17 +686,12 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&config));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
 
-    // Move to `calibration` (row 2) -> choose `periodic`.
+    // Move to `Calibration` (row 2) -> cycle right to `periodic`.
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["> manual (now)", "periodic", "auto"]);
-    press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
         panic!("expected calibration type save");
     };
     assert_eq!(
@@ -601,14 +704,15 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
         CalibrationType::Periodic
     );
 
-    // Move to `calibration interval` (row 3) -> choose `24h`.
+    // Move to `Calibration interval` (row 3) -> cycle left twice to `24h` (7d -> 3d -> 24h).
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["24h", "3d", "> 7d (now)", "30d"]);
-    press(&mut state, KeyCode::Up);
-    press(&mut state, KeyCode::Up);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Left) else {
+        panic!("expected 3d save");
+    };
+    c1.apply(&mut config);
+    state.show(Preferences::of(&config));
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Left) else {
         panic!("expected calibration interval save");
     };
     assert_eq!(
@@ -697,20 +801,19 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&config).with_calibration_reports(vec![report]));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
 
     shows(&state, &["92k/64k", "+15%", "HI", "22k/4.2k"]);
 
-    let preview_idx = state
+    let actions_idx = state
         .visible_settings()
         .iter()
-        .position(|s| *s == Setting::AutocompactPreview)
-        .expect("AutocompactPreview");
-    for _ in 0..preview_idx {
+        .position(|s| *s == Setting::AutocompactActionsRow)
+        .expect("AutocompactActionsRow");
+    for _ in 0..actions_idx {
         press(&mut state, KeyCode::Down);
     }
+    press(&mut state, KeyCode::Right);
     press(&mut state, KeyCode::Enter);
 
     let theme = Theme::default();
@@ -731,20 +834,19 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
 #[test]
 fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
     let mut state = opened();
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
 
-    let preview_idx = state
+    let actions_idx = state
         .visible_settings()
         .iter()
-        .position(|s| *s == Setting::AutocompactPreview)
-        .expect("AutocompactPreview");
-    for _ in 0..preview_idx {
+        .position(|s| *s == Setting::AutocompactActionsRow)
+        .expect("AutocompactActionsRow");
+    for _ in 0..actions_idx {
         press(&mut state, KeyCode::Down);
     }
+    press(&mut state, KeyCode::Right);
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert!(state.preview_modal);
+    assert!(matches!(state.overlay, SettingsOverlay::PreviewModal));
 
     let theme = Theme::default();
     crate::tui::testing::assert_frame_invariants(
@@ -775,7 +877,7 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
     );
 
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    assert!(!state.preview_modal);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
 }
 
 #[test]
@@ -876,15 +978,13 @@ fn calibration_preview_modal_explains_consequences_and_preserves_manual_override
     let mut state = SettingsState::default();
     state.open();
     state.show(prefs);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    let cal_idx = state
+    go_tab(&mut state, Tab::Autocompact);
+    let actions_idx = state
         .visible_settings()
         .iter()
-        .position(|s| *s == Setting::AutocompactCalibrate)
-        .expect("AutocompactCalibrate");
-    for _ in 0..cal_idx {
+        .position(|s| *s == Setting::AutocompactActionsRow)
+        .expect("AutocompactActionsRow");
+    for _ in 0..actions_idx {
         press(&mut state, KeyCode::Down);
     }
     press(&mut state, KeyCode::Enter);
@@ -1046,9 +1146,7 @@ fn autocompact_hint_shows_only_selected_mode_description() {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&cfg));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Tab);
+    go_tab(&mut state, Tab::Autocompact);
     let shown = screen(&state);
     assert!(
         shown.contains("Track context and advise when compaction pays off."),
@@ -1065,18 +1163,14 @@ fn autocompact_hint_shows_only_selected_mode_description() {
 fn update_channel_toggles_between_stable_and_preview() {
     let mut config = AppConfig::default();
     let mut state = opened();
-    for _ in 0..4 {
-        press(&mut state, KeyCode::Tab);
-    }
+    go_tab(&mut state, Tab::Updates);
     press(&mut state, KeyCode::Down);
     shows(
         &state,
-        &["> update channel stable", "rolling developer builds"],
+        &["> Release channel ‹ stable ›", "rolling", "develop"],
     );
 
-    press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
         panic!("expected update channel save");
     };
     assert_eq!(

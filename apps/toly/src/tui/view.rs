@@ -29,6 +29,8 @@ const PANEL_PAD_LEFT: u16 = 2;
 const PANEL_PAD_HORIZONTAL: u16 = 3;
 /// Ellipsis used when trimming text to fit a column budget.
 const ELLIPSIS: &str = "...";
+/// Single-character ellipsis used for middle-truncated paths.
+const PATH_ELLIPSIS: char = '\u{2026}';
 /// Routing policies in the canonical order shown across screens.
 pub(super) const SELECTION_POLICIES: [SelectionPolicy; 3] = [
     SelectionPolicy::MostQuota,
@@ -103,21 +105,166 @@ pub(super) fn truncate_end(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Trims the start of `text` to at most `max_chars`, prefixing `...` when truncated.
-pub(super) fn truncate_start(text: &str, max_chars: usize) -> String {
-    let length = text.chars().count();
+/// Trims a filesystem path in the middle so its start and trailing folder name stay readable.
+pub(super) fn truncate_middle_path(path: &str, max_chars: usize) -> String {
+    let length = path.chars().count();
     if length <= max_chars {
-        return text.to_owned();
+        return path.to_owned();
     }
-    if max_chars <= ELLIPSIS.len() {
-        return text
-            .chars()
-            .skip(length.saturating_sub(max_chars))
-            .collect();
+    if max_chars == 0 {
+        return String::new();
     }
-    let kept = max_chars - ELLIPSIS.len();
-    let tail: String = text.chars().skip(length - kept).collect();
-    format!("{ELLIPSIS}{tail}")
+    if max_chars == 1 {
+        return PATH_ELLIPSIS.to_string();
+    }
+    // Keep the trailing "/<folder>" when possible so the current folder name is never lost.
+    if let Some(slash_idx) = path.rfind('/') {
+        let tail = &path[slash_idx..];
+        let tail_len = tail.chars().count();
+        if tail_len < max_chars {
+            let head_budget = max_chars - tail_len - 1;
+            let head: String = path.chars().take(head_budget).collect();
+            return format!("{head}{PATH_ELLIPSIS}{tail}");
+        }
+    }
+    let tail_len = max_chars - 1;
+    let tail: String = path.chars().skip(length - tail_len).collect();
+    format!("{PATH_ELLIPSIS}{tail}")
+}
+
+/// Fits a `<path> · <meta>` (or `<path>, <meta>`) project footer into `max_chars` by
+/// middle-truncating the path while keeping the folder name and policy suffix intact.
+pub(super) fn truncate_project_line(project: &str, max_chars: usize) -> String {
+    if project.chars().count() <= max_chars {
+        return project.to_owned();
+    }
+    let split = project.find(" · ").or_else(|| project.find(", "));
+    if let Some(idx) = split {
+        let (path, rest) = project.split_at(idx);
+        let rest_len = rest.chars().count();
+        if rest_len + 2 <= max_chars {
+            let path_budget = max_chars - rest_len;
+            return format!("{}{rest}", truncate_middle_path(path, path_budget));
+        }
+    }
+    truncate_middle_path(project, max_chars)
+}
+
+/// Top-level main screen tabs shown across primary screens and reachable with keys `1`-`6`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainTab {
+    Home,
+    Accounts,
+    Sessions,
+    Usage,
+    Settings,
+    Doctor,
+}
+
+impl MainTab {
+    const LEFT: [Self; 5] = [
+        Self::Home,
+        Self::Accounts,
+        Self::Sessions,
+        Self::Usage,
+        Self::Settings,
+    ];
+
+    pub(super) const fn number(self) -> char {
+        match self {
+            Self::Home => '1',
+            Self::Accounts => '2',
+            Self::Sessions => '3',
+            Self::Usage => '4',
+            Self::Settings => '5',
+            Self::Doctor => '6',
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Accounts => "Accounts",
+            Self::Sessions => "Sessions",
+            Self::Usage => "Usage",
+            Self::Settings => "Settings",
+            Self::Doctor => "Doctor",
+        }
+    }
+
+    pub(super) const fn from_digit(ch: char) -> Option<Self> {
+        match ch {
+            '1' => Some(Self::Home),
+            '2' => Some(Self::Accounts),
+            '3' => Some(Self::Sessions),
+            '4' => Some(Self::Usage),
+            '5' => Some(Self::Settings),
+            '6' => Some(Self::Doctor),
+            _ => None,
+        }
+    }
+
+    fn render_spans(self, active: bool, theme: &Theme) -> (Vec<Span<'static>>, usize) {
+        let num = self.number();
+        let label = self.label();
+        if active {
+            let text = format!("[{num} {label}]");
+            let width = text.chars().count();
+            (vec![Span::styled(text, theme.selected())], width)
+        } else {
+            let num_text = format!("{num}");
+            let label_text = format!(" {label}");
+            let width = 1 + label_text.chars().count();
+            (
+                vec![
+                    Span::styled(num_text, theme.heading()),
+                    Span::styled(label_text, theme.ink()),
+                ],
+                width,
+            )
+        }
+    }
+}
+
+/// Draws the fixed top navigation tab bar and a divider inside `area`, returning the body rect.
+pub(super) fn render_tab_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    active: MainTab,
+    theme: &Theme,
+) -> Rect {
+    let [bar, rule, body] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let mut spans = vec![Span::raw(" ")];
+    let mut left_width = 1usize;
+    for (idx, tab) in MainTab::LEFT.into_iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("   "));
+            left_width += 3;
+        }
+        let (tab_spans, width) = tab.render_spans(tab == active, theme);
+        spans.extend(tab_spans);
+        left_width += width;
+    }
+    let (doc_spans, doc_width) = MainTab::Doctor.render_spans(active == MainTab::Doctor, theme);
+    let total_width = usize::from(bar.width);
+    let gap = total_width
+        .saturating_sub(left_width + doc_width + 2)
+        .max(2);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(doc_spans);
+    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(theme.line()),
+        rule,
+    );
+    body
 }
 
 /// Outcome of feeding a key event to a [`TextInput`].
@@ -685,7 +832,20 @@ mod tests {
             budget in 0usize..40,
         ) {
             prop_assert!(truncate_end(&text, budget).chars().count() <= budget);
-            prop_assert!(truncate_start(&text, budget).chars().count() <= budget);
+            prop_assert!(truncate_middle_path(&text, budget).chars().count() <= budget);
+            prop_assert!(truncate_project_line(&text, budget).chars().count() <= budget);
         }
+    }
+
+    #[test]
+    fn middle_path_truncation_preserves_folder_name_and_policy_tail() {
+        let line = "/tmp/claude-1000/very-long-workspace-dir/scratchpad/tui · policy most-quota · no .toly.toml";
+        let trimmed = truncate_project_line(line, 64);
+        assert!(trimmed.chars().count() <= 64, "{trimmed}");
+        assert!(
+            trimmed.contains("/tui · policy most-quota · no .toly.toml"),
+            "{trimmed}"
+        );
+        assert!(trimmed.starts_with("/tmp/"), "{trimmed}");
     }
 }
