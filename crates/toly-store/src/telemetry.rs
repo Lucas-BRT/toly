@@ -1341,7 +1341,8 @@ fn session_model_turns(session: &SessionTelemetrySummary) -> BTreeMap<String, u6
         .any(|pt| pt.detail.model.is_some());
     if has_per_turn_model {
         for pt in &session.turn_history {
-            let key = encode_model_effort_key(pt.detail.model.as_deref(), pt.detail.effort.as_deref());
+            let key =
+                encode_model_effort_key(pt.detail.model.as_deref(), pt.detail.effort.as_deref());
             *counts.entry(key).or_insert(0) += 1;
         }
     } else if session.turns > 0 {
@@ -1412,7 +1413,14 @@ impl AccountQuotaCheckpoint {
             if current.tokens == 0 {
                 continue;
             }
-            if !current.model_turns.is_empty() {
+            if current.model_turns.is_empty() {
+                match current.model.as_deref() {
+                    Some(model) => {
+                        models.insert((model, current.effort.as_deref()));
+                    }
+                    None => uncertain = true,
+                }
+            } else {
                 for (mk, &count) in &current.model_turns {
                     if count == 0 {
                         continue;
@@ -1423,13 +1431,6 @@ impl AccountQuotaCheckpoint {
                         }
                         None => uncertain = true,
                     }
-                }
-            } else {
-                match current.model.as_deref() {
-                    Some(model) => {
-                        models.insert((model, current.effort.as_deref()));
-                    }
-                    None => uncertain = true,
                 }
             }
         }
@@ -2493,6 +2494,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn mixed_model_turns_within_one_session_are_never_verified() {
         use chrono::TimeDelta;
         use toly_core::{CURRENT_PARSER_REVISION, TurnDetail};
@@ -2509,7 +2511,12 @@ mod tests {
         let build_account = |turn_models: &[Option<&str>]| {
             let mut ses = SessionTelemetrySummary {
                 session_id: "ses-mix".to_owned(),
-                model: turn_models.iter().rev().flatten().next().map(|m| (*m).to_owned()),
+                model: turn_models
+                    .iter()
+                    .rev()
+                    .flatten()
+                    .next()
+                    .map(|m| (*m).to_owned()),
                 parser_revision: CURRENT_PARSER_REVISION,
                 ..SessionTelemetrySummary::default()
             };
@@ -2548,7 +2555,10 @@ mod tests {
 
         // Seed checkpoint with 2 opus turns.
         let _ = store.record_accounts_with_quotas(
-            &[build_account(&[Some("claude-opus-4-6"), Some("claude-opus-4-6")])],
+            &[build_account(&[
+                Some("claude-opus-4-6"),
+                Some("claude-opus-4-6"),
+            ])],
             &quota_fixture_status(&account_id, 90, resets_at),
             &capture,
             t0,

@@ -73,10 +73,11 @@ fn build_bars(models: Vec<ModelWeightReport>, plot_width: f64) -> (Vec<ChartBar>
             let est_turns = item
                 .estimated_turns_per_window()
                 .map_or_else(|| "—".to_owned(), |n| format!("~{n} turns/window"));
-            let factor_note = item.quota_hundredths_per_usd.map_or_else(
-                String::new,
-                |hundredths| format!(" · {:.2}%/$", hundredths / 100.0),
-            );
+            let factor_note = item
+                .quota_hundredths_per_usd
+                .map_or_else(String::new, |hundredths| {
+                    format!(" · {:.2}%/$", hundredths / 100.0)
+                });
             ChartBar {
                 key: item.key(),
                 short_label: truncate_label(&item.display_model(), 22),

@@ -37,9 +37,7 @@ pub fn fit_quota_factor(rows: &[FactorRow]) -> FactorFit {
     let items: Vec<WeightedRatio> = rows
         .iter()
         .filter(|row| {
-            row.quota_delta_hundredths > 0
-                && row.api_cost_usd.is_finite()
-                && row.api_cost_usd > 0.0
+            row.quota_delta_hundredths > 0 && row.api_cost_usd.is_finite() && row.api_cost_usd > 0.0
         })
         .map(|row| {
             let quota = row.quota_delta_hundredths as f64;

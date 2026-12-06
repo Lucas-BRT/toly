@@ -19,7 +19,7 @@ use tracing::{debug, warn};
 
 /// Path on Linux holding the local hostname for anonymous machine fingerprinting.
 const ETC_HOSTNAME_PATH: &str = "/etc/hostname";
-/// Timeout for best-effort opt-in telemetry uploads to Carcara.
+/// Timeout for best-effort opt-in telemetry uploads.
 const TELEMETRY_UPLOAD_TIMEOUT: Duration = Duration::from_secs(3);
 /// Maximum recent quota-burn samples sent per upload batch.
 const MAX_UPLOAD_SAMPLES: usize = 100;
@@ -510,20 +510,20 @@ pub(crate) const fn default_max_sessions() -> usize {
     DEFAULT_MAX_TELEMETRY_SESSIONS
 }
 
-/// Empirical subscription-quota weight ratios pulled from Carcara (`/v1/weights.json`).
+/// Empirical subscription-quota weight ratios pulled from the telemetry server (`/v1/weights.json`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CarcaraWeightPrior {
+pub(crate) struct CommunityWeightPrior {
     pub(crate) cache_read_ratio: f64,
     pub(crate) output_ratio: f64,
 }
 
 #[derive(serde::Deserialize)]
-struct CarcaraWeightsResponse {
-    models: Vec<CarcaraWeightRow>,
+struct CommunityWeightsResponse {
+    models: Vec<CommunityWeightRow>,
 }
 
 #[derive(serde::Deserialize)]
-struct CarcaraWeightRow {
+struct CommunityWeightRow {
     provider: String,
     model: String,
     #[serde(default)]
@@ -536,12 +536,12 @@ struct CarcaraWeightRow {
     output_ratio: f64,
 }
 
-/// Minimum Carcara sample count before adopting a community weight prior.
-const MIN_CARCARA_PRIOR_SAMPLES: usize = 4;
+/// Minimum server sample count before adopting a community weight prior.
+const MIN_COMMUNITY_PRIOR_SAMPLES: usize = 4;
 
-/// Fetches community-calibrated `5h` quota weight ratios from Carcara when opted in.
+/// Fetches community-calibrated `5h` quota weight ratios when telemetry sharing is enabled.
 #[must_use]
-pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, CarcaraWeightPrior> {
+pub(crate) fn pull_community_weights(config: &AppConfig) -> BTreeMap<String, CommunityWeightPrior> {
     if !config.telemetry_share {
         return BTreeMap::new();
     }
@@ -554,26 +554,26 @@ pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, Carca
         .build()
         .new_agent();
     let Ok(mut response) = agent.get(&endpoint).call() else {
-        debug!(%endpoint, "carcara weights pull failed");
+        debug!(%endpoint, "community weights pull failed");
         return BTreeMap::new();
     };
-    let Ok(parsed) = response.body_mut().read_json::<CarcaraWeightsResponse>() else {
-        debug!(%endpoint, "carcara weights response parse failed");
+    let Ok(parsed) = response.body_mut().read_json::<CommunityWeightsResponse>() else {
+        debug!(%endpoint, "community weights response parse failed");
         return BTreeMap::new();
     };
     parsed.into_priors()
 }
 
-impl CarcaraWeightsResponse {
+impl CommunityWeightsResponse {
     /// Keys priors by `provider/model`. Rows that differ only by reasoning effort compete and the
     /// one with the most samples wins; true duplicates (same effort) are dropped as ambiguous.
-    fn into_priors(self) -> BTreeMap<String, CarcaraWeightPrior> {
-        let mut priors: BTreeMap<String, (String, usize, CarcaraWeightPrior)> = BTreeMap::new();
+    fn into_priors(self) -> BTreeMap<String, CommunityWeightPrior> {
+        let mut priors: BTreeMap<String, (String, usize, CommunityWeightPrior)> = BTreeMap::new();
         let mut ambiguous = std::collections::BTreeSet::new();
         for row in self.models {
             if row.window_name != "5h"
                 || row.weights_ready == Some(false)
-                || row.samples < MIN_CARCARA_PRIOR_SAMPLES
+                || row.samples < MIN_COMMUNITY_PRIOR_SAMPLES
                 || !row.cache_read_ratio.is_finite()
                 || !row.output_ratio.is_finite()
                 || row.cache_read_ratio <= 0.0
@@ -582,7 +582,7 @@ impl CarcaraWeightsResponse {
                 continue;
             }
             let key = format!("{}/{}", row.provider, row.model);
-            let prior = CarcaraWeightPrior {
+            let prior = CommunityWeightPrior {
                 cache_read_ratio: row.cache_read_ratio,
                 output_ratio: row.output_ratio,
             };
@@ -607,7 +607,7 @@ impl CarcaraWeightsResponse {
 #[cfg(test)]
 mod tests {
     use super::{
-        CarcaraWeightsResponse, MAX_UPLOAD_SAMPLES, MIN_CARCARA_PRIOR_SAMPLES,
+        CommunityWeightsResponse, MAX_UPLOAD_SAMPLES, MIN_COMMUNITY_PRIOR_SAMPLES,
         build_sample_payload, build_sample_payload_range, collect_account_hashes,
         collect_telemetry_for, provider_account_hash, sample_record_id, samples_to_upload,
     };
@@ -621,12 +621,12 @@ mod tests {
     use toly_store::{AppConfig, TelemetryLedger, TelemetryStore, XdgPaths};
 
     #[test]
-    fn carcara_priors_accept_legacy_rows_and_respect_explicit_readiness() {
+    fn community_priors_accept_legacy_rows_and_respect_explicit_readiness() {
         let legacy = serde_json::json!({
             "provider": "claude",
             "model": "legacy",
             "window_name": "5h",
-            "samples": MIN_CARCARA_PRIOR_SAMPLES,
+            "samples": MIN_COMMUNITY_PRIOR_SAMPLES,
             "cache_read_ratio": 0.5,
             "output_ratio": 2.0,
         });
@@ -638,10 +638,10 @@ mod tests {
         unready["weights_ready"] = serde_json::json!(false);
         let mut duplicate = ready.clone();
         duplicate["model"] = serde_json::json!("duplicate");
-        let parsed: CarcaraWeightsResponse = serde_json::from_value(serde_json::json!({
+        let parsed: CommunityWeightsResponse = serde_json::from_value(serde_json::json!({
             "models": [legacy, ready, unready, duplicate.clone(), duplicate],
         }))
-        .expect("Carcara response");
+        .expect("community weights response");
         let priors = parsed.into_priors();
         assert_eq!(
             priors.keys().map(String::as_str).collect::<Vec<_>>(),

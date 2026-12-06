@@ -142,16 +142,13 @@ impl TelemetryService {
         let _permit = Arc::clone(&self.upload)
             .try_acquire_owned()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
-        let response = store
-            .insert_batch(&batch, budget)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "telemetry ingest write failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "telemetry database unavailable".to_owned(),
-                )
-            })?;
+        let response = store.insert_batch(&batch, budget).await.map_err(|error| {
+            tracing::error!(%error, "telemetry ingest write failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "telemetry database unavailable".to_owned(),
+            )
+        })?;
         if response.accepted > 0 {
             let _ = self.updates.send(());
         }

@@ -116,8 +116,7 @@ and clients send them again later. Requests are also limited per minute
 (`TOLY_RATE_LIMIT_SAMPLES_PER_MIN`, `TOLY_RATE_LIMIT_REPORT_PER_MIN`).
 
 The API caches reports for 60 seconds and uses up to the latest 1,000 eligible
-samples per report. Uploads cannot grow the database past 10,000 sample rows.
-At capacity, new rows are counted in the upload response's `at_capacity` field.
-Existing rows remain available for review or archiving. Window names are
-stored in canonical form (`5h`, `weekly`, `weekly-<model>` for Claude's
-per-model weeks), and existing rows are renamed at startup.
+samples per report. The database keeps the newest 50,000 sample rows and rotates
+out the oldest on ingest (`at_capacity` remains `0` for older clients). Window
+names are stored in canonical form (`5h`, `weekly`, `weekly-<model>` for
+Claude's per-model weeks), and existing rows are renamed at startup.
