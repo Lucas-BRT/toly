@@ -1,14 +1,13 @@
 use topcoat::{
     Result,
     context::Cx,
-    view::{Attributes, Child, Class, StaticClass, View, class, component, view},
+    view::{Attributes, Child, StaticClass, View, class, component, view},
 };
 
 /// The visual style of a [`badge`].
 ///
 /// [`Default`] is `BadgeVariant::Primary`, used when no variant is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum BadgeVariant {
     /// The primary-filled badge for highlighted statuses.
     #[default]
@@ -42,25 +41,10 @@ const BASE: StaticClass = class!(
     "border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
 );
 
-/// Builds the full class list for a badge of the given `variant`.
-///
-/// Use it to give badge styling to another element, such as a link:
-///
-/// ```ignore
-/// view! {
-///     <a href="/releases/v2" class=(badge_variants(BadgeVariant::Outline))>"v2.0"</a>
-/// }
-/// ```
-#[must_use]
-pub fn badge_variants(variant: BadgeVariant) -> Class<(StaticClass, StaticClass)> {
-    class!(BASE, variant.classes())
-}
-
 /// A small label for a status or count.
 ///
 /// `variant` defaults to `Primary`. Pass the label as children and extra attributes
 /// through `attrs`. Attributes go on the `<span>`, with classes added to its classes.
-/// Use [`badge_variants`] to apply the same styling to another element.
 ///
 /// ```ignore
 /// view! {

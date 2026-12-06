@@ -326,7 +326,6 @@ pub struct ModelWeightReport {
     pub confidence: String,
 }
 
-#[allow(dead_code)]
 impl ModelWeightReport {
     /// Stable identifier used to preserve open disclosure state across HTMX updates.
     pub fn key(&self) -> String {
@@ -342,19 +341,6 @@ impl ModelWeightReport {
             self.model.clone()
         } else {
             format!("{} · {}", self.model, self.effort)
-        }
-    }
-
-    pub fn is_low_confidence(&self) -> bool {
-        self.confidence == "low"
-    }
-
-    pub fn confidence_rank(&self) -> u8 {
-        match self.confidence.as_str() {
-            "high" => 4,
-            "medium" => 3,
-            "early" => 2,
-            _ => 1,
         }
     }
 

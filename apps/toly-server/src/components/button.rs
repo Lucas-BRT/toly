@@ -8,7 +8,6 @@ use topcoat::{
 ///
 /// [`Default`] is `ButtonVariant::Primary`, used when no variant is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ButtonVariant {
     /// The primary-filled button for the main action.
     #[default]
@@ -19,8 +18,6 @@ pub enum ButtonVariant {
     Outline,
     /// No fill until hovered, for toolbars and inline actions.
     Ghost,
-    /// A destructive-filled button for actions such as deleting data.
-    Destructive,
 }
 
 impl ButtonVariant {
@@ -45,10 +42,6 @@ impl ButtonVariant {
             Self::Ghost => class!(
                 "border-transparent text-foreground hover:bg-foreground/5 active:bg-foreground/10",
             ),
-            Self::Destructive => class!(
-                "border-transparent bg-destructive text-destructive-foreground shadow-xs",
-                "hover:bg-destructive/90 active:bg-destructive/80",
-            ),
         }
     }
 }
@@ -57,17 +50,12 @@ impl ButtonVariant {
 ///
 /// [`Default`] is `ButtonSize::Md`, used when no size is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ButtonSize {
     /// A compact button.
     Sm,
     /// The standard button size.
     #[default]
     Md,
-    /// A prominent button.
-    Lg,
-    /// A square button sized for a single icon.
-    Icon,
 }
 
 impl ButtonSize {
@@ -76,8 +64,6 @@ impl ButtonSize {
         match self {
             Self::Sm => class!("h-8 gap-1.5 rounded-md px-3"),
             Self::Md => class!("h-9 gap-2 rounded-lg px-4"),
-            Self::Lg => class!("h-10 gap-2 rounded-lg px-5"),
-            Self::Icon => class!("size-9 rounded-lg"),
         }
     }
 }

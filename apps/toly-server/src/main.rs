@@ -1,6 +1,5 @@
 //! Release downloads and opt-in quota telemetry server for `toly`.
 
-#[allow(dead_code)]
 mod components;
 mod config;
 mod landing;

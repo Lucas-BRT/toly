@@ -20,37 +20,17 @@ file = "src/components/badge.rs"
 hash = "sha256:53bddb06a7db178a09d1e9395c1edb5e055b5f50107e8d4708ca029ecc1593af"
 file = "src/components/button.rs"
 
-[registries.topcoat.components.card]
-hash = "sha256:e08d76f7aef2db99246f144b904419db5aacd5712af8112b611f11454203b621"
-file = "src/components/card.rs"
-
 [registries.topcoat.components.dialog]
 hash = "sha256:bbcce6b5cd511ed60d1de887f90b099c01aaa3c9c38fa87bfa6337614a737c32"
 file = "src/components/dialog.rs"
-
-[registries.topcoat.components.dropdown_menu]
-hash = "sha256:4357a7c9af23128d3f1d190fc50dc9da3b91d26a7add583e9e198ce14e6349b8"
-file = "src/components/dropdown_menu.rs"
-
-[registries.topcoat.components.floating]
-hash = "sha256:66636f7861a3eb370ee736de1a40aff889ec15e491d7aae57b64ad05e25d5cdd"
-file = "src/components/floating.rs"
 
 [registries.topcoat.components.input]
 hash = "sha256:22c01bc78089bfc7e22406af86cfd1e9ba6074f60a169b331dfe3e3882e93912"
 file = "src/components/input.rs"
 
-[registries.topcoat.components.kbd]
-hash = "sha256:a563cfed3a2de8ff263a53ed360a53324ac04bb44e58f3bb821d48777f3375f7"
-file = "src/components/kbd.rs"
-
 [registries.topcoat.components.select]
 hash = "sha256:7c1abb7c8e45c6c12fa1139d9ade26417809a1188c6422b364945ff1b664acab"
 file = "src/components/select.rs"
-
-[registries.topcoat.components.separator]
-hash = "sha256:0f9a13299c7e7aa95c90fc2cc0670abbf3acacb786d739479f2f1d051f9216b5"
-file = "src/components/separator.rs"
 
 [registries.topcoat.components.table]
 hash = "sha256:d68f9e91742366229dde0fb512b0eea9aa71b05b713dc4dbd9ef2ad7b78dea1f"
@@ -59,7 +39,3 @@ file = "src/components/table.rs"
 [registries.topcoat.components.tabs]
 hash = "sha256:dab0fabe3745d18793cbcc15fbb538478e5c8d26631a8cfb1294f489befd6690"
 file = "src/components/tabs.rs"
-
-[registries.topcoat.components.tooltip]
-hash = "sha256:b9b2c2790d5cd0499ea6b3f33aeaf08c132be21bc67f35035e17ed6776db76d3"
-file = "src/components/tooltip.rs"

@@ -25,8 +25,6 @@ pub(crate) struct ReportSnapshot {
     pub(crate) report_json: Vec<u8>,
     pub(crate) weights_json: Vec<u8>,
     pub(crate) stale: bool,
-    #[allow(dead_code)]
-    pub(crate) upstream_live: bool,
 }
 
 #[derive(Clone)]
@@ -69,7 +67,6 @@ impl TelemetryService {
     }
 
     /// Subscribes to live notifications emitted whenever new telemetry samples are accepted.
-    #[allow(dead_code)]
     pub(crate) fn subscribe_updates(&self) -> broadcast::Receiver<()> {
         self.updates.subscribe()
     }
@@ -170,7 +167,6 @@ async fn build_local_snapshot(store: &TelemetryStore) -> anyhow::Result<ReportSn
         report_json,
         weights_json,
         stale: false,
-        upstream_live: false,
     })
 }
 
@@ -200,6 +196,5 @@ fn fetch_upstream_snapshot(base_url: &str) -> anyhow::Result<ReportSnapshot> {
         report_json: report_body,
         weights_json: weights_body,
         stale: false,
-        upstream_live: true,
     })
 }
