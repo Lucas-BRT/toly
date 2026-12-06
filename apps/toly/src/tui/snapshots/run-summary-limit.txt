@@ -5,15 +5,15 @@
 │                                                             █▀▄██████        │
 │                                                             ▝▀▀█▀█▀▀▘        │
 │                                                                              │
-│    ACCOUNTS USED   claude-work                                               │
 │    QUOTA NOW       claude-work  checking...                                  │
 │    COOLDOWN        claude-work  resets in 4h59m                              │
 │                                                                              │
-│    No other account could take over.                                         │
+│    Its cooldown is saved, so the next run goes to another account.           │
 │    Nothing else was started.                                                 │
-│    claude-home (claude:default): cooling down for 1h02m; claude-lab          │
-│    (claude:default): authentication required; inspect with `toly ls          │
-│    claude` and `toly doctor`                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 │                                                                              │
 │    > Back to home                                                            │
 │      Run claude again                                                        │

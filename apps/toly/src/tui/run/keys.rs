@@ -106,7 +106,7 @@ impl Interface {
         shown: Shown<'a>,
         elapsed: Duration,
     ) -> SummaryFrame<'a> {
-        let account = ended.end.record.last_account();
+        let account = ended.end.record.account();
         SummaryFrame {
             state: &ended.choice,
             end: &ended.end,

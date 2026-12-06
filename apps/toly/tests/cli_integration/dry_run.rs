@@ -69,7 +69,7 @@ fn dry_run_explains_routing_without_writes_and_reports_next_release() {
     assert!(!blocked.status.success());
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("next known availability:"));
 
-    let incompatible = env.run_cli(&["run", "--account", "work", "--no-failover"]);
+    let incompatible = env.run_cli(&["run", "--account", "work", "--require-quota"]);
     assert!(!incompatible.status.success());
     assert!(String::from_utf8_lossy(&incompatible.stderr).contains("cannot be used with"));
 }

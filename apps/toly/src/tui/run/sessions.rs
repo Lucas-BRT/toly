@@ -40,7 +40,7 @@ impl Interface {
         let request = handoff.request.clone();
         let end = run_session(guard, look, host, handoff)?;
         feed.reload(state);
-        if let Some(account) = end.record.last_account() {
+        if let Some(account) = end.record.account() {
             feed.probe(host, Some(account), state);
         }
         self.status.clear();

@@ -185,7 +185,6 @@ impl Execute for Auto {
                         autocompact: None,
                         dry_run,
                         require_quota: true,
-                        failover: false,
                         resume: None,
                         args,
                     },

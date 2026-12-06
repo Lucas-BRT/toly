@@ -1,6 +1,6 @@
-//! The screens of a run: handoff, failover countdown and summary.
+//! The screens of a run: handoff and summary.
 
-use super::{FAILOVER_DELAY, Limit, Outcome, SessionEnd, SummaryState};
+use super::{Outcome, SessionEnd, SummaryState};
 use crate::tui::quota::{span, windows_left};
 use crate::tui::theme::Theme;
 use crate::tui::view::draws_armadillos;
@@ -12,7 +12,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use std::time::Duration;
-use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket};
+use toly_core::{AccountId, AccountStatus, ModelBucket};
 use toly_mascot::{
     Armadillo, COMPANION_COLUMNS, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, SPRITE_ROWS,
     SpriteSize,
@@ -24,8 +24,6 @@ const MARGIN: u16 = 4;
 const FACT_WIDTH: usize = 16;
 /// Time the ball takes to roll one column away during the handoff.
 const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
-/// Width of the countdown bar.
-const BAR_WIDTH: u16 = 30;
 
 /// Writes one line `row` rows below the top of `area`.
 fn put(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>, align: Alignment) {
@@ -123,120 +121,6 @@ impl HandoffFrame<'_> {
     }
 }
 
-/// The wait before a rate-limited run starts again elsewhere.
-pub(in crate::tui) struct FailoverFrame<'a> {
-    pub(in crate::tui) theme: &'a Theme,
-    pub(in crate::tui) mascot: Mascot,
-    pub(in crate::tui) from: &'a Limit,
-    pub(in crate::tui) to: &'a AccountConfig,
-    pub(in crate::tui) now: DateTime<Utc>,
-    pub(in crate::tui) elapsed: Duration,
-    pub(in crate::tui) seconds: u64,
-}
-
-impl FailoverFrame<'_> {
-    pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = stage(
-            framed(
-                frame,
-                "toly > Failover",
-                &[("esc", "stop and go back")],
-                self.theme,
-            ),
-            FRAMED_ROWS,
-        );
-        centered(
-            frame,
-            body,
-            1,
-            format!("{} hit its usage limit and exited", self.from.account),
-            self.theme.warn(),
-        );
-        let (left, right) = (
-            body.x + 12,
-            body.x + body.width.saturating_sub(12 + COMPANION_COLUMNS),
-        );
-        let provider = self.to.provider;
-        let coats = [Coat::companion(provider, 0), Coat::companion(provider, 1)];
-        for ((x, posture), coat) in [(left, Posture::Ball), (right, Posture::Open)]
-            .into_iter()
-            .zip(coats)
-        {
-            sprite(
-                frame,
-                self.mascot,
-                (SpriteSize::Companion, posture),
-                coat,
-                (x, body.y + 3),
-                self.elapsed,
-            );
-        }
-        let reset = format!(
-            "resets in {}",
-            span(self.from.resets_at.signed_duration_since(self.now))
-        );
-        for (row, from, to) in [
-            (7, self.from.account.to_string(), self.to.id.to_string()),
-            (8, reset, "ready".to_owned()),
-        ] {
-            put(
-                frame,
-                Rect::new(left, body.y, body.right().saturating_sub(left), body.height),
-                row,
-                Line::raw(from),
-                Alignment::Left,
-            );
-            put(
-                frame,
-                Rect::new(
-                    right,
-                    body.y,
-                    body.right().saturating_sub(right),
-                    body.height,
-                ),
-                row,
-                Line::raw(to),
-                Alignment::Left,
-            );
-        }
-        centered(frame, body, 5, "----->".to_owned(), self.theme.muted());
-        centered(
-            frame,
-            body,
-            11,
-            format!(
-                "Starting {provider} again on {}, same arguments.",
-                self.to.id
-            ),
-            self.theme.ink(),
-        );
-        centered(
-            frame,
-            body,
-            12,
-            "This is a new run of the agent.".to_owned(),
-            self.theme.muted(),
-        );
-        centered(
-            frame,
-            body,
-            15,
-            format!("Launching in {}s", self.seconds),
-            self.theme.heading(),
-        );
-        let left_part = FAILOVER_DELAY.saturating_sub(self.elapsed).as_millis();
-        let filled = (left_part * u128::from(BAR_WIDTH)).div_ceil(FAILOVER_DELAY.as_millis());
-        let filled = usize::try_from(filled).unwrap_or_default();
-        let bar = format!(
-            "[{}{}]",
-            "#".repeat(filled),
-            " ".repeat(usize::from(BAR_WIDTH).saturating_sub(filled))
-        );
-        centered(frame, body, 16, bar, self.theme.accent());
-    }
-}
-
-/// A duration as a session length: `8s`, `42m 10s` or `1h 02m`.
 fn length(took: Duration) -> String {
     let seconds = took.as_secs();
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -279,26 +163,13 @@ impl SummaryFrame<'_> {
     fn facts(&self) -> Vec<(&'static str, String)> {
         let record = &self.end.record;
         let mut facts = Vec::new();
-        if !record.launches.is_empty() {
-            let used: Vec<_> = record
-                .launches
-                .iter()
-                .map(|(account, _)| account.to_string())
-                .collect();
-            let failovers = match used.len() - 1 {
-                0 => String::new(),
-                1 => "   (1 failover)".to_owned(),
-                count => format!("   ({count} failovers)"),
-            };
-            facts.push(("ACCOUNTS USED", format!("{}{failovers}", used.join(" -> "))));
-        }
-        if let Some(account) = record.last_account() {
+        if let Some(account) = record.account() {
             facts.push(("QUOTA NOW", format!("{account}  {}", self.quota())));
         }
-        facts.extend(record.limits.iter().map(|limit| {
+        if let Some(limit) = &record.limit {
             let reset = span(limit.resets_at.signed_duration_since(self.now));
-            ("COOLDOWN", format!("{}  resets in {reset}", limit.account))
-        }));
+            facts.push(("COOLDOWN", format!("{}  resets in {reset}", limit.account)));
+        }
         facts
     }
 

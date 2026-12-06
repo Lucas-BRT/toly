@@ -48,9 +48,10 @@ To see why a given account is or is not chosen, use
 - **`--require-quota` or `auto run` selects nothing:** they need a measured
   percentage or an unlimited plan. See
   [quota sources](configuration.md#quota-sources).
-- **No failover after a limit:** see
-  [when failover happens](advanced.md#failover-after-a-rate-limit). `auto run`
-  never fails over.
+- **A limit did not switch accounts:** toly no longer moves a run to another
+  account; it saves the cooldown so the next run goes elsewhere. Interactive
+  Claude Code and Codex show their limit inside their own screen, so toly sees it
+  only through quota readings. See [rate limits](advanced.md#rate-limits).
 - **Wrong account, or a wrapper misbehaves:** call the CLI directly with
   `command <cli>`, or inspect the choice with
   `toly run <provider> --dry-run`.

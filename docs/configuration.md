@@ -204,7 +204,7 @@ there is no command that edits it.
 | `ZDOTDIR` | Where the shell setup and uninstall commands look for `.zshrc`. |
 | `TOLY_NO_UPDATE_CHECK` | `1` or `true` disables the release check and notice. |
 | `TOLY_GITHUB_TOKEN` | Optional token for the GitHub release metadata requests made by toly. |
-| `RUST_LOG` | Turns on the log on standard error, which is off when unset. Try `warn`, `info` or `debug`. `toly dash` never writes it, because it would be drawn over the interface. In tayassu 0.6.1, the default was `warn`. |
+| `RUST_LOG` | Turns on the log on standard error, which is off when unset. Try `warn`, `info` or `debug`. The dashboard never writes it, because it would be drawn over the interface. In tayassu 0.6.1, the default was `warn`. |
 | `TOLY_VERSION`, `TOLY_INSTALL_DIR` | [Install script only](getting-started.md#install). |
 
 When toly starts an agent it also sets internal `TOLY_HOST_*` variables, so

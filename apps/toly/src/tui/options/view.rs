@@ -153,10 +153,6 @@ impl OptionsFrame<'_> {
                     .visible_window(room, state.focus == Field::Arguments);
                 format!("[{shown:<room$}]")
             }
-            Field::Failover => format!(
-                "{} start new run on next account if rate-limited",
-                check(state.failover)
-            ),
             Field::RequireQuota => format!(
                 "{} probe live quota before choosing account",
                 check(state.require_quota)
@@ -201,7 +197,6 @@ impl OptionsFrame<'_> {
             (Field::Model, "Quota group"),
             (Field::Policy, "Policy"),
             (Field::Arguments, "Arguments"),
-            (Field::Failover, "Failover"),
             (Field::RequireQuota, "Probe quota"),
         ];
         let mut row = 1;

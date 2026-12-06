@@ -162,7 +162,6 @@ fn every_choice_is_in_the_command_and_the_command_asks_for_the_same_run() {
     fixture.choose(&mut state, Field::Model, 1);
     fixture.choose(&mut state, Field::Policy, 3);
     fixture.type_arguments(&mut state, "-p 'fix the \"login\" bug' --resume");
-    fixture.choose(&mut state, Field::Failover, 1);
     fixture.choose(&mut state, Field::RequireQuota, 1);
 
     let request = state.request().expect("request");
@@ -172,7 +171,6 @@ fn every_choice_is_in_the_command_and_the_command_asks_for_the_same_run() {
     );
     assert_eq!(request.model, Some(MODEL.parse().expect("bucket")));
     assert_eq!(request.policy, Some(SelectionPolicy::SoonestReset));
-    assert!(!request.failover);
     assert!(request.require_quota);
     assert_eq!(fixture.parsed(&shell_command(&request)), request);
 }
@@ -192,15 +190,14 @@ fn a_named_account_drops_what_does_not_apply_to_it() {
     let request = state.request().expect("request");
     assert_eq!(request.account, Some(id("claude-work")));
     assert_eq!(request.policy, None);
-    assert!(!request.failover && !request.require_quota);
+    assert!(!request.require_quota);
     assert_eq!(
         shell_command(&request),
         "toly run claude --account claude-work"
     );
     assert_eq!(fixture.parsed(&shell_command(&request)), request);
-    // A line that does not apply does not change.
-    fixture.choose(&mut state, Field::Failover, 1);
-    assert!(state.failover);
+    // A line that does not apply keeps its choice for when it applies again.
+    assert!(state.require_quota);
 }
 
 #[test]
@@ -313,7 +310,6 @@ fn footer_enter_hints_match_each_focused_field() {
         (Field::Model, "next"),
         (Field::Policy, "next"),
         (Field::Arguments, "next"),
-        (Field::Failover, "toggle"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
         (Field::DryRun, "dry run"),
@@ -325,14 +321,14 @@ fn footer_enter_hints_match_each_focused_field() {
     }
     // Disabled toggles on a named account move on with Enter instead of toggling.
     state.choose_account(id("claude-work"));
-    state.focus = Field::Failover;
+    state.focus = Field::RequireQuota;
     assert_eq!(enter_hint(&state), "next");
     fixture.press(&mut state, KeyCode::Enter);
-    assert_eq!(state.focus, Field::RequireQuota);
+    assert_eq!(state.focus, Field::Launch);
 }
 
 #[test]
-fn presentation_clarifies_failover_quota_group_cached_choice_and_policy() {
+fn presentation_clarifies_quota_group_cached_choice_and_policy() {
     let fixture = Fixture::new();
     let mut state = fixture.open();
     fixture.choose(&mut state, Field::Policy, 1);
@@ -341,7 +337,6 @@ fn presentation_clarifies_failover_quota_group_cached_choice_and_policy() {
         "Quota group",
         "model quota group",
         "highest remaining quota first",
-        "start new run on next account if rate-limited",
         "CACHED CHOICE",
     ] {
         assert!(
@@ -404,7 +399,6 @@ fn plan() -> RunPlan {
     RunPlan {
         asks_for_paid_usage: false,
         start: None,
-        handovers: Vec::new(),
         decision: RoutingDecision {
             selection: Selection {
                 account: fixture.accounts[0].clone(),

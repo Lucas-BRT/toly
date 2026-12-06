@@ -396,7 +396,7 @@ impl DetailAction {
 
     const fn label(self, enabled: bool, needs_login: bool) -> &'static str {
         match self {
-            Self::Run => "Run on this account (no failover)",
+            Self::Run => "Run on this account",
             Self::Login if needs_login => "Log in (leaves toly to authenticate)",
             Self::Login => "Re-authenticate (leaves toly)",
             Self::Toggle if enabled => "Disable (skip in routing)",

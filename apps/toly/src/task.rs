@@ -590,7 +590,6 @@ fn headless_run_request(
         chain: None,
         policy: None,
         require_quota: false,
-        failover: false,
         dry_run: false,
         resume: None,
         model: None,

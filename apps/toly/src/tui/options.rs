@@ -98,7 +98,6 @@ pub(super) enum Field {
     Model,
     Policy,
     Arguments,
-    Failover,
     RequireQuota,
     Launch,
     DryRun,
@@ -106,13 +105,12 @@ pub(super) enum Field {
 }
 
 impl Field {
-    const ORDER: [Self; 10] = [
+    const ORDER: [Self; 9] = [
         Self::Agent,
         Self::Target,
         Self::Model,
         Self::Policy,
         Self::Arguments,
-        Self::Failover,
         Self::RequireQuota,
         Self::Launch,
         Self::DryRun,
@@ -136,7 +134,7 @@ impl Field {
     }
 
     const fn is_toggle(self) -> bool {
-        matches!(self, Self::Failover | Self::RequireQuota)
+        matches!(self, Self::RequireQuota)
     }
 }
 
@@ -205,7 +203,6 @@ pub(super) struct OptionsState {
     /// `None` leaves the policy to the project or the global configuration.
     policy: Option<SelectionPolicy>,
     arguments: TextInput,
-    failover: bool,
     require_quota: bool,
     focus: Field,
     help: bool,
@@ -231,7 +228,6 @@ impl OptionsState {
             model: None,
             policy: None,
             arguments: TextInput::default(),
-            failover: true,
             require_quota: false,
             focus: Field::default(),
             help: false,
@@ -309,7 +305,6 @@ impl OptionsState {
     pub(super) fn not_applicable(&self, field: Field) -> Option<&'static str> {
         match (&self.target, field) {
             (Target::Account(_), Field::Policy) => Some("a named account is not ranked"),
-            (Target::Account(_), Field::Failover) => Some("a named account never fails over"),
             (Target::Account(_), Field::RequireQuota) => Some("not available for a named account"),
             (Target::Chain(_), Field::Agent) => Some("the chain names its agents"),
             (Target::Chain(_), Field::Model) => Some("the chain names its model quota groups"),
@@ -345,7 +340,6 @@ impl OptionsState {
             autocompact: None,
             dry_run: false,
             require_quota: self.require_quota && applies(Field::RequireQuota),
-            failover: self.failover && applies(Field::Failover),
             resume: None,
             args,
         })
@@ -383,7 +377,6 @@ impl OptionsState {
                     .collect();
                 self.policy = cycled(&policies, &self.policy, forward);
             }
-            Field::Failover => self.failover = !self.failover,
             Field::RequireQuota => self.require_quota = !self.require_quota,
             Field::Launch | Field::DryRun | Field::Cancel => {
                 self.focus = self.focus.button_neighbour(forward);
@@ -475,14 +468,9 @@ pub(super) fn shell_command(request: &RunRequest) -> String {
             words.extend([option.to_owned(), value]);
         }
     }
-    // A named account takes neither option.
-    if request.account.is_none() {
-        if !request.failover {
-            words.push("--no-failover".to_owned());
-        }
-        if request.require_quota {
-            words.push("--require-quota".to_owned());
-        }
+    // A named account does not take it.
+    if request.account.is_none() && request.require_quota {
+        words.push("--require-quota".to_owned());
     }
     if !request.args.is_empty() {
         words.push("--".to_owned());

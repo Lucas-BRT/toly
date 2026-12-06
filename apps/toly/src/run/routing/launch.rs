@@ -1,12 +1,12 @@
-//! Launching the agent, and going on to another account after a rate limit.
+//! Launching the agent on the account routing chose.
 
 use crate::app::App;
 use crate::integrations::statusline;
 use crate::ops::login::sign_in;
-use crate::run::decision::{Selection, SelectionReason};
+use crate::run::decision::Selection;
 use crate::run::handover::Carried;
-use crate::run::observer::{NoFailover, RunObserver};
-use crate::run::routing::handover::confirm_move;
+use crate::run::observer::RunObserver;
+use crate::run::routing::handover::confirm_handover;
 use crate::run::routing::request::RunRequest;
 use crate::run::session::{
     Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
@@ -26,35 +26,6 @@ use toly_providers::{AdapterRegistry, FailedRun, LaunchRules, model_asked_for};
 use toly_store::ProjectConfig;
 use tracing::{debug, info, warn};
 
-/// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
-const MAX_FAILOVER_ATTEMPTS: usize = 2;
-
-/// What stays the same through the attempts of one run.
-struct Run<'a> {
-    request: &'a RunRequest,
-    project: Option<&'a ProjectConfig>,
-    cwd: PathBuf,
-    router: AccountRouter,
-}
-
-/// Which attempt of a run an account gets, counting from one.
-#[derive(Debug, Clone, Copy)]
-struct Attempt {
-    number: usize,
-    of: usize,
-}
-
-impl Attempt {
-    /// Whether an earlier account stopped at a rate limit.
-    const fn is_failover(self) -> bool {
-        self.number > 1
-    }
-
-    const fn is_last(self) -> bool {
-        self.number >= self.of
-    }
-}
-
 /// Full result of one single-account launch attempt, for callers such as `toly task` that
 /// decide retries, handoffs or stage failure without exiting the process.
 #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
@@ -65,41 +36,6 @@ pub(crate) struct AttemptOutcome {
     pub(crate) cooldown: Option<CooldownEntry>,
 }
 
-/// An agent that stopped at a rate limit and left the run to another account.
-struct Limited {
-    account: AccountId,
-    exit: AgentExit,
-}
-
-/// What an attempt did with the run.
-enum Outcome {
-    Ended(AgentExit),
-    MovesOn(Limited),
-}
-
-/// The account of the next attempt, if there is one.
-enum Next {
-    Account(Selection),
-    /// No other account can take over; the run ends as the last agent did.
-    NoOne(AgentExit),
-}
-
-/// Why a run stopped by a rate limit stays on its account, if it does.
-fn failover_obstacle(
-    reason: SelectionReason,
-    request: &RunRequest,
-    attempt: Attempt,
-) -> Option<NoFailover> {
-    match reason {
-        SelectionReason::Forced => Some(NoFailover::ForcedAccount),
-        SelectionReason::Resume => Some(NoFailover::ResumedConversation),
-        _ if !request.failover => Some(NoFailover::TurnedOff),
-        _ if attempt.is_last() => Some(NoFailover::NoAttemptLeft),
-        _ => None,
-    }
-}
-
-/// The running toly binary, which status lines call back.
 fn toly_executable() -> Result<PathBuf> {
     let path = env::current_exe().context("cannot find the toly executable")?;
     statusline_executable(path)
@@ -145,10 +81,11 @@ fn statusline_resolves_a_replaced_executable() {
 }
 
 impl App {
-    /// Routes `req` and runs the agent, failing over on a rate limit when allowed.
+    /// Routes `req` and runs the agent once. A rate limit it stops at is saved as a
+    /// cooldown, so the next run is routed elsewhere.
     ///
-    /// Returns the status of the last agent that ran without ending this process, so that
-    /// a host that outlives the agent can report it.
+    /// Returns the status of the agent without ending this process, so that a host that
+    /// outlives the agent can report it.
     pub(crate) fn run_agent(
         &mut self,
         req: &RunRequest,
@@ -159,53 +96,29 @@ impl App {
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .toly.toml")?
             .map(|(_, cfg)| cfg);
+        let project = project_cfg.as_ref();
 
         if let Some(exit) = self.run_with_host_configuration(req, &mut *out)? {
             return Ok(exit);
         }
         if req.dry_run {
-            self.plan_run(req, project_cfg.as_ref(), &cwd, &self.state)?
+            self.plan_run(req, project, &cwd, &self.state)?
                 .write_to(&mut out, req)?;
             return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
 
-        let run = Run {
-            request: req,
-            project: project_cfg.as_ref(),
-            router: AccountRouter::new(self.effective_policy(req, project_cfg.as_ref()))
-                .require_quota(req.require_quota),
-            cwd,
-        };
-        let attempts = if req.failover {
-            MAX_FAILOVER_ATTEMPTS
-        } else {
-            1
-        };
-        let mut limited = Vec::new();
-        for number in 1..=attempts {
-            let selection = match self.next_account(&run, &limited, observer)? {
-                Next::Account(selection) => selection,
-                Next::NoOne(exit) => return Ok(exit),
-            };
-            let handover = self.handover(req, run.project, &selection)?;
-            let last = limited.last().map(|(_, exit)| *exit);
-            if let Some(exit) =
-                self.ask_before_launch(observer, &selection, handover.as_ref(), last)?
-            {
-                return Ok(exit);
-            }
-            let attempt = Attempt {
-                number,
-                of: attempts,
-            };
-            match self.try_account(&run, attempt, selection, handover, observer)? {
-                Outcome::Ended(exit) => return Ok(exit),
-                Outcome::MovesOn(stopped) => limited.push((stopped.account, stopped.exit)),
-            }
+        let router = AccountRouter::new(self.effective_policy(req, project))
+            .require_quota(req.require_quota);
+        let selection = self.choose_account(req, project, &cwd, router)?;
+        let handover = self.handover(req, project, &selection)?;
+        self.ask_before_launch(observer, &selection, handover.as_ref())?;
+        observer.launching(&selection);
+        let result = self.launch_attempt(&cwd, req, project, selection, handover, false)?;
+        if let Some(cooldown) = &result.cooldown {
+            observer.rate_limited(&result.account, cooldown);
         }
-        // The last attempt never moves on, so the run has ended above.
-        Ok(AgentExit::SUCCESS)
+        Ok(result.exit)
     }
 
     /// Runs the CLI on the configuration the user already has, outside any profile,
@@ -256,52 +169,37 @@ impl App {
         Ok(Some(status.into()))
     }
 
-    /// Chooses the account of the next attempt, after those in `limited`. When quota
-    /// runs out everywhere, an account that goes on at a cost is still a choice.
-    fn next_account(
+    /// Chooses the account to launch. When quota runs out everywhere, an account that
+    /// goes on at a cost is still a choice.
+    fn choose_account(
         &mut self,
-        run: &Run<'_>,
-        limited: &[(AccountId, AgentExit)],
-        observer: &mut dyn RunObserver,
-    ) -> Result<Next> {
-        let selected =
-            self.select_for_attempt(run.request, run.project, &run.cwd, run.router, limited);
+        req: &RunRequest,
+        project: Option<&ProjectConfig>,
+        cwd: &Path,
+        router: AccountRouter,
+    ) -> Result<Selection> {
+        let selected = self.select_account(req, project, cwd, router);
         // `Ctrl-C` can arrive while every probe still succeeds: never launch after it.
-        if run.request.require_quota && INTERRUPTS.pending() {
+        if req.require_quota && INTERRUPTS.pending() {
             let _ = writeln!(io::stderr(), "toly: interrupted; no agent was launched");
             bail!("interrupted before launch");
         }
-        let error = match selected {
-            Ok(selection) => return Ok(Next::Account(selection)),
-            Err(error) => error,
-        };
-        if let Some(paid) = self.paid_selection(run.request, run.project, limited, &self.state)? {
-            return Ok(Next::Account(paid));
+        match selected {
+            Ok(selection) => Ok(selection),
+            Err(error) => self.paid_selection(req, project, &self.state)?.ok_or(error),
         }
-        let Some((_, exit)) = limited.last() else {
-            return Err(error);
-        };
-        let _ = writeln!(io::stderr(), "toly: no fallback account: {error:#}");
-        observer.no_failover(NoFailover::NoAccount(format!("{error:#}")));
-        Ok(Next::NoOne(*exit))
     }
 
-    /// Asks what has to be accepted before `selection` is launched: moving to it, the
-    /// arguments it would not get and paid usage. Nothing of the account is touched yet.
-    ///
-    /// Returns `None` to go on. A no ends the run with `last`, the status of the agent
-    /// that ran before, and is an error if none did.
+    /// Asks what has to be accepted before `selection` is launched: the arguments it
+    /// would not get and paid usage. Nothing of the account is touched yet; a no is an
+    /// error.
     fn ask_before_launch(
         &self,
         observer: &mut dyn RunObserver,
         selection: &Selection,
         handover: Option<&Carried>,
-        last: Option<AgentExit>,
-    ) -> Result<Option<AgentExit>> {
-        if !confirm_move(observer, handover, selection, last.is_some())? {
-            if last.is_some() {
-                return Ok(last);
-            }
+    ) -> Result<()> {
+        if !confirm_handover(observer, handover, selection)? {
             bail!(
                 "'{}' was not launched: not every argument can be carried over to {}, and \
                  that was not accepted (toly asks only in a terminal)",
@@ -312,64 +210,17 @@ impl App {
         if let Some(question) = self.paid_question(selection)
             && !observer.confirm_paid_usage(&question)?
         {
-            if last.is_some() {
-                return Ok(last);
-            }
             bail!(
                 "'{}' was not launched: its plan limit is used up and paid usage was not \
                  accepted (toly asks only in a terminal)",
                 question.account
             );
         }
-        Ok(None)
+        Ok(())
     }
 
-    /// Launches the agent of `selection`, records a rate limit it stopped at and says
-    /// whether the run goes on. The session is held until this returns.
-    fn try_account(
-        &mut self,
-        run: &Run<'_>,
-        attempt: Attempt,
-        selection: Selection,
-        handover: Option<Carried>,
-        observer: &mut dyn RunObserver,
-    ) -> Result<Outcome> {
-        observer.launching(&selection);
-        let reason = selection.reason;
-        if attempt.is_failover() {
-            let _ = writeln!(
-                io::stderr(),
-                "toly: failing over to '{}'",
-                selection.account.id
-            );
-        }
-        let result = self.launch_attempt(
-            &run.cwd,
-            run.request,
-            run.project,
-            selection,
-            handover,
-            false,
-        )?;
-        let Some(cooldown) = result.cooldown else {
-            return Ok(Outcome::Ended(result.exit));
-        };
-        observer.rate_limited(&result.account, &cooldown);
-
-        Ok(match failover_obstacle(reason, run.request, attempt) {
-            Some(obstacle) => {
-                observer.no_failover(obstacle);
-                Outcome::Ended(result.exit)
-            }
-            None => Outcome::MovesOn(Limited {
-                account: result.account,
-                exit: result.exit,
-            }),
-        })
-    }
-
-    /// Executes a single account launch, recording any detected rate limit without deciding
-    /// failover or ending the process.
+    /// Executes a single account launch, recording any detected rate limit without ending
+    /// the process.
     #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
     pub(crate) fn launch_attempt(
         &mut self,

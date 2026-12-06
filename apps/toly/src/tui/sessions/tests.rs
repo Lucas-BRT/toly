@@ -76,7 +76,7 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     assert!(rendered.contains("Sessions · recovery"));
     assert!(rendered.contains("Scope: folder toly"));
     assert!(rendered.contains("up to 20 recent/acct"));
-    assert!(rendered.contains("Session recovery: resumes on owning account"));
+    assert!(rendered.contains("Session recovery: resumes on the account that owns it"));
     assert!(rendered.contains("codex codex-work ● active"));
     assert!(rendered.contains("Fix MCP auth"));
     assert!(rendered.contains("agy agy-work ◐ recent"));
@@ -107,7 +107,6 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
             "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid")
         ))
     );
-    assert!(!req.failover);
 }
 
 #[test]

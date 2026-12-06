@@ -21,7 +21,7 @@ usage limits, and do not want to log out and back in to switch.
   ([Some logins cannot be separated](docs/safety.md#what-is-not-separated).)
 - Shows quota, cooldowns and login state in a table or a terminal dashboard.
 - Picks an account by policy, with fallback chains and per-project preferences.
-- Retries once on another account when it detects a rate limit.
+- Records a cooldown when it detects a rate limit, so the next run goes to another account.
 - Runs agents and manages accounts, routing and settings from the
   dashboard.
 
@@ -90,11 +90,9 @@ or `opencode` as needed.
    toly run claude              # start the agent with that profile
    ```
 
-   In an interactive terminal, running `toly` alone opens the live dashboard
-   (`toly dash`).
+   In an interactive terminal, running `toly` alone opens the live dashboard.
 
-4. Add a second account for the same provider so toly can route and fail over
-   between them:
+4. Add a second account for the same provider so toly can route between them:
 
    ```bash
    toly add claude claude-work  # creates an isolated profile and starts login
@@ -129,7 +127,7 @@ Once two or more accounts are working, settle into a low-friction routine:
 
   See [routing policies](docs/advanced.md#routing-policies),
   [fallback chains](docs/advanced.md#fallback-chains), and
-  [failover after a rate limit](docs/advanced.md#failover-after-a-rate-limit).
+  [rate limits](docs/advanced.md#rate-limits).
 - **Resume work across accounts:** list or continue recent sessions from the
   current folder without remembering which account started them:
 
@@ -156,8 +154,8 @@ keep accounts healthy and understand usage patterns:
 
   ```bash
   toly telemetry               # overview across accounts
-  toly telemetry --sessions    # per-session totals
-  toly telemetry --report      # compare context windows and compaction triggers per model
+  toly telemetry sessions      # per-session totals
+  toly telemetry report        # compare context windows and compaction triggers per model
   toly telemetry --group-by month
   ```
 - **Tune autocompact and status-line output (optional):** configure
@@ -192,7 +190,7 @@ The [documentation index](docs/README.md) links everything.
 | ------------------------------------------------ | -------------------------------------------------------------- |
 | [Getting started](docs/getting-started.md)       | Install and first run.                                         |
 | [Everyday use](docs/everyday-use.md)             | Accounts, quota, dashboard, update, uninstall.                 |
-| [Advanced use](docs/advanced.md)                 | Routing, chains, failover, background probing, shell wrappers. |
+| [Advanced use](docs/advanced.md)                 | Routing, chains, rate limits, background probing, shell wrappers. |
 | [Command reference](docs/commands.md)            | Every command and flag.                                        |
 | [Configuration and files](docs/configuration.md) | Settings, variables, paths, quota sources.                     |
 | [Troubleshooting](docs/troubleshooting.md)       | Common problems.                                               |

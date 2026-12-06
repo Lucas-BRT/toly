@@ -152,7 +152,6 @@ pub(crate) fn resume_request_for(listed: &ListedSession, extra_args: Vec<String>
         autocompact: None,
         dry_run: false,
         require_quota: false,
-        failover: false,
         resume: Some(ResumeMode::Id(listed.session.id.clone())),
         args: extra_args,
     }
@@ -178,7 +177,6 @@ pub(crate) fn resolve_last_session(
             autocompact: None,
             dry_run: false,
             require_quota: false,
-            failover: false,
             resume: Some(ResumeMode::Last),
             args: extra_args,
         });

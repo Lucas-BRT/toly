@@ -13,7 +13,7 @@ lower case.
 | Command | Purpose |
 | --- | --- |
 | [`ls`](#ls) | Show accounts, quota and cooldowns. |
-| [`dash`](#dash) | Interactive dashboard. |
+| [`toly`](#the-dashboard) | Interactive dashboard (no subcommand, at a terminal). |
 | [`probe`](#probe) | Refresh quota and login state. |
 | [`add`](#add), [`import`](#import), [`login`](#login) | Create and authenticate accounts. |
 | [`edit`, `enable`, `disable`](#edit-enable-disable), [`rm`](#rm) | Change or remove accounts. |
@@ -36,10 +36,10 @@ lower case.
 Reads saved data only. See
 [reading the account table](everyday-use.md#read-the-account-table).
 
-## dash
+## The dashboard
 
-`toly dash` (alias `dashboard`), or just `toly` in an interactive terminal.
-It opens on a home that can run
+`toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
+There is no `dash` subcommand. It opens on a home that can run
 an agent or log an account in. Screens and keys are described in
 [everyday use](everyday-use.md#use-the-dashboard).
 
@@ -139,7 +139,6 @@ tracked.
 | `--policy <NAME>` | project, then global | `priority`, `most-quota` or `soonest-reset`. |
 | `--dry-run` | off | Explain the selection and do not start the agent. |
 | `--require-quota` | off | Probe first and [require measured quota](advanced.md#requiring-measured-quota). Not with a named account. |
-| `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
 | `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
 In `adaptive` mode, Toly requests live Codex compaction over the local app-server
@@ -149,8 +148,9 @@ only after Codex confirms compaction for the requested thread.
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 
-With `--require-quota`, quota is fetched again before every
-failover launch.
+A [rate limit](advanced.md#rate-limits) ends the run with the agent's status and
+saves a cooldown, so the next run goes to another account. `--no-failover` is
+still accepted for old shell wrappers and changes nothing.
 
 ## where
 
@@ -170,7 +170,7 @@ account, `--chain` or `--policy` is required. `--global` writes the policy to
 ## auto
 
 - `toly auto run [--chain <CHAIN>] [--dry-run] [-- ARGS...]`: start an agent on
-  a target with measured quota. **No failover.** `--dry-run` uses the last
+  a target with measured quota. `--dry-run` uses the last
   recorded quota. See [automatic routing](advanced.md#automatic-routing).
 - `toly auto probe`: probe all accounts and enable and start the probe timer.
   If no units exist, they are created with a 15-minute interval.
@@ -191,7 +191,7 @@ See [background probing](advanced.md#background-probing) and
 
 ## activate
 
-`toly activate <bash|zsh|fish> [--provider <PROVIDER>]... [--no-failover]`
+`toly activate <bash|zsh|fish> [--provider <PROVIDER>]...`
 
 Prints wrapper functions and completion code to standard output.
 
@@ -241,15 +241,28 @@ the provider configuration to the user.
 
 ## telemetry
 
-`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--history] [--report] [--group-by <DIM>] [--limit <N>] [--json]`
+`toly telemetry [sessions|history|report|overhead|calibrate] [--account <ID>] [--session <PREFIX>] [--group-by <DIM>] [--limit <N>] [--json]`
 
 Reads local token, cache-hit, context-occupancy, and compaction telemetry
-across accounts (`--sessions` lists per-session totals; `--session <PREFIX>`
-prints turn-by-turn history and BRT compaction advice when `autocompact` is
-`observe` or `adaptive`; `--history` shows stored history in `telemetry.json`;
-`--report` compares theoretical vs. observed windows, session turn medians,
-and BRT compaction triggers per model; `--group-by <provider|account|model|day|month|mode>`
-aggregates captured tokens, cost, and cache/BRT savings by dimension).
+across accounts. With no view it prints account totals.
+
+- `sessions` lists per-session totals.
+- `history` shows the recorded per-provider and per-model history, with
+  compaction events, from `telemetry.db`.
+- `report` compares theoretical vs. observed windows, session turn medians,
+  and BRT compaction triggers per model.
+- `overhead` shows fixed profile overhead (rules, MCP schemas, skills) and
+  what tools, MCP servers and skills added.
+- `calibrate [--preset <economic|balanced|focus>] [--apply]` recommends
+  compaction thresholds from local session logs; `--apply` saves them into
+  `config.toml`.
+- `--session <PREFIX>` prints turn-by-turn history and BRT compaction advice
+  when `autocompact` is `observe` or `adaptive`.
+- `--group-by <provider|account|model|day|month|mode>` aggregates captured
+  tokens, cost, and cache/BRT savings by dimension.
+
+The older flags (`--sessions`, `--history`, `--report`, `--overhead`,
+`--calibrate`) still work.
 
 ## cooldown
 
@@ -303,6 +316,8 @@ executables set as `binary_override`. toly has no updater command for Codex or
 custom CLIs; update them the way you installed them.
 
 ## migrate
+
+Hidden from `toly --help`: toly names it when data of the former name is found.
 
 `toly migrate [--dry-run] [-y|--yes]`
 

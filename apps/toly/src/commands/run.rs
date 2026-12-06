@@ -71,7 +71,7 @@ impl Target {
     }
 }
 
-/// Select the best account for a provider (or chain) and invoke its CLI, failing over on rate limits.
+/// Select the best account for a provider (or chain) and invoke its CLI. A rate limit ends the run and saves a cooldown for the next one.
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools, clippy::option_option)]
 pub struct Run {
@@ -83,8 +83,9 @@ pub struct Run {
     /// Refresh usage before launch and select only an account with measured quota remaining.
     #[arg(long, conflicts_with_all = ["account", "account_arg"])]
     require_quota: bool,
-    /// Do not retry on the next available account when the first hits a rate limit.
-    #[arg(long, conflicts_with_all = ["account", "account_arg"])]
+    /// Accepted and ignored: toly no longer moves a run to another account. Shell wrappers
+    /// installed by older versions still pass it.
+    #[arg(long, hide = true)]
     no_failover: bool,
     /// Continue the most recent conversation in this folder.
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
@@ -111,8 +112,8 @@ impl Run {
         let model = self.target.model.clone();
         let policy = self.target.policy;
         let (provider, account) = self.target.resolve(app)?;
-        if account.is_some() && (self.require_quota || self.no_failover) {
-            bail!("`--require-quota` and `--no-failover` cannot be used with an explicit account");
+        if account.is_some() && self.require_quota {
+            bail!("`--require-quota` cannot be used with an explicit account");
         }
         let resume = if self.continue_last {
             Some(ResumeMode::Last)
@@ -127,8 +128,6 @@ impl Run {
             bail!("`--continue` and `--resume` cannot be used with `--chain`");
         }
         Ok(RunRequest {
-            // A named account or resumed session never fails over.
-            failover: account.is_none() && !self.no_failover && resume.is_none(),
             account,
             provider,
             chain,
@@ -194,7 +193,6 @@ impl Execute for Where {
                 autocompact: None,
                 dry_run: true,
                 require_quota: false,
-                failover: false,
                 resume: None,
                 args: Vec::new(),
             },
