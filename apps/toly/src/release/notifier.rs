@@ -64,6 +64,11 @@ impl UpdateNotifier {
         if !config.update_check {
             return true;
         }
+        // A brand-new install has nothing to update yet, and the first impression should not
+        // be a network call or an "update available" line under the setup.
+        if config.accounts.is_empty() && config.setup == toly_store::SetupProgress::Pending {
+            return true;
+        }
         if env::var_os(NO_UPDATE_CHECK_ENV).is_some_and(|v| v == "1" || v == "true") {
             return true;
         }
@@ -247,6 +252,19 @@ mod tests {
     use super::*;
     use crate::release::registry::Release;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_new_install_skips_the_update_check_until_setup_is_done() {
+        let mut config = AppConfig::default();
+        assert!(UpdateNotifier::should_skip(None, &config));
+        config.setup = toly_store::SetupProgress::Done;
+        // The environment can still turn it off, so only the setup part is checked.
+        if env::var_os(NO_UPDATE_CHECK_ENV).is_none()
+            && env::var_os(crate::integrations::shell::COMPLETION_ENV).is_none()
+        {
+            assert!(!UpdateNotifier::should_skip(None, &config));
+        }
+    }
 
     struct StaticSource(Release);
 

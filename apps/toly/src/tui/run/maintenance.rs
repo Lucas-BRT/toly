@@ -28,15 +28,21 @@ impl Interface {
                 match host.set_preference(PreferenceChange::Mascot(mascot)) {
                     Ok(options) => {
                         self.mascot = options.mascot();
-                        self.welcome.go_to_import();
-                        self.welcome.found(host.import_candidates());
+                        self.welcome.go_to_summary();
                     }
                     Err(error) => self
                         .welcome
                         .set_notice(format!("Could not save: {error:#}")),
                 }
             }
-            WelcomeEffect::ReadImport => self.welcome.found(host.import_candidates()),
+            WelcomeEffect::Share { share } => {
+                match host.set_preference(PreferenceChange::TelemetryShare(share)) {
+                    Ok(_) => self.welcome.go_to_armadillo(),
+                    Err(error) => self
+                        .welcome
+                        .set_notice(format!("Could not save: {error:#}")),
+                }
+            }
             WelcomeEffect::Import(providers) => match host.import(providers) {
                 Ok(imported) => self.welcome.imported(imported),
                 Err(error) => {

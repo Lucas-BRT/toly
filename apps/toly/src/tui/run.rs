@@ -248,6 +248,10 @@ fn init_interface(
 ) -> Interface {
     let cwd = host.cwd().to_path_buf();
     let mut interface = Interface::new(options, cwd.clone());
+    if interface.screen == Screen::Welcome {
+        // The first step lists the logins already on this computer.
+        interface.welcome.found(host.import_candidates());
+    }
     if let Some(initial) = initial_sessions {
         interface.screen = Screen::Sessions;
         interface

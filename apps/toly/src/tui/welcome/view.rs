@@ -17,7 +17,7 @@ const NOTICE_ROWS: u16 = 2;
 /// Rows of the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 2;
 /// How many steps there are.
-const STEPS: u8 = 3;
+const STEPS: u8 = 4;
 
 /// Everything one frame of the setup is drawn from.
 pub(in crate::tui) struct WelcomeFrame<'a> {
@@ -30,8 +30,9 @@ pub(in crate::tui) struct WelcomeFrame<'a> {
 impl WelcomeFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let number = match self.state.step {
-            Step::Armadillo { .. } => 1,
-            Step::Import(_) => 2,
+            Step::Import(_) => 1,
+            Step::Share { .. } => 2,
+            Step::Armadillo { .. } => 3,
             Step::Summary(_) | Step::Done => STEPS,
         };
         let title = format!(" Welcome to toly, step {number} of {STEPS} ");
@@ -54,6 +55,15 @@ impl WelcomeFrame<'_> {
             )
         };
         let keys: &[(&str, &str)] = match &self.state.step {
+            Step::Share { share } => {
+                self.render_share(frame, padded(body), *share);
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "next"),
+                    ("s", "skip (no sharing)"),
+                    ("esc", "skip setup"),
+                ]
+            }
             Step::Armadillo { text_only } => {
                 self.render_armadillo(frame, padded(body), *text_only);
                 &[
@@ -98,6 +108,39 @@ impl WelcomeFrame<'_> {
             frame.render_widget(paragraph, padded(notice));
         }
         render_footer(frame, bottom, keys, self.theme);
+    }
+
+    /// What sharing sends and what it never sends, with the choice.
+    fn render_share(&self, frame: &mut Frame<'_>, area: Rect, share: bool) {
+        let lines = vec![
+            Line::styled(
+                "Share anonymous usage with the community?",
+                self.theme.heading(),
+            ),
+            Line::raw(""),
+            Line::raw(
+                "It measures how much a 5-hour or weekly limit really holds, per model, \
+                 and shows when a provider quietly starts giving less.",
+            ),
+            Line::raw(""),
+            Line::styled(
+                "Sent: token counts, quota drops, model, effort and plan tier.",
+                self.theme.muted(),
+            ),
+            Line::styled(
+                "Never sent: prompts, code, file names, account names or times of day.",
+                self.theme.muted(),
+            ),
+            Line::raw(""),
+            choice_line(self.theme, share, "yes, share anonymously"),
+            choice_line(self.theme, !share, "no, keep everything on this computer"),
+            Line::raw(""),
+            Line::styled(
+                "Your own usage is always recorded locally. /settings changes this later.",
+                self.theme.muted(),
+            ),
+        ];
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
     }
 
     /// The armadillo as it is drawn everywhere, with the question about it.

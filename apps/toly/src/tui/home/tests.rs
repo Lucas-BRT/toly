@@ -248,7 +248,7 @@ fn a_login_follows_the_recommendation_that_still_has_an_account() {
         labels(&model)[..2],
         ["Run claude on claude-work", "Log in to codex-main"]
     );
-    assert_eq!(model.summary, "1 ready, 1 needs login");
+    assert_eq!(model.summary, "1 of 2 ready, 1 needs login");
     assert_eq!(
         model.alert.as_deref(),
         Some("codex-main logged out. One sign-in fixes it.")
@@ -732,7 +732,7 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     let model = two_accounts().model();
     let mut home = HomeState::default();
     type_text(&mut home, &model, "/");
-    assert_eq!(model.search("/").len(), 17);
+    assert_eq!(model.search("/").len(), 15);
     assert_snapshot("home-palette", &screen(&home, &model));
 
     type_text(&mut home, &model, "setu");
@@ -743,10 +743,11 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
         HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::Setup)
     );
 
+    // Uninstall lives in the update menu; searching for it finds that menu.
     type_text(&mut home, &model, "/uninstall");
     assert_eq!(
         press(&mut home, &model, KeyCode::Enter),
-        HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::UninstallPreview)
+        HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::Menu)
     );
 
     type_text(&mut home, &model, "/login");

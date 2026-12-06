@@ -154,7 +154,7 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     );
     assert!(session_text.contains("compacts 1"), "{session_text}");
     assert!(
-        session_text.contains("compact now") || session_text.contains("keep going"),
+        session_text.contains("compact now") || session_text.contains("no need to compact"),
         "{session_text}"
     );
 
@@ -318,7 +318,7 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     assert!(by_provider.contains("CAPTURED"), "{by_provider}");
     assert!(by_provider.contains("[provider]"), "{by_provider}");
     assert!(by_provider.contains("claude"), "{by_provider}");
-    assert!(by_provider.contains("Daily spend"), "{by_provider}");
+    assert!(by_provider.contains("Daily use"), "{by_provider}");
     assert!(by_provider.contains("reported $0.50"), "{by_provider}");
 
     state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
@@ -390,13 +390,14 @@ fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
     for _ in TelemetryGroupBy::ALL {
         for &(w, h) in &VIEWPORTS {
             let pill = format!("[{}]", state.group_by);
-            let rendered = assert_frame_invariants(w, h, &["CAPTURED", "SPEND", &pill], |frame| {
-                TelemetryFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            });
+            let rendered =
+                assert_frame_invariants(w, h, &["CAPTURED", "API PRICE", &pill], |frame| {
+                    TelemetryFrame {
+                        state: &state,
+                        theme: &theme,
+                    }
+                    .render(frame, frame.area());
+                });
             assert!(
                 !rendered.contains("+$-"),
                 "malformed signed usd:\n{rendered}"

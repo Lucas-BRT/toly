@@ -91,9 +91,9 @@ fn render_captured_totals(
             )),
         ]),
         Line::from(vec![
-            Span::styled("SPEND    ", theme.leaf()),
+            Span::styled("API PRICE ", theme.leaf()),
             Span::raw(format!(
-                "${:.2}  tokens {} (read {}, new {}, out {})  est. saved {}",
+                "${:.2}  tokens {} (read {}, new {}, out {})  cache cut it by {}",
                 tot.effective_cost_usd(),
                 compact_tokens(total_tokens),
                 compact_tokens(tot.usage.cache_read),
@@ -251,7 +251,7 @@ fn render_selected_detail(
         ]),
         Line::styled(
             format!(
-                "est. saved: cache {} wt ({})  compacts {} wt ({})  advised +${:.2}",
+                "saved: cache {} wt ({})  compacts {} wt ({})  advised +${:.2}",
                 compact_units(row.cache_saved_eq_tokens),
                 format_signed_usd(row.cache_saved_usd),
                 compact_units(row.brt_triggered_saved_eq_tokens),
@@ -298,9 +298,17 @@ fn render_charts_pane(
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(format!("Daily spend [{trend_scope}]  "), theme.ink()),
-            Span::styled("█ spend$  ", theme.accent()),
-            Span::styled("█ est. saved$", theme.leaf()),
+            Span::styled(
+                format!("Daily use at API prices [{trend_scope}]  "),
+                theme.ink(),
+            ),
+            Span::styled(
+                match series.groups.len() {
+                    1 => "1 day so far".to_owned(),
+                    n => format!("{n} days"),
+                },
+                theme.muted(),
+            ),
         ])),
         trend_label_area,
     );
@@ -338,7 +346,7 @@ fn render_daily_spend_bars(
     let max_y = series
         .groups
         .iter()
-        .map(|row| row.effective_cost_usd().max(row.total_saved_usd()))
+        .map(TelemetryGroupStats::effective_cost_usd)
         .fold(0.10_f64, f64::max)
         * 1.1;
 
@@ -374,7 +382,6 @@ fn render_daily_spend_bars(
             break;
         }
         let spend = row.effective_cost_usd();
-        let saved = row.total_saved_usd().max(0.0);
         let draw_bar = |buf: &mut ratatui::buffer::Buffer, x: u16, val: f64, style| {
             if x >= plot.x + plot.width || val <= 0.0 {
                 return;
@@ -391,9 +398,14 @@ fn render_daily_spend_bars(
                 buf.set_stringn(x, y, "▄", 1, style);
             }
         };
-        draw_bar(buf, base_x, spend, theme.accent());
-        if slot_w >= 3 {
-            draw_bar(buf, base_x + 1, saved, theme.leaf());
+        // Up to 3 columns per day, so a short history doesn't fill the pane with one bar.
+        for col in 0..slot_w.min(3).saturating_sub(usize::from(slot_w > 1)).max(1) {
+            draw_bar(
+                buf,
+                base_x + u16::try_from(col).unwrap_or(0),
+                spend,
+                theme.accent(),
+            );
         }
     }
     let first_label = series

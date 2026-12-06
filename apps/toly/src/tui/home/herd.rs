@@ -261,7 +261,7 @@ impl Herd<'_> {
         let alert_text = member.alert().unwrap_or_default();
         let alert_style = state_style(member.state, theme);
         let lines: [(&str, Style, bool); 2] = [
-            (member.id.as_str(), name_style, selected),
+            (member.name.as_str(), name_style, selected),
             (alert_text, alert_style, false),
         ];
         for (row, (text, style, fill_slot)) in (area.y..area.bottom()).zip(lines) {

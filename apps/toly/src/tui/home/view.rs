@@ -313,7 +313,10 @@ impl HomeFrame<'_> {
         .areas(area);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                format!(" {}", self.project),
+                format!(
+                    " {}",
+                    keep_end(self.project, usize::from(project.width).saturating_sub(1))
+                ),
                 self.theme.muted(),
             )),
             project,
@@ -405,6 +408,17 @@ fn windowed_lines(
         ));
     }
     out
+}
+
+/// Fits `text` by cutting its start, so the branch and policy at the end stay readable
+/// when the folder path is long.
+fn keep_end(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars || max_chars < 2 {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().skip(count - (max_chars - 1)).collect();
+    format!("\u{2026}{tail}")
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {

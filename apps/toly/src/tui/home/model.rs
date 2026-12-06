@@ -40,6 +40,8 @@ pub(in crate::tui::home) enum AlertLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui::home) struct Member {
     pub(in crate::tui::home) id: AccountId,
+    /// The name under the armadillo: the id without a suffix every account shares.
+    pub(in crate::tui::home) name: String,
     pub(in crate::tui::home) provider: ProviderKind,
     pub(in crate::tui::home) coat: Coat,
     pub(in crate::tui::home) posture: Posture,
@@ -121,7 +123,12 @@ impl HomeModel {
                 .iter()
                 .filter(|r| matches!(r.health, AccountHealth::Ready | AccountHealth::Partial))
                 .count();
-            let mut summary = format!("{ready} ready");
+            // "4 ready" beside 5 accounts reads like one went missing.
+            let mut summary = if ready == readings.len() {
+                format!("{ready} ready")
+            } else {
+                format!("{ready} of {} ready", readings.len())
+            };
             if !logins.is_empty() {
                 let verb = if logins.len() == 1 { "needs" } else { "need" };
                 summary = format!("{summary}, {} {verb} login", logins.len());
