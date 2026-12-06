@@ -53,11 +53,15 @@ Before it is supported:
   logs, the status line, quota readings), then end the session and offer what
   to do next: continue the same conversation on another account of the same
   provider, hand over to another provider, wait for the reset, or use paid
-  usage.
-- **Copilot status line,** for live quota from inside Copilot sessions as the
-  other providers have.
-- **Cleaner shared quota data:** count an account used from two computers once,
-  notice use outside toly (web, IDE), and stop sending one interval as both
-  `5h` and `weekly`.
+  usage. Limit detection during a session is done; the hand-off is the next
+  item.
+- **Continue a session on another account.** Copy a conversation from one
+  account's profile to another of the same provider and resume it there: on
+  request (`toly resume <session> --account <id>`, Sessions screen), then
+  offered when a limit is hit, and optionally one shared history per provider.
+  Works by hand for `agy`; Claude, Codex and Copilot need a test first. See
+  [the proposal](design/session-handoff.md).
+- **Quota spent outside toly** (web, IDE): notice it, since today it makes an
+  interval look more expensive than its tokens.
 - **Telemetry upload v2,** the more private format. Shelved for now; see
   [the design](design/telemetry-v2.md).
