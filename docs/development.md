@@ -107,13 +107,7 @@ automatically. Before upgrading an existing Dokploy deployment, take a backup
 copy of `/data/carcara.db` and remove any explicit `TOLY_TELEMETRY_DB=/data/carcara.db`
 override so the new default path takes effect.
 
-Uploads are anonymous: a request without an `Authorization` header is accepted.
-`TOLY_TELEMETRY_UPLOAD_TOKEN` is optional. When it is set, uploads that present
-the matching token (the client's
-[token file](configuration.md#top-level-keys)) are stored as authenticated, and a
-wrong token is refused. Authenticated and anonymous samples both count in the
-report and the downloadable weights; the flag is kept as provenance only,
-because a token shipped with an open-source client cannot stay secret.
+Uploads are anonymous and take no authentication token.
 
 Each client IP may add 1,000 accepted samples per day
 (`TOLY_RATE_LIMIT_SAMPLES_PER_DAY`). Duplicates and rejected samples do not

@@ -14,7 +14,6 @@ const DEFAULT_RATE_LIMIT_SAMPLES_PER_DAY: u32 = 1_000;
 pub(crate) struct ServerConfig {
     pub(crate) bind: SocketAddr,
     pub(crate) telemetry_db: PathBuf,
-    pub(crate) upload_token: Option<String>,
     /// Optional upstream base URL (e.g. `https://toly.lucasbrt.dev`) used to fetch
     /// real-time production reports during local previews.
     pub(crate) telemetry_upstream: Option<String>,
@@ -30,10 +29,6 @@ impl ServerConfig {
         let bind: SocketAddr = bind_raw.parse().context("parse TOLY_SERVER_BIND")?;
         let telemetry_db = env::var_os("TOLY_TELEMETRY_DB")
             .map_or_else(|| PathBuf::from(DEFAULT_TELEMETRY_DB), PathBuf::from);
-        let upload_token = env::var("TOLY_TELEMETRY_UPLOAD_TOKEN")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
         let telemetry_upstream = env::var("TOLY_TELEMETRY_UPSTREAM")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_owned())
@@ -54,7 +49,6 @@ impl ServerConfig {
         Ok(Self {
             bind,
             telemetry_db,
-            upload_token,
             telemetry_upstream,
             rate_limit_samples_per_min,
             rate_limit_report_per_min,

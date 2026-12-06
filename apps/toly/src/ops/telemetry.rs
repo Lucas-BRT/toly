@@ -465,17 +465,6 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
         debug!("telemetry uploads require HTTPS");
         return;
     }
-    let authorization = paths
-        .config_file
-        .parent()
-        .and_then(|dir| std::fs::read_to_string(dir.join("telemetry-upload-token")).ok())
-        .map(|raw| raw.trim().to_owned())
-        .filter(|token| !token.is_empty())
-        .and_then(|token| {
-            let mut header = ureq::http::HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
-            header.set_sensitive(true);
-            Some(header)
-        });
     let account_hashes = collect_account_hashes(config, paths);
     let payload = build_sample_payload_range(&store.quota_burn_samples, range, &account_hashes);
     if payload.is_empty() {
@@ -489,11 +478,7 @@ fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &
         .max_redirects(0)
         .build()
         .new_agent();
-    let mut request = agent.post(&endpoint);
-    if let Some(auth) = authorization {
-        request = request.header(ureq::http::header::AUTHORIZATION, auth);
-    }
-    let mut response = match request.send_json(&body) {
+    let mut response = match agent.post(&endpoint).send_json(&body) {
         Ok(response) => response,
         Err(err) => {
             debug!(%err, %endpoint, "opt-in telemetry upload failed");

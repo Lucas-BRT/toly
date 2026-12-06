@@ -12,15 +12,14 @@ use store::TelemetryStore;
 
 pub(crate) async fn init_service(
     db: PathBuf,
-    token: Option<&str>,
     upstream: Option<&str>,
 ) -> anyhow::Result<TelemetryService> {
     if let Some(base_url) = upstream {
         tracing::info!(upstream = %base_url, "telemetry running in real-time upstream mode");
-        Ok(TelemetryService::upstream(base_url.to_owned(), token))
+        Ok(TelemetryService::upstream(base_url.to_owned()))
     } else {
         let store = TelemetryStore::initialize(db).await?;
-        Ok(TelemetryService::local(store, token))
+        Ok(TelemetryService::local(store))
     }
 }
 
@@ -63,7 +62,6 @@ mod tests {
         let request = Request::builder()
             .method("POST")
             .uri("/v1/samples")
-            .header(header::AUTHORIZATION, "Bearer test-token")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(payload.to_string()))
             .unwrap();
@@ -167,9 +165,7 @@ mod tests {
     async fn ingest_dedup_capacity_openapi_mirror_health_and_rate_limit() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("toly-metrics.db");
-        let service = init_service(db_path.clone(), Some("test-token"), None)
-            .await
-            .unwrap();
+        let service = init_service(db_path.clone(), None).await.unwrap();
         let mut updates = service.subscribe_updates();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let limiters = RateLimiters::new(60, 120, 1_000);
@@ -192,18 +188,6 @@ mod tests {
             ]
         });
 
-        // Wrong bearer token -> 401
-        let bad_auth = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header(header::AUTHORIZATION, "Bearer wrong-token")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.handle(bad_auth).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
-
         // Anonymous opt-in upload (no Authorization header) -> 200
         let anon_payload = serde_json::json!({
             "samples": [{
@@ -225,13 +209,7 @@ mod tests {
                 "single_model": true
             }]
         });
-        let anon_req = Request::builder()
-            .method("POST")
-            .uri("/v1/samples")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(anon_payload.to_string()))
-            .unwrap();
-        assert_eq!(app.handle(anon_req).await.status(), StatusCode::OK);
+        assert_eq!(post_samples(&app, &anon_payload).await["accepted"], 1);
         assert!(updates.try_recv().is_ok());
 
         // First upload accepted & broadcasts update; second upload deduplicated
@@ -239,7 +217,7 @@ mod tests {
         assert!(updates.try_recv().is_ok());
         assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
 
-        // Report and weights both count anonymous + authenticated samples
+        // Report and weights both count accepted samples
         let report = get_json(&app, "/v1/report.json").await;
         assert_eq!(report["total_samples"], 2);
         assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 2);
@@ -333,7 +311,7 @@ mod tests {
     #[tokio::test]
     async fn rate_limiter_returns_429_when_exceeded() {
         let dir = tempfile::tempdir().unwrap();
-        let service = init_service(dir.path().join("toly-metrics.db"), Some("tok"), None)
+        let service = init_service(dir.path().join("toly-metrics.db"), None)
             .await
             .unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
@@ -367,9 +345,7 @@ mod tests {
     async fn a_precise_sub_percent_drop_is_kept_with_tier_and_only_the_arrival_day() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("toly-metrics.db");
-        let service = init_service(db_path.clone(), Some("test-token"), None)
-            .await
-            .unwrap();
+        let service = init_service(db_path.clone(), None).await.unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let app = build_router(service, mirror, RateLimiters::new(60, 120, 1_000));
         let payload = serde_json::json!({"samples": [{
@@ -401,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn daily_budget_counts_accepted_samples_per_client_and_resends_are_free() {
         let dir = tempfile::tempdir().unwrap();
-        let service = init_service(dir.path().join("toly-metrics.db"), None, None)
+        let service = init_service(dir.path().join("toly-metrics.db"), None)
             .await
             .unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
@@ -452,9 +428,7 @@ mod tests {
     async fn shared_account_merges_same_drop_and_excludes_overlapping_ranges() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("toly-metrics.db");
-        let service = init_service(db.clone(), Some("test-token"), None)
-            .await
-            .unwrap();
+        let service = init_service(db.clone(), None).await.unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
 
@@ -541,7 +515,7 @@ mod tests {
     async fn fits_weighted_median_factor_excludes_outliers_and_keeps_weights_json_compatible() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("toly-metrics.db");
-        let service = init_service(db, Some("test-token"), None).await.unwrap();
+        let service = init_service(db, None).await.unwrap();
         let mirror = MirrorState::with_data_dir(dir.path().join("releases")).unwrap();
         let app = build_router(service, mirror, RateLimiters::new(60, 120, 500));
 

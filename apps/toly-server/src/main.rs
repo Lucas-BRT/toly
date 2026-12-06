@@ -41,7 +41,6 @@ async fn main() -> anyhow::Result<()> {
     let config = ServerConfig::from_env()?;
     let service = telemetry::init_service(
         config.telemetry_db.clone(),
-        config.upload_token.as_deref(),
         config.telemetry_upstream.as_deref(),
     )
     .await?;

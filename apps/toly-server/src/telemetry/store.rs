@@ -65,7 +65,6 @@ impl TelemetryStore {
     pub(crate) async fn insert_batch(
         &self,
         batch: &IngestBatch,
-        authenticated: bool,
         mut budget: u32,
     ) -> anyhow::Result<IngestResponse> {
         // The day only: an exact arrival time would show when people work.
@@ -86,47 +85,24 @@ impl TelemetryStore {
                 continue;
             }
             let hash = sample.dedup_hash();
-            let already_merged: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM merged_sample_hashes WHERE sample_hash = ?1)",
+            let already_seen: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM quota_samples WHERE sample_hash = ?1)
+                     OR EXISTS(SELECT 1 FROM merged_sample_hashes WHERE sample_hash = ?1)",
             )
             .bind(&hash)
             .fetch_one(&mut *tx)
             .await
-            .context("lookup merged quota sample")?;
-            if already_merged {
+            .context("lookup existing quota sample")?;
+            if already_seen {
                 duplicates += 1;
                 continue;
             }
-            let existing: Option<i64> = sqlx::query_scalar(
-                "SELECT authenticated FROM quota_samples WHERE sample_hash = ?1",
-            )
-            .bind(&hash)
-            .fetch_optional(&mut *tx)
-            .await
-            .context("lookup existing quota sample")?;
-
-            match existing {
-                // Only an authenticated copy replaces a stored anonymous one; anything
-                // else is a re-send, which clients do on every upload.
-                Some(stored) if stored != 0 || !authenticated => {
-                    duplicates += 1;
-                    continue;
-                }
-                _ if budget == 0 => {
-                    over_daily_limit += 1;
-                    continue;
-                }
-                Some(_) => {
-                    sqlx::query("DELETE FROM quota_samples WHERE sample_hash = ?1")
-                        .bind(&hash)
-                        .execute(&mut *tx)
-                        .await
-                        .context("replace unauthenticated quota sample")?;
-                }
-                None => {}
+            if budget == 0 {
+                over_daily_limit += 1;
+                continue;
             }
 
-            store_sample_with_account_dedup(&mut tx, &hash, &now, sample, authenticated).await?;
+            store_sample_with_account_dedup(&mut tx, &hash, &now, sample).await?;
 
             budget -= 1;
             accepted += 1;
@@ -164,8 +140,7 @@ impl TelemetryStore {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    /// Fits every single-model sample, anonymous or not: in an open-source client an upload token
-    /// cannot stay secret, so `authenticated` is kept as provenance only.
+    /// Fits every eligible single-model sample into one quota-per-API-dollar factor per group.
     pub(crate) async fn compute_report(&self) -> anyhow::Result<PublicReport> {
         type FitGroup = Vec<(i64, i64, Option<f64>)>;
 
@@ -380,7 +355,6 @@ async fn store_sample_with_account_dedup(
     hash: &str,
     now: &str,
     sample: &QuotaSampleIn,
-    authenticated: bool,
 ) -> anyhow::Result<()> {
     let window_name = normalize_window(&sample.window_name);
     let range = sample.quota_range_hundredths();
@@ -434,7 +408,6 @@ async fn store_sample_with_account_dedup(
             hash,
             now,
             sample,
-            authenticated,
             &window_name,
             (before_h, after_h),
             overlap_updated > 0,
@@ -443,7 +416,7 @@ async fn store_sample_with_account_dedup(
     }
 
     let bounds = range.unwrap_or((0, 0));
-    insert_sample(tx, hash, now, sample, authenticated, &window_name, bounds, false).await
+    insert_sample(tx, hash, now, sample, &window_name, bounds, false).await
 }
 
 async fn merge_into_existing_drop(
@@ -498,13 +471,11 @@ async fn merge_into_existing_drop(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn insert_sample(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     hash: &str,
     now: &str,
     sample: &QuotaSampleIn,
-    authenticated: bool,
     window_name: &str,
     bounds: (i64, i64),
     overlap_excluded: bool,
@@ -515,14 +486,14 @@ async fn insert_sample(
             provider, model, plan_kind, window_name, bucket,
             quota_delta_pct, uncached_input, cache_read, cache_write,
             output_tokens, turns_delta, peak_context_tokens,
-            cold_miss_turns, compactions_in_interval, single_model, authenticated, effort,
+            cold_miss_turns, compactions_in_interval, single_model, effort,
             quota_delta_hundredths, reasoning_output, plan_tier,
             account_hash, quota_before_hundredths, quota_after_hundredths, overlap_excluded,
             api_cost_usd
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
-            ?25, ?26, ?27, ?28, ?29
+            ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
+            ?24, ?25, ?26, ?27, ?28
         )",
     )
     .bind(hash)
@@ -544,7 +515,6 @@ async fn insert_sample(
     .bind(sample.cold_miss_turns)
     .bind(sample.compactions_in_interval)
     .bind(i64::from(sample.single_model))
-    .bind(i64::from(authenticated))
     .bind(sample.effort.trim())
     .bind(sample.quota_hundredths())
     .bind(sample.reasoning_output)
