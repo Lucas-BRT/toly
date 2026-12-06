@@ -624,41 +624,24 @@ pub fn parse_codex_rollout_bytes(
     (summary.turns > 0).then_some(summary)
 }
 
-/// IEEE 754 binary64 significand bit width.
-const F64_MANTISSA_BITS: u32 = 52;
-/// IEEE 754 binary64 exponent mask after shifting off the significand.
-const F64_EXPONENT_MASK: u64 = 0x7ff;
-/// IEEE 754 binary64 exponent bias.
-const F64_EXPONENT_BIAS: u32 = 1_023;
-/// Implicit leading significand bit for normal IEEE 754 binary64 numbers.
-const F64_IMPLICIT_BIT: u64 = 1_u64 << F64_MANTISSA_BITS;
-/// Significand fraction bit mask for IEEE 754 binary64 numbers.
-const F64_FRACTION_MASK: u64 = F64_IMPLICIT_BIT - 1;
-/// Bit width of `u64`, bounding IEEE 754 exponent shifts.
-const U64_BITS: u32 = 64;
+/// Largest `f64` strictly below `2^64` (`u64::MAX - 2047`), safe to cast directly to `u64`.
+const MAX_EXACT_U64_F64: f64 = 18_446_744_073_709_549_568.0;
 
-/// Converts a finite, non-negative `f64` to the nearest `u64` (saturating at `u64::MAX`)
-/// by decoding its IEEE 754 representation without truncating `as`-casts.
-pub(crate) fn rounded_f64_to_u64(value: f64) -> Option<u64> {
+/// Rounds a finite, non-negative `f64` to `u64`, saturating at `u64::MAX`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "range checked above"
+)]
+pub(crate) fn round_to_u64(value: f64) -> Option<u64> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
     let rounded = value.round();
-    if rounded <= 0.0 {
-        return Some(0);
-    }
-    let bits = rounded.to_bits();
-    let biased_exp = u32::try_from((bits >> F64_MANTISSA_BITS) & F64_EXPONENT_MASK).ok()?;
-    let exp = biased_exp.checked_sub(F64_EXPONENT_BIAS)?;
-    if exp >= U64_BITS {
+    if rounded > MAX_EXACT_U64_F64 {
         return Some(u64::MAX);
     }
-    let mantissa = (bits & F64_FRACTION_MASK) | F64_IMPLICIT_BIT;
-    Some(if exp >= F64_MANTISSA_BITS {
-        mantissa << (exp - F64_MANTISSA_BITS)
-    } else {
-        mantissa >> (F64_MANTISSA_BITS - exp)
-    })
+    Some(rounded as u64)
 }
 
 /// Reads the `rate_limits` Codex logs on each `token_count` event.
@@ -673,7 +656,7 @@ fn codex_turn_quota(limits: &Value) -> Vec<TurnQuota> {
                 .filter(|u| u.is_finite() && *u >= 0.0)?;
             let clamped = (used * 100.0).min(f64::from(u32::MAX));
             let used_hundredths =
-                u32::try_from(rounded_f64_to_u64(clamped).unwrap_or(0)).unwrap_or(u32::MAX);
+                u32::try_from(round_to_u64(clamped).unwrap_or(0)).unwrap_or(u32::MAX);
             Some(TurnQuota {
                 limit: limit.clone(),
                 window_minutes: meter["window_minutes"]
@@ -1026,7 +1009,7 @@ struct CopilotUsageRecord {
 }
 
 fn non_negative_ms(value: &Value) -> Option<u64> {
-    value.as_f64().and_then(rounded_f64_to_u64)
+    value.as_f64().and_then(round_to_u64)
 }
 
 /// `inputTokens` is the whole prompt (uncached + cache read + cache write); the
@@ -1753,5 +1736,18 @@ mod tests {
             parse_agy_transcript_bytes("agy-ckpt-next", agy_with_next_turn.as_bytes())
                 .expect("ckpt-next");
         assert_eq!(parsed_next.compaction_count(), 1);
+    }
+
+    #[test]
+    fn round_to_u64_handles_boundaries_and_invalid_inputs() {
+        assert_eq!(round_to_u64(f64::NAN), None);
+        assert_eq!(round_to_u64(f64::INFINITY), None);
+        assert_eq!(round_to_u64(f64::NEG_INFINITY), None);
+        assert_eq!(round_to_u64(-0.1), None);
+        assert_eq!(round_to_u64(-0.0), Some(0));
+        assert_eq!(round_to_u64(0.4), Some(0));
+        assert_eq!(round_to_u64(0.5), Some(1));
+        assert_eq!(round_to_u64(MAX_EXACT_U64_F64), Some(u64::MAX - 2_047));
+        assert_eq!(round_to_u64(1e20), Some(u64::MAX));
     }
 }

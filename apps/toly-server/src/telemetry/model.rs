@@ -23,22 +23,8 @@ const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
 const WINDOW_KEY_HEX_LEN: usize = 64;
 /// Upper bound for a single interval's API-rate cost in USD.
 const MAX_API_COST_USD: f64 = 10_000.0;
-/// IEEE 754 binary64 significand bit width.
-const F64_MANTISSA_BITS: u32 = 52;
-/// IEEE 754 binary64 exponent bit mask after shifting off the significand.
-const F64_EXPONENT_MASK: u64 = 0x7ff;
-/// IEEE 754 binary64 exponent bias.
-const F64_EXPONENT_BIAS: u32 = 1_023;
-/// Implicit leading significand bit for normal IEEE 754 binary64 numbers.
-const F64_IMPLICIT_BIT: u64 = 1_u64 << F64_MANTISSA_BITS;
-/// Significand fraction bit mask for IEEE 754 binary64 numbers.
-const F64_FRACTION_MASK: u64 = F64_IMPLICIT_BIT - 1;
-/// Exact `2^32` factor for splitting `u64` into two lossless `f64::from(u32)` halves.
-const TWO_POW_32: f64 = 4_294_967_296.0;
-/// Bit width of `u32`, used when splitting a 64-bit integer into 32-bit halves.
-const U32_BITS: u32 = 32;
-/// Bit width of `u64`, used to bound IEEE 754 exponent shifts.
-const U64_BITS: u32 = 64;
+/// Largest `f64` strictly below `2^64` (`u64::MAX - 2047`), safe to cast directly to `u64`.
+const MAX_EXACT_U64_F64: f64 = 18_446_744_073_709_549_568.0;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
@@ -363,43 +349,34 @@ impl ModelWeightReport {
     /// Estimated turns available across a full 100% quota window at the observed average burn.
     pub fn estimated_turns_per_window(&self) -> Option<u64> {
         if self.avg_quota_per_turn > 0.0 && self.avg_quota_per_turn.is_finite() {
-            rounded_f64_to_u64((100.0 / self.avg_quota_per_turn).max(1.0))
+            round_to_u64((100.0 / self.avg_quota_per_turn).max(1.0))
         } else {
             None
         }
     }
 }
 
-/// Converts a finite, non-negative `f64` to the nearest `u64` (saturating at `u64::MAX`)
-/// by decoding its IEEE 754 representation without truncating `as`-casts.
-fn rounded_f64_to_u64(value: f64) -> Option<u64> {
+/// Rounds a finite, non-negative `f64` to `u64`, saturating at `u64::MAX`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "range checked above"
+)]
+fn round_to_u64(value: f64) -> Option<u64> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
     let rounded = value.round();
-    if rounded <= 0.0 {
-        return Some(0);
-    }
-    let bits = rounded.to_bits();
-    let biased_exp = u32::try_from((bits >> F64_MANTISSA_BITS) & F64_EXPONENT_MASK).ok()?;
-    let exp = biased_exp.checked_sub(F64_EXPONENT_BIAS)?;
-    if exp >= U64_BITS {
+    if rounded > MAX_EXACT_U64_F64 {
         return Some(u64::MAX);
     }
-    let mantissa = (bits & F64_FRACTION_MASK) | F64_IMPLICIT_BIT;
-    Some(if exp >= F64_MANTISSA_BITS {
-        mantissa << (exp - F64_MANTISSA_BITS)
-    } else {
-        mantissa >> (F64_MANTISSA_BITS - exp)
-    })
+    Some(rounded as u64)
 }
 
-/// Converts a non-negative `i64` to `f64` via exact 32-bit halves (exact up to `2^53`).
-pub(crate) fn non_negative_i64_to_f64(value: i64) -> f64 {
-    let raw = u64::try_from(value).unwrap_or(0);
-    let hi = u32::try_from(raw >> U32_BITS).unwrap_or(u32::MAX);
-    let lo = u32::try_from(raw & u64::from(u32::MAX)).unwrap_or(0);
-    f64::from(hi).mul_add(TWO_POW_32, f64::from(lo))
+/// Converts a non-negative integer count to `f64`, clamping negative inputs to `0.0`.
+#[expect(clippy::cast_precision_loss, reason = "counts stay far below 2^53")]
+pub(crate) fn count_to_f64(value: i64) -> f64 {
+    value.max(0) as f64
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -487,6 +464,27 @@ mod proptests {
                     api_cost_usd: None,
                 },
             )
+    }
+
+    #[test]
+    fn round_to_u64_handles_boundaries_and_invalid_inputs() {
+        assert_eq!(round_to_u64(f64::NAN), None);
+        assert_eq!(round_to_u64(f64::INFINITY), None);
+        assert_eq!(round_to_u64(f64::NEG_INFINITY), None);
+        assert_eq!(round_to_u64(-0.1), None);
+        assert_eq!(round_to_u64(-0.0), Some(0));
+        assert_eq!(round_to_u64(0.4), Some(0));
+        assert_eq!(round_to_u64(0.5), Some(1));
+        assert_eq!(round_to_u64(MAX_EXACT_U64_F64), Some(u64::MAX - 2_047));
+        assert_eq!(round_to_u64(1e20), Some(u64::MAX));
+    }
+
+    #[test]
+    fn count_to_f64_clamps_negative_and_preserves_counts() {
+        assert!((count_to_f64(-5) - 0.0).abs() < f64::EPSILON);
+        assert!((count_to_f64(0) - 0.0).abs() < f64::EPSILON);
+        assert!((count_to_f64(1_000_000) - 1_000_000.0).abs() < f64::EPSILON);
+        assert!((count_to_f64(1_i64 << 53) - 9_007_199_254_740_992.0).abs() < f64::EPSILON);
     }
 
     #[test]

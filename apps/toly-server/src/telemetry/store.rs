@@ -2,7 +2,7 @@ use crate::telemetry::{
     fit::{FactorRow, fit_quota_factor},
     model::{
         IngestBatch, IngestResponse, ModelWeightReport, PublicReport, QuotaSampleIn,
-        confidence_label, non_negative_i64_to_f64, normalize_window,
+        confidence_label, count_to_f64, normalize_window,
     },
 };
 use anyhow::Context;
@@ -185,7 +185,7 @@ impl TelemetryStore {
             let quota_hundredths = entries.iter().fold(0_i64, |sum, (hundredths, _, _)| {
                 sum.saturating_add(*hundredths)
             });
-            let quota = non_negative_i64_to_f64(quota_hundredths) / 100.0;
+            let quota = count_to_f64(quota_hundredths) / 100.0;
             let factor_rows: Vec<FactorRow> = entries
                 .iter()
                 .filter_map(|&(quota_delta_hundredths, _, cost)| {
@@ -205,7 +205,7 @@ impl TelemetryStore {
                 total_turns: turns,
                 total_quota_pct: quota,
                 avg_quota_per_turn: if turns > 0 {
-                    quota / non_negative_i64_to_f64(turns)
+                    quota / count_to_f64(turns)
                 } else {
                     0.0
                 },
