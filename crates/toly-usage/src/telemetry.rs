@@ -624,6 +624,43 @@ pub fn parse_codex_rollout_bytes(
     (summary.turns > 0).then_some(summary)
 }
 
+/// IEEE 754 binary64 significand bit width.
+const F64_MANTISSA_BITS: u32 = 52;
+/// IEEE 754 binary64 exponent mask after shifting off the significand.
+const F64_EXPONENT_MASK: u64 = 0x7ff;
+/// IEEE 754 binary64 exponent bias.
+const F64_EXPONENT_BIAS: u32 = 1_023;
+/// Implicit leading significand bit for normal IEEE 754 binary64 numbers.
+const F64_IMPLICIT_BIT: u64 = 1_u64 << F64_MANTISSA_BITS;
+/// Significand fraction bit mask for IEEE 754 binary64 numbers.
+const F64_FRACTION_MASK: u64 = F64_IMPLICIT_BIT - 1;
+/// Bit width of `u64`, bounding IEEE 754 exponent shifts.
+const U64_BITS: u32 = 64;
+
+/// Converts a finite, non-negative `f64` to the nearest `u64` (saturating at `u64::MAX`)
+/// by decoding its IEEE 754 representation without truncating `as`-casts.
+pub(crate) fn rounded_f64_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let rounded = value.round();
+    if rounded <= 0.0 {
+        return Some(0);
+    }
+    let bits = rounded.to_bits();
+    let biased_exp = u32::try_from((bits >> F64_MANTISSA_BITS) & F64_EXPONENT_MASK).ok()?;
+    let exp = biased_exp.checked_sub(F64_EXPONENT_BIAS)?;
+    if exp >= U64_BITS {
+        return Some(u64::MAX);
+    }
+    let mantissa = (bits & F64_FRACTION_MASK) | F64_IMPLICIT_BIT;
+    Some(if exp >= F64_MANTISSA_BITS {
+        mantissa << (exp - F64_MANTISSA_BITS)
+    } else {
+        mantissa >> (F64_MANTISSA_BITS - exp)
+    })
+}
+
 /// Reads the `rate_limits` Codex logs on each `token_count` event.
 fn codex_turn_quota(limits: &Value) -> Vec<TurnQuota> {
     let limit = limits["limit_id"].as_str().map(str::to_owned);
@@ -634,17 +671,15 @@ fn codex_turn_quota(limits: &Value) -> Vec<TurnQuota> {
             let used = meter["used_percent"]
                 .as_f64()
                 .filter(|u| u.is_finite() && *u >= 0.0)?;
+            let clamped = (used * 100.0).min(f64::from(u32::MAX));
+            let used_hundredths =
+                u32::try_from(rounded_f64_to_u64(clamped).unwrap_or(0)).unwrap_or(u32::MAX);
             Some(TurnQuota {
                 limit: limit.clone(),
                 window_minutes: meter["window_minutes"]
                     .as_u64()
                     .and_then(|m| u32::try_from(m).ok()),
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "clamped, non-negative"
-                )]
-                used_hundredths: (used * 100.0).round().min(f64::from(u32::MAX)) as u32,
+                used_hundredths,
                 resets_at: meter["resets_at"].as_i64(),
             })
         })
@@ -991,9 +1026,7 @@ struct CopilotUsageRecord {
 }
 
 fn non_negative_ms(value: &Value) -> Option<u64> {
-    let ms = value.as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Some(ms.round() as u64)
+    value.as_f64().and_then(rounded_f64_to_u64)
 }
 
 /// `inputTokens` is the whole prompt (uncached + cache read + cache write); the

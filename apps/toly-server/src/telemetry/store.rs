@@ -2,7 +2,7 @@ use crate::telemetry::{
     fit::{FactorRow, fit_quota_factor},
     model::{
         IngestBatch, IngestResponse, ModelWeightReport, PublicReport, QuotaSampleIn,
-        confidence_label, normalize_window,
+        confidence_label, non_negative_i64_to_f64, normalize_window,
     },
 };
 use anyhow::Context;
@@ -139,7 +139,6 @@ impl TelemetryStore {
         })
     }
 
-    #[allow(clippy::cast_precision_loss)]
     /// Fits every eligible single-model sample into one quota-per-API-dollar factor per group.
     pub(crate) async fn compute_report(&self) -> anyhow::Result<PublicReport> {
         type FitGroup = Vec<(i64, i64, Option<f64>)>;
@@ -183,10 +182,10 @@ impl TelemetryStore {
             let turns = entries
                 .iter()
                 .fold(0_i64, |sum, (_, count, _)| sum.saturating_add(*count));
-            let quota = entries.iter().fold(0_i64, |sum, (hundredths, _, _)| {
+            let quota_hundredths = entries.iter().fold(0_i64, |sum, (hundredths, _, _)| {
                 sum.saturating_add(*hundredths)
-            }) as f64
-                / 100.0;
+            });
+            let quota = non_negative_i64_to_f64(quota_hundredths) / 100.0;
             let factor_rows: Vec<FactorRow> = entries
                 .iter()
                 .filter_map(|&(quota_delta_hundredths, _, cost)| {
@@ -205,7 +204,11 @@ impl TelemetryStore {
                 samples,
                 total_turns: turns,
                 total_quota_pct: quota,
-                avg_quota_per_turn: if turns > 0 { quota / turns as f64 } else { 0.0 },
+                avg_quota_per_turn: if turns > 0 {
+                    quota / non_negative_i64_to_f64(turns)
+                } else {
+                    0.0
+                },
                 uncached_pct_per_mtok: 0.0,
                 cache_read_pct_per_mtok: 0.0,
                 output_pct_per_mtok: 0.0,

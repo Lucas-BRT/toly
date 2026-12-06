@@ -32,20 +32,22 @@ struct WeightedRatio {
 
 /// Fits one factor (`quota_delta_hundredths / api_cost_usd`) per model group as the
 /// cost-weighted median of sample ratios, excluding samples with ratio `> 3x` the median.
-#[allow(clippy::cast_precision_loss)]
 pub fn fit_quota_factor(rows: &[FactorRow]) -> FactorFit {
     let items: Vec<WeightedRatio> = rows
         .iter()
-        .filter(|row| {
-            row.quota_delta_hundredths > 0 && row.api_cost_usd.is_finite() && row.api_cost_usd > 0.0
-        })
-        .map(|row| {
-            let quota = row.quota_delta_hundredths as f64;
-            WeightedRatio {
+        .filter_map(|row| {
+            let quota_u32 = u32::try_from(row.quota_delta_hundredths)
+                .ok()
+                .filter(|&q| q > 0)?;
+            if !row.api_cost_usd.is_finite() || row.api_cost_usd <= 0.0 {
+                return None;
+            }
+            let quota = f64::from(quota_u32);
+            Some(WeightedRatio {
                 ratio: quota / row.api_cost_usd,
                 weight: row.api_cost_usd,
                 quota_hundredths: quota,
-            }
+            })
         })
         .collect();
 
@@ -68,11 +70,12 @@ pub fn fit_quota_factor(rows: &[FactorRow]) -> FactorFit {
             ..FactorFit::default()
         };
     };
+    let inlier_count = f64::from(u32::try_from(inliers.len()).unwrap_or(u32::MAX));
     let mae_pct = inliers
         .iter()
         .map(|item| (factor * item.weight - item.quota_hundredths).abs() / HUNDREDTHS_PER_PCT)
         .sum::<f64>()
-        / inliers.len() as f64;
+        / inlier_count;
 
     FactorFit {
         quota_hundredths_per_usd: Some(factor),

@@ -115,12 +115,8 @@ impl OpencodeAccumulator {
         if let Some(point) = self.summary.turn_history.last_mut() {
             point.detail = TurnDetail {
                 model: self.summary.model.clone(),
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "finite, non-negative"
-                )]
-                cost_micro_usd: cost.map(|usd| (usd * 1e6).round() as u64),
+                cost_micro_usd: cost
+                    .and_then(|usd| crate::telemetry::rounded_f64_to_u64(usd * 1e6)),
                 ..TurnDetail::default()
             };
         }

@@ -23,6 +23,22 @@ const MAX_QUOTA_HUNDREDTHS: i64 = MAX_QUOTA_DELTA_PCT * 100;
 const WINDOW_KEY_HEX_LEN: usize = 64;
 /// Upper bound for a single interval's API-rate cost in USD.
 const MAX_API_COST_USD: f64 = 10_000.0;
+/// IEEE 754 binary64 significand bit width.
+const F64_MANTISSA_BITS: u32 = 52;
+/// IEEE 754 binary64 exponent bit mask after shifting off the significand.
+const F64_EXPONENT_MASK: u64 = 0x7ff;
+/// IEEE 754 binary64 exponent bias.
+const F64_EXPONENT_BIAS: u32 = 1_023;
+/// Implicit leading significand bit for normal IEEE 754 binary64 numbers.
+const F64_IMPLICIT_BIT: u64 = 1_u64 << F64_MANTISSA_BITS;
+/// Significand fraction bit mask for IEEE 754 binary64 numbers.
+const F64_FRACTION_MASK: u64 = F64_IMPLICIT_BIT - 1;
+/// Exact `2^32` factor for splitting `u64` into two lossless `f64::from(u32)` halves.
+const TWO_POW_32: f64 = 4_294_967_296.0;
+/// Bit width of `u32`, used when splitting a 64-bit integer into 32-bit halves.
+const U32_BITS: u32 = 32;
+/// Bit width of `u64`, used to bound IEEE 754 exponent shifts.
+const U64_BITS: u32 = 64;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct IngestBatch {
@@ -345,14 +361,45 @@ impl ModelWeightReport {
     }
 
     /// Estimated turns available across a full 100% quota window at the observed average burn.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn estimated_turns_per_window(&self) -> Option<u64> {
         if self.avg_quota_per_turn > 0.0 && self.avg_quota_per_turn.is_finite() {
-            Some((100.0 / self.avg_quota_per_turn).round().max(1.0) as u64)
+            rounded_f64_to_u64((100.0 / self.avg_quota_per_turn).max(1.0))
         } else {
             None
         }
     }
+}
+
+/// Converts a finite, non-negative `f64` to the nearest `u64` (saturating at `u64::MAX`)
+/// by decoding its IEEE 754 representation without truncating `as`-casts.
+fn rounded_f64_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let rounded = value.round();
+    if rounded <= 0.0 {
+        return Some(0);
+    }
+    let bits = rounded.to_bits();
+    let biased_exp = u32::try_from((bits >> F64_MANTISSA_BITS) & F64_EXPONENT_MASK).ok()?;
+    let exp = biased_exp.checked_sub(F64_EXPONENT_BIAS)?;
+    if exp >= U64_BITS {
+        return Some(u64::MAX);
+    }
+    let mantissa = (bits & F64_FRACTION_MASK) | F64_IMPLICIT_BIT;
+    Some(if exp >= F64_MANTISSA_BITS {
+        mantissa << (exp - F64_MANTISSA_BITS)
+    } else {
+        mantissa >> (F64_MANTISSA_BITS - exp)
+    })
+}
+
+/// Converts a non-negative `i64` to `f64` via exact 32-bit halves (exact up to `2^53`).
+pub(crate) fn non_negative_i64_to_f64(value: i64) -> f64 {
+    let raw = u64::try_from(value).unwrap_or(0);
+    let hi = u32::try_from(raw >> U32_BITS).unwrap_or(u32::MAX);
+    let lo = u32::try_from(raw & u64::from(u32::MAX)).unwrap_or(0);
+    f64::from(hi).mul_add(TWO_POW_32, f64::from(lo))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

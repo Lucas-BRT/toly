@@ -81,8 +81,8 @@ pub(crate) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
 /// Anything missing or out of range is left out: the rounded reading still stands.
 fn hundredths_left(used: &Value) -> Option<u16> {
     let used = used.as_f64().filter(|used| (0.0..=100.0).contains(used))?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Some(((100.0 - used) * 100.0).round() as u16)
+    let hundredths = crate::telemetry::rounded_f64_to_u64((100.0 - used) * 100.0)?;
+    u16::try_from(hundredths).ok()
 }
 
 /// Paid usage of a `get_usage` answer, the reserve for when the plan's limits are used
