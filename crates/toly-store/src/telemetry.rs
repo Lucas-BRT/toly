@@ -149,9 +149,13 @@ pub struct TelemetryStore {
     /// Latest measured static prompt overhead (rules, MCP schemas, skills) per account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub account_overheads: BTreeMap<AccountId, StaticContextOverhead>,
-    /// Ledger entries buffered when `telemetry-ledger/` appends fail, retried on later writes.
+    /// Ledger entries of this update, written to the ledger table with the store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_ledger_entries: Vec<LedgerEntry>,
+    /// Upload id of the newest quota sample the server acknowledged; later samples are the
+    /// ones still to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_through: Option<String>,
 }
 
 impl Default for TelemetryStore {
@@ -165,6 +169,7 @@ impl Default for TelemetryStore {
             quota_burn_samples: Vec::new(),
             account_overheads: BTreeMap::new(),
             pending_ledger_entries: Vec::new(),
+            uploaded_through: None,
         }
     }
 }
@@ -2265,6 +2270,27 @@ mod tests {
         assert_eq!(healed.turns, 4);
         assert_eq!(healed.usage.cache_read, 200_000);
         assert_eq!(healed.parser_revision, CURRENT_PARSER_REVISION);
+    }
+
+    #[test]
+    fn the_upload_cursor_is_saved_and_read_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("telemetry.json");
+        assert_eq!(
+            TelemetryStore::load(&path).expect("load").uploaded_through,
+            None
+        );
+        TelemetryStore::update_locked(&path, |store| {
+            store.uploaded_through = Some("00ff00ff00ff00ff".to_owned());
+        })
+        .expect("save");
+        assert_eq!(
+            TelemetryStore::load(&path)
+                .expect("reload")
+                .uploaded_through
+                .as_deref(),
+            Some("00ff00ff00ff00ff")
+        );
     }
 
     #[test]

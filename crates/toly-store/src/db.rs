@@ -51,6 +51,8 @@ const OVERHEADS: &str = "overhead";
 const LISTS: &str = "list";
 const COMPACTION_EVENTS: &str = "compaction_events";
 const QUOTA_BURN_SAMPLES: &str = "quota_burn_samples";
+const META: &str = "meta";
+const UPLOADED_THROUGH: &str = "uploaded_through";
 
 /// The database path for a configured `telemetry.json` path.
 #[must_use]
@@ -266,6 +268,9 @@ fn fill(store: &mut TelemetryStore, section: &str, key: &str, json: &str) {
         LISTS if key == QUOTA_BURN_SAMPLES => {
             store.quota_burn_samples = parse(json).unwrap_or_default();
         }
+        META if key == UPLOADED_THROUGH => {
+            store.uploaded_through = parse(json);
+        }
         _ => {}
     }
 }
@@ -308,6 +313,9 @@ fn rows_of(store: &TelemetryStore) -> Result<Snapshot, StoreError> {
         QUOTA_BURN_SAMPLES,
         &store.quota_burn_samples,
     )?;
+    if let Some(id) = &store.uploaded_through {
+        put(&mut rows, META, UPLOADED_THROUGH, id)?;
+    }
     Ok(rows)
 }
 

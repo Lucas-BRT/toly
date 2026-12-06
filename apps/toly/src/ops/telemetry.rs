@@ -97,7 +97,7 @@ pub(crate) fn collect_telemetry_for(
             }
         }) {
             Ok((store, ())) => {
-                share_quota_samples_if_enabled(config, paths, &store.quota_burn_samples);
+                share_quota_samples_if_enabled(config, paths, &store);
             }
             Err(err) => {
                 debug!(%err, path = %paths.telemetry_file.display(), "failed to persist telemetry history");
@@ -168,12 +168,23 @@ fn quota_delta_hundredths(sample: &QuotaBurnSample) -> u32 {
     }
 }
 
-/// Builds the anonymized JSON payload for Carcara `/v1/samples`.
-fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
+/// The samples after the one the server last acknowledged, oldest first, at most
+/// [`MAX_UPLOAD_SAMPLES`]. Without a known cursor every sample is still to send.
+fn samples_to_upload<'a>(
+    samples: &'a [QuotaBurnSample],
+    uploaded_through: Option<&str>,
+) -> &'a [QuotaBurnSample] {
+    let start = uploaded_through
+        .and_then(|id| samples.iter().rposition(|s| sample_record_id(s) == id))
+        .map_or(0, |at| at + 1);
+    let rest = &samples[start..];
+    &rest[..rest.len().min(MAX_UPLOAD_SAMPLES)]
+}
+
+/// Builds the anonymized JSON payload for the telemetry server's `/v1/samples`.
+fn build_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::Value> {
     samples
         .iter()
-        .rev()
-        .take(MAX_UPLOAD_SAMPLES)
         .filter(|s| quota_delta_hundredths(s) > 0 && s.turns_delta > 0)
         .map(|s| {
             let cache_write = s.tokens_delta.cache_write_total();
@@ -219,15 +230,17 @@ fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::
         .collect()
 }
 
-/// Sends anonymized numeric quota-drop samples to Carcara when the user opted in.
-fn share_quota_samples_if_enabled(
-    config: &AppConfig,
-    paths: &XdgPaths,
-    samples: &[QuotaBurnSample],
-) {
-    if !config.telemetry_share || samples.is_empty() {
+/// Sends the anonymized quota-drop samples not uploaded yet, when the user opted in, and
+/// remembers the last one the server took.
+fn share_quota_samples_if_enabled(config: &AppConfig, paths: &XdgPaths, store: &TelemetryStore) {
+    if !config.telemetry_share {
         return;
     }
+    let batch = samples_to_upload(&store.quota_burn_samples, store.uploaded_through.as_deref());
+    let Some(last) = batch.last() else {
+        return;
+    };
+    let cursor = sample_record_id(last);
     let endpoint = format!(
         "{}/v1/samples",
         config.effective_telemetry_endpoint().trim_end_matches('/')
@@ -250,11 +263,13 @@ fn share_quota_samples_if_enabled(
             header.set_sensitive(true);
             Some(header)
         });
-    let recent = build_carcara_sample_payload(samples);
-    if recent.is_empty() {
+    let payload = build_sample_payload(batch);
+    if payload.is_empty() {
+        // Nothing in the batch is worth sending; move past it.
+        save_upload_cursor(paths, cursor);
         return;
     }
-    let body = serde_json::json!({ "samples": recent });
+    let body = serde_json::json!({ "samples": payload });
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(TELEMETRY_UPLOAD_TIMEOUT))
         .max_redirects(0)
@@ -264,8 +279,29 @@ fn share_quota_samples_if_enabled(
     if let Some(auth) = authorization {
         request = request.header(ureq::http::header::AUTHORIZATION, auth);
     }
-    if let Err(err) = request.send_json(&body) {
-        debug!(%err, %endpoint, "opt-in telemetry upload failed");
+    let mut response = match request.send_json(&body) {
+        Ok(response) => response,
+        Err(err) => {
+            debug!(%err, %endpoint, "opt-in telemetry upload failed");
+            return;
+        }
+    };
+    // Samples refused for the daily budget are sent again later, so the cursor stays.
+    let refused = response
+        .body_mut()
+        .read_json::<serde_json::Value>()
+        .ok()
+        .and_then(|reply| reply.get("over_daily_limit")?.as_u64());
+    if refused == Some(0) {
+        save_upload_cursor(paths, cursor);
+    }
+}
+
+fn save_upload_cursor(paths: &XdgPaths, cursor: String) {
+    if let Err(err) = TelemetryStore::update_locked(&paths.telemetry_file, |store| {
+        store.uploaded_through = Some(cursor);
+    }) {
+        debug!(%err, "failed to save the telemetry upload cursor");
     }
 }
 
@@ -372,8 +408,8 @@ impl CarcaraWeightsResponse {
 #[cfg(test)]
 mod tests {
     use super::{
-        CarcaraWeightsResponse, MIN_CARCARA_PRIOR_SAMPLES, build_carcara_sample_payload,
-        collect_telemetry_for, sample_record_id,
+        CarcaraWeightsResponse, MAX_UPLOAD_SAMPLES, MIN_CARCARA_PRIOR_SAMPLES,
+        build_sample_payload, collect_telemetry_for, sample_record_id, samples_to_upload,
     };
     use chrono::{Duration, Utc};
     use std::fs;
@@ -414,7 +450,8 @@ mod tests {
     }
 
     #[test]
-    fn carcara_payload_includes_rich_numeric_fields_and_excludes_account_id() {
+    #[allow(clippy::too_many_lines)]
+    fn upload_payload_and_cursor_send_numbers_only_and_each_sample_once() {
         let now = Utc::now();
         let make_sample = |account: &str, delta_pct: u8| QuotaBurnSample {
             provenance: TelemetryProvenance {
@@ -472,7 +509,30 @@ mod tests {
         assert_eq!(sample_record_id(&a), sample_record_id(&b));
         assert_eq!(sample_record_id(&a).len(), 16);
 
-        let payload = build_carcara_sample_payload(&[a, zero_drop]);
+        // Only what follows the acknowledged sample is sent, oldest first, in batches.
+        let history: Vec<_> = (1..=MAX_UPLOAD_SAMPLES + 5)
+            .map(|turns| QuotaBurnSample {
+                turns_delta: u64::try_from(turns).expect("small"),
+                ..make_sample("claude-a", 5)
+            })
+            .collect();
+        let first = samples_to_upload(&history, None);
+        assert_eq!(first.len(), MAX_UPLOAD_SAMPLES);
+        assert_eq!(first[0].turns_delta, 1);
+        let cursor = sample_record_id(first.last().expect("batch"));
+        let next = samples_to_upload(&history, Some(&cursor));
+        assert_eq!(next.len(), 5);
+        let after = u64::try_from(MAX_UPLOAD_SAMPLES + 1).expect("small");
+        assert_eq!(next[0].turns_delta, after);
+        let done = sample_record_id(history.last().expect("sample"));
+        assert_eq!(samples_to_upload(&history, Some(&done)).len(), 0);
+        // A cursor whose sample was pruned starts over; the server drops the repeats.
+        assert_eq!(
+            samples_to_upload(&history, Some("gone")).len(),
+            MAX_UPLOAD_SAMPLES
+        );
+
+        let payload = build_sample_payload(&[a, zero_drop]);
         assert_eq!(payload.len(), 1);
         let row = &payload[0];
         assert_eq!(row["quota_before_pct"], 90);
@@ -500,7 +560,7 @@ mod tests {
         precise.quota_before_hundredths = Some(5_000);
         precise.quota_after_hundredths = Some(4_963);
         precise.plan_tier = Some("max".to_owned());
-        let payload = build_carcara_sample_payload(&[precise]);
+        let payload = build_sample_payload(&[precise]);
         assert_eq!(payload.len(), 1);
         assert_eq!(payload[0]["quota_delta_hundredths"], 37);
         assert_eq!(payload[0]["plan_tier"], "max");
