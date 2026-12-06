@@ -1,5 +1,6 @@
-//! The status line toly gives Claude Code, `agy` and Codex, when asked to: it records the
-//! quota they report and shows the user's own status line as if toly were not there.
+//! The status line toly gives Claude Code, `agy`, Codex, Copilot and `OpenCode`, when asked to:
+//! it records live quota where the provider reports it and shows the user's own status line
+//! as if toly were not there.
 
 mod codex;
 pub(crate) mod format;
@@ -18,9 +19,9 @@ use std::process::{Command, Stdio};
 use toly_core::{AccountConfig, AccountId, AccountRouter, ModelBucket, ProviderKind, QuotaWindow};
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
-use toly_usage::{AgyStatusLine, parse_agy_statusline, parse_claude_statusline};
+use toly_usage::{AgyStatusLine, CopilotStatusLine, parse_agy_statusline, parse_claude_statusline};
 
-/// Hidden command Claude Code and `agy` run as their status line.
+/// Hidden command Claude Code, `agy` and Copilot run as their status line.
 pub(crate) const COMMAND_NAME: &str = "__statusline";
 /// Hidden command `OpenCode`'s TUI plugin runs to read the formatted status line JSON.
 pub(crate) const JSON_COMMAND_NAME: &str = "__statusline-json";
@@ -109,6 +110,14 @@ pub(crate) fn agy_profile_line(paths: &XdgPaths, account: &AccountConfig) -> Agy
     AgyStatusLine::new(&profile.profile_dir, &profile.state_root(), COMMAND_NAME)
 }
 
+/// The status line entry of a Copilot account's profile (`$COPILOT_HOME/settings.json`).
+pub(crate) fn copilot_profile_line(paths: &XdgPaths, account: &AccountConfig) -> CopilotStatusLine {
+    let profile = AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, &paths.profiles_dir);
+    CopilotStatusLine::new(&profile.profile_dir, COMMAND_NAME)
+}
+
 /// The TUI status line plugin manager of an `OpenCode` account's profile.
 pub(crate) fn opencode_profile_line(
     paths: &XdgPaths,
@@ -135,6 +144,8 @@ impl Report {
         let session_id = reported["session_id"]
             .as_str()
             .or_else(|| reported["conversation_id"].as_str())
+            .or_else(|| reported["sessionId"].as_str())
+            .or_else(|| reported["session"]["id"].as_str())
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
         let transcript_path = reported["transcript_path"]
@@ -160,6 +171,12 @@ impl Report {
             ProviderKind::Agy => Some(Self {
                 windows: parse_agy_statusline(&reported),
                 users_command: agy_profile_line(paths, account).users_command(),
+                session_id,
+                transcript_path,
+            }),
+            ProviderKind::Copilot => Some(Self {
+                windows: Vec::new(),
+                users_command: copilot_profile_line(paths, account).users_command(),
                 session_id,
                 transcript_path,
             }),
@@ -652,6 +669,21 @@ fn own_line(
         notice_windows,
         now,
     );
+    // Copilot reports no quota on stdin: fall back to the last recorded windows.
+    let loaded;
+    let stored = if windows.is_empty() {
+        loaded = state
+            .is_none()
+            .then(|| RuntimeState::load(&paths.state_file).ok())
+            .flatten();
+        let state = state.or(loaded.as_ref());
+        state
+            .and_then(|state| state.status_for(&account.id))
+            .map(|status| status.windows.clone())
+    } else {
+        None
+    };
+    let windows = stored.as_deref().unwrap_or(windows);
     let model = StatusLineModel::build_with_profile(
         &account.id,
         coat,
@@ -721,6 +753,7 @@ mod tests {
             ProviderKind::Agy,
             ProviderKind::Claude,
             ProviderKind::Codex,
+            ProviderKind::Copilot,
             ProviderKind::Opencode,
         ] {
             assert!(
@@ -728,7 +761,6 @@ mod tests {
                 "expected {provider} to enable conservative compaction advice"
             );
         }
-        assert!(!effective_statusline_for(&config, ProviderKind::Copilot).show_compact_warning);
 
         // Explicit per-metric opt-out disables compaction advice across every provider.
         config.statusline.telemetry_metrics.compact_warning.enabled = Some(false);
@@ -736,6 +768,7 @@ mod tests {
             ProviderKind::Agy,
             ProviderKind::Claude,
             ProviderKind::Codex,
+            ProviderKind::Copilot,
             ProviderKind::Opencode,
         ] {
             assert!(
@@ -754,6 +787,7 @@ mod tests {
             ProviderKind::Agy,
             ProviderKind::Claude,
             ProviderKind::Codex,
+            ProviderKind::Copilot,
             ProviderKind::Opencode,
         ] {
             assert!(
@@ -761,6 +795,80 @@ mod tests {
                 "expected {provider} to stay off in native mode"
             );
         }
+    }
+
+    #[test]
+    fn copilot_statusline_renders_probed_quota_and_preserves_users_command() {
+        use toly_core::{ModelBucket, QuotaWindow, RemainingPercent};
+        use toly_store::RuntimeState;
+
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let id: AccountId = "copilot-work".parse().expect("id");
+        let account = AccountConfig::new(
+            id.clone(),
+            ProviderKind::Copilot,
+            "Copilot Work".parse().expect("label"),
+        );
+        let config = AppConfig {
+            accounts: vec![account.clone()],
+            statusline: StatuslineSettings {
+                enabled: true,
+                color: toly_store::StatuslineColor::None,
+                ..StatuslineSettings::default()
+            },
+            ..AppConfig::default()
+        };
+
+        let mut state = RuntimeState::default();
+        state.status_for_mut(&id).windows = vec![QuotaWindow {
+            window_name: "premium-interactions".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(82).expect("pct")),
+            resets_at: None,
+            remaining_hundredths: None,
+        }];
+        state.save_atomic(&paths.state_file).expect("save state");
+
+        let input = serde_json::json!({ "session_id": "sess-1" });
+        let report =
+            Report::read(&paths, &account, input.to_string().as_bytes()).expect("copilot report");
+        assert!(report.users_command.is_none());
+        assert_eq!(report.session_id.as_deref(), Some("sess-1"));
+        let line = own_line(
+            &paths,
+            &config,
+            &account,
+            &report.windows,
+            &report.windows,
+            report.scope(None),
+            None,
+            chrono::Utc::now(),
+        );
+        assert!(line.contains("copilot-work"), "{line}");
+        assert!(line.contains("82% left"), "{line}");
+
+        let profile_line = super::copilot_profile_line(&paths, &account);
+        let profile = AdapterRegistry
+            .adapter_for(ProviderKind::Copilot)
+            .build_environment(&account, &paths.profiles_dir);
+        std::fs::create_dir_all(&profile.profile_dir).expect("mkdir");
+        std::fs::write(
+            profile.profile_dir.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"my-copilot-bar.sh","padding":1}}"#,
+        )
+        .expect("write settings");
+        assert!(
+            profile_line
+                .install("toly __statusline copilot-work")
+                .expect("install")
+        );
+        let with_user = Report::read(&paths, &account, input.to_string().as_bytes())
+            .expect("copilot report with user command");
+        assert_eq!(
+            with_user.users_command.as_deref(),
+            Some("my-copilot-bar.sh")
+        );
     }
 
     #[test]

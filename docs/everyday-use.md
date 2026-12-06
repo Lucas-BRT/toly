@@ -372,9 +372,15 @@ plain JSON is left alone.
 ### Status bar across providers
 
 With `statusline-enabled` on, toly renders the same unified status bar in
-Claude Code, `agy`, Codex (MCP footer), and `OpenCode` (TUI plugin); GitHub
-Copilot CLI has no status bar hook.
+Claude Code, `agy`, Codex (MCP footer), GitHub Copilot CLI (`$COPILOT_HOME/settings.json`
+`statusLine` command), and `OpenCode` (TUI plugin).
 
+- For Copilot CLI, toly edits `settings.json` only inside the account's toly
+  profile, keeps any existing `statusLine` entry (such as `padding` or
+  `refreshInterval`) to run your own command or restore it when disabled, and
+  leaves symlinks or invalid JSON untouched. Because Copilot CLI's status line
+  input does not carry plan quota, the bar shows the account's last probed
+  quota alongside local session telemetry.
 - Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
   percentage is `left` or `used` and, with `statusline-reset on`, shows
   `(resets in ...)`.

@@ -63,8 +63,8 @@ pub(crate) fn calibrate_all(
 ) -> CalibrationBatchReport {
     let summaries = collect_telemetry_for(config, paths, account_filter, max_sessions);
     let quota_samples = load_quota_samples(paths);
-    let carcara_priors = pull_carcara_weights(config);
-    calibrate_from_summaries(&summaries, &quota_samples, &carcara_priors, preset)
+    let community_priors = pull_carcara_weights(config);
+    calibrate_from_summaries(&summaries, &quota_samples, &community_priors, preset)
 }
 
 /// Pure calibration over pre-collected account summaries and quota-burn samples.
@@ -72,7 +72,7 @@ pub(crate) fn calibrate_all(
 pub(crate) fn calibrate_from_summaries(
     summaries: &[AccountTelemetrySummary],
     quota_samples: &[QuotaBurnSample],
-    carcara_priors: &BTreeMap<String, CarcaraWeightPrior>,
+    community_priors: &BTreeMap<String, CarcaraWeightPrior>,
     preset: AutocompactPreset,
 ) -> CalibrationBatchReport {
     let mut grouped: BTreeMap<(ProviderKind, String), Vec<&SessionTelemetrySummary>> =
@@ -108,7 +108,7 @@ pub(crate) fn calibrate_from_summaries(
         .map(|((provider, model), sessions)| {
             let mut base = default_model_profile(provider, Some(&model));
             let model_key = format!("{}/{model}", provider.as_str());
-            if let Some(prior) = carcara_priors.get(&model_key) {
+            if let Some(prior) = community_priors.get(&model_key) {
                 base.read_weight = prior.cache_read_ratio;
                 base.output_weight = prior.output_ratio;
             }

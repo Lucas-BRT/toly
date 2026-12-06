@@ -45,10 +45,11 @@ const REFRESHED: [ProviderKind; 5] = [
     ProviderKind::Opencode,
 ];
 /// The providers with a status line integration.
-const STATUSLINE_PROVIDERS: [ProviderKind; 4] = [
+const STATUSLINE_PROVIDERS: [ProviderKind; 5] = [
     ProviderKind::Agy,
     ProviderKind::Claude,
     ProviderKind::Codex,
+    ProviderKind::Copilot,
     ProviderKind::Opencode,
 ];
 
@@ -911,7 +912,7 @@ impl Setting {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
             Self::TelemetryShare => {
-                "Opt-in: send anonymized numeric quota-drop samples to Carcara (no IDs, paths, or prompts)."
+                "Opt-in: send anonymized numeric quota-drop samples to the telemetry server (no IDs, paths, or prompts)."
             }
         }
     }

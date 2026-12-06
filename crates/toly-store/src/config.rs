@@ -209,6 +209,7 @@ pub struct StatuslineProviders {
     pub agy: bool,
     pub claude: bool,
     pub codex: bool,
+    pub copilot: bool,
     pub opencode: bool,
 }
 
@@ -218,6 +219,7 @@ impl Default for StatuslineProviders {
             agy: true,
             claude: true,
             codex: true,
+            copilot: true,
             opencode: true,
         }
     }
@@ -231,8 +233,8 @@ impl StatuslineProviders {
             ProviderKind::Agy => self.agy,
             ProviderKind::Claude => self.claude,
             ProviderKind::Codex => self.codex,
+            ProviderKind::Copilot => self.copilot,
             ProviderKind::Opencode => self.opencode,
-            ProviderKind::Copilot => false,
         }
     }
 
@@ -242,8 +244,8 @@ impl StatuslineProviders {
             ProviderKind::Agy => self.agy = enabled,
             ProviderKind::Claude => self.claude = enabled,
             ProviderKind::Codex => self.codex = enabled,
+            ProviderKind::Copilot => self.copilot = enabled,
             ProviderKind::Opencode => self.opencode = enabled,
-            ProviderKind::Copilot => {}
         }
     }
 }
@@ -1133,7 +1135,7 @@ pub fn resolve_autocompact_mode_for_model(
     }
 }
 
-/// Default public Carcara endpoint for opt-in anonymized quota telemetry sharing.
+/// Default public telemetry server endpoint for opt-in anonymized quota telemetry sharing.
 pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://toly.lucasbrt.dev";
 
 /// Release channel checked and installed by `toly update`.
@@ -1223,7 +1225,7 @@ pub struct AppConfig {
     /// Optional side-by-side telemetry panel next to quota in Account Details.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub telemetry_panel: bool,
-    /// Opt-in sharing of anonymized numeric quota-drop samples to the public Carcara server.
+    /// Opt-in sharing of anonymized numeric quota-drop samples to the public telemetry server.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub telemetry_share: bool,
     /// Optional custom endpoint for opt-in telemetry sharing (defaults to `DEFAULT_TELEMETRY_ENDPOINT`).

@@ -199,38 +199,54 @@ Prints wrapper functions and completion code to standard output.
 
 | Command | Effect |
 | --- | --- |
-| `toly config ls` | List settings. |
+| `toly config ls` | List settings grouped by section. |
 | `toly config get <KEY>` | Print one. |
 | `toly config set <KEY> <VALUE>` | Change one. |
 
-Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`),
-`autocompact` (`native`, `observe`, `adaptive`), and
-`update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
-`statusline-enabled` (`on`/`off`), `statusline-direction` (`remaining`/`used`),
-`statusline-style` (`percent`/`ascii`/`blocks`/`compact`),
-`statusline-color` (`mascot`/`theme`/`fixed`/`none`),
-`statusline-reset` (`on`/`off`), and per-provider switches
-`statusline-agy`, `statusline-claude`, `statusline-codex`, `statusline-opencode`
-control the unified status bar; see
-[quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
-and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
-`statusline-telemetry` (`on`/`off`) appends readable live `cache` and `context`
-telemetry from the active session, tuned by
-`statusline-telemetry-detail` (`compact`, `standard`, `full` for `+ turns` and `cost`)
-and `statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
-Advanced explicit opt-ins stay off by default:
-`statusline-compact-diagnostics` (`on`/`off`, cache state and suppression reasons),
-`statusline-compact-savings` (`on`/`off`, qualified `est. ~...` savings),
-`statusline-compact-break-even` (`on`/`off`, `break-even ~... turns`),
-`statusline-metric-tokens` (`inherit`/`on`/`off`, token breakdown), and
-`statusline-metric-ttft` (`inherit`/`on`/`off`, TTFT latency diagnostic).
-Per-metric overrides (`inherit`/`on`/`off` plus `*-style`) also cover
-`statusline-metric-hit` (alias `statusline-metric-cache`),
-`statusline-metric-ctx` (alias `statusline-metric-context`),
-`statusline-metric-cost`, `statusline-metric-turns`, and
-`statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`),
-which defaults to plain actionable advice backed by conservative evidence when
-`autocompact` is `observe` or `adaptive`.
+Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
+Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
+Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
+`statusline-style`), `percent`, `ascii`, `blocks`, or `compact`.
+
+| Group / Key | Values | Default | Effect |
+| --- | --- | --- | --- |
+| **General** | | | |
+| `default-policy` | `priority`, `most-quota`, `soonest-reset` | `most-quota` | Default account selection policy. |
+| `autocompact` | `native`, `observe`, `adaptive` | `native` | Autocompact and telemetry policy (see below). |
+| `update-check` | `on` / `off` | `on` | Background release check and terminal update notice. |
+| `update-channel` | `stable`, `preview` (`dev`) | `stable` | Release channel checked and installed by `toly update` (`stable` from `main`, `preview` rolling builds from `develop`). |
+| `telemetry-share` | `on` / `off` | `off` | Opt-in sharing of anonymized numeric quota samples to the telemetry server. |
+| **Statusline** | | | |
+| `statusline-enabled` | `on` / `off` | `off` | Show account and quota in launched sessions. |
+| `statusline-direction` | `remaining`, `used` | `remaining` | Label quota as `left` or `used`. |
+| `statusline-style` | `percent`, `ascii`, `blocks`, `compact` | `percent` | Visual format for quota windows. |
+| `statusline-color` | `mascot`, `theme`, `fixed`, `none` | `mascot` | Status bar color mode. |
+| `statusline-reset` | `on` / `off` | `off` | Append `(resets in ...)` countdowns. |
+| `statusline-telemetry` | `on` / `off` | `off` | Append live `cache` and `context` session telemetry. |
+| `statusline-telemetry-detail` | `compact`, `standard`, `full` | `compact` | Telemetry verbosity (`standard` adds window size; `full` adds `turns` and `cost`). |
+| `statusline-telemetry-style` | `inherit`, `percent`, `ascii`, `blocks`, `compact` | `inherit` | Default style for telemetry metrics (`inherit` follows `statusline-style`). |
+| `statusline-compact-diagnostics` | `on` / `off` | `off` | Opt-in: show cache state (`cache warm`/`cache cold`) and compaction suppression reasons. |
+| `statusline-compact-savings` | `on` / `off` | `off` | Opt-in: append qualified estimated compaction savings (`est. ~...`). |
+| `statusline-compact-break-even` | `on` / `off` | `off` | Opt-in: append estimated compaction break-even turns (`break-even ~N.N turns`). |
+| **Statusline providers** | | | |
+| `statusline-agy`, `statusline-claude`, `statusline-codex`, `statusline-copilot`, `statusline-opencode` | `on` / `off` | `on` | Per-provider status bar bridge toggles when `statusline-enabled` is `on`. |
+| **Statusline metrics** | | | |
+| `statusline-metric-hit` (alias `statusline-metric-cache`) | `inherit` / `on` / `off` | `inherit` | Toggle cache hit ratio. |
+| `statusline-metric-ctx` (alias `statusline-metric-context`) | `inherit` / `on` / `off` | `inherit` | Toggle context occupancy. |
+| `statusline-metric-tokens` | `inherit` / `on` / `off` | `inherit` (`off`) | Opt-in token breakdown (`read`/`write`/`new`/`out`). |
+| `statusline-metric-cost` | `inherit` / `on` / `off` | `inherit` | Toggle reported session cost (on in `full` detail). |
+| `statusline-metric-ttft` | `inherit` / `on` / `off` | `inherit` (`off`) | Opt-in TTFT latency diagnostic. |
+| `statusline-metric-turns` | `inherit` / `on` / `off` | `inherit` | Toggle turn and compaction counts (on in `full` detail). |
+| `statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`) | `inherit` / `on` / `off` | `inherit` | Toggle plain compaction advice (auto-enabled when `autocompact` is `observe` or `adaptive`). |
+| **Statusline metric styles** | | | |
+| `statusline-metric-hit-style` (alias `statusline-metric-cache-style`) | style | `inherit` | `percent`/`compact`: `cache 85%`; `ascii`: `[####-]`; `blocks`: `████░`. |
+| `statusline-metric-ctx-style` (alias `statusline-metric-context-style`) | style | `inherit` | `percent`/`compact`: `context 80k (40%)`; `ascii`: `[##---]`; `blocks`: `██░░░` (bars when window size is known). |
+| `statusline-metric-tokens-style` | style | `inherit` | `compact`: `r:/w:/n:/o:` labels; `percent`/`ascii`/`blocks`: `read`/`write`/`new`/`out` labels. |
+| `statusline-metric-compact-warning-style` (alias `statusline-metric-compact-advice-style`) | style | `inherit` | `percent`/`ascii`: `consider compacting`; `compact`: `compact advised`; `blocks`: `compact advised` when actionable, or `compact ███░░ 60%` warm-trigger progress while suppressed (with diagnostics off). |
+| `statusline-metric-cost-style`, `statusline-metric-ttft-style`, `statusline-metric-turns-style` | style | `inherit` | Accepted for consistency; currently rendered as plain text (`cost $...`, `ttft ...ms`, `N turns`) in all styles. |
+
+See [status bar across providers](everyday-use.md#status-bar-across-providers)
+and [`[statusline]`](configuration.md#statusline) for details.
 
 `adaptive` lets Codex and Claude Code compact natively. Toly can pass a
 calibrated threshold when a launch has enough confirmed post-compaction
@@ -287,13 +303,15 @@ not probe providers.
 
 ## update
 
-`toly update [--check] [--version <VERSION>] [--pre] [--dry-run]`
+`toly update [--check] [--version <VERSION>] [--channel <stable|preview>] [--preview] [--pre] [--dry-run]`
 
 | Option | Effect |
 | --- | --- |
 | `--check` | Report whether a newer release exists. |
 | `--version <VERSION>` | Install that release tag, including an older one. |
-| `--pre` | Consider pre-releases. |
+| `--channel <stable\|preview>` | Release channel to pull from (`preview` also accepts `dev`); defaults to `update_channel` in `config.toml` (`stable`). |
+| `--preview` (alias `--dev`) | Shorthand for `--channel preview` (rolling builds from `develop`). |
+| `--pre` | Consider `SemVer` pre-releases on the `stable` channel. |
 | `--dry-run` | Show what would be updated without replacing the binary. |
 
 The download is verified against its SHA-256 checksum before the binary is
