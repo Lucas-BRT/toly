@@ -613,7 +613,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 1. Open Telemetry screen via palette and toggle Live -> Captured.
     tui.send(b"/telemetry\r");
-    tui.wait_all(&["Telemetry", "v captured"]);
+    tui.wait_all(&["Telemetry", "v history"]);
     tui.send(b"v");
     tui.wait_all(&["CAPTURED", "[provider]", "Daily use", "v: live"]);
 
@@ -628,22 +628,20 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"r");
     tui.wait_all(&["[2026-11-30]", "Daily use", "saved:"]);
 
-    // 4. Return to Home, open Settings -> autocompact tab -> edit mode, then quit via `/quit`.
+    // 4. Return to Home, open Settings -> Autocompact -> cycle mode inline to observe, then quit.
     tui.send(b"\x1b");
-    tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
-    tui.send(b"/settings\r");
-    tui.wait_all(&["Settings", "[interface]"]);
-    tui.send(b"\t\t\t");
-    tui.wait_all(&["[autocompact]", "[view preview]"]);
+    tui.wait_all(&["claude-main", "RECOMMENDED"]);
+    tui.send(b"5");
+    tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
+    tui.send(b"\tjjj\t");
+    tui.wait_all(&["Autocompact", "[ View preview ]"]);
 
-    tui.send(b"\r");
-    tui.wait_for("adaptive");
-    tui.send(b"j\r");
+    tui.send(b"l");
     tui.wait_for("observe");
 
     tui.send(b"\x1b");
-    tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
-    tui.send(b"/quit\r");
+    tui.wait_all(&["claude-main", "RECOMMENDED"]);
+    tui.send(b"q");
 
     let status = tui.finish();
     assert!(status.success(), "toly exited with {status:?}");

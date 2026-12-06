@@ -65,7 +65,7 @@ impl MaintenanceFrame<'_> {
             Mode::ConfirmTolyUpdate { tag, confirm } => (
                 Paragraph::new(self.confirmation_lines(tag, *confirm)).wrap(Wrap { trim: false }),
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "select"),
                     ("?", "help"),
                     ("esc", "cancel"),
@@ -74,7 +74,7 @@ impl MaintenanceFrame<'_> {
             Mode::Providers { cursor } => (
                 Paragraph::new(self.provider_lines(*cursor)).wrap(Wrap { trim: false }),
                 &[
-                    ("j/k", "select"),
+                    ("↑↓", "select"),
                     ("enter", "update"),
                     ("?", "help"),
                     ("esc", "back"),
@@ -83,7 +83,7 @@ impl MaintenanceFrame<'_> {
             Mode::Setup { cursor } => (
                 Paragraph::new(self.setup_lines(*cursor)).wrap(Wrap { trim: false }),
                 &[
-                    ("j/k", "select"),
+                    ("↑↓", "select"),
                     ("enter", "run"),
                     ("?", "help"),
                     ("esc", "back"),
@@ -92,7 +92,7 @@ impl MaintenanceFrame<'_> {
             Mode::TimerInterval { cursor } => (
                 Paragraph::new(self.timer_interval_lines(*cursor)).wrap(Wrap { trim: false }),
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "install"),
                     ("?", "help"),
                     ("esc", "cancel"),
@@ -108,12 +108,17 @@ impl MaintenanceFrame<'_> {
                     Paragraph::new(lines)
                         .wrap(Wrap { trim: false })
                         .scroll((clamped, 0)),
-                    &[("j/k", "scroll"), ("?", "help"), ("esc", "back")],
+                    &[("↑↓", "scroll"), ("?", "help"), ("esc", "back")],
                 )
             }
             Mode::Menu => (
                 Paragraph::new(self.menu_lines()).wrap(Wrap { trim: false }),
-                &[("enter", "select"), ("?", "help"), ("esc", "back")],
+                &[
+                    ("↑↓", "choose"),
+                    ("enter", "select"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ],
             ),
         };
         frame.render_widget(paragraph, body_area);

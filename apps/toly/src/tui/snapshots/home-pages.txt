@@ -1,6 +1,7 @@
 ╭ toly ────────────────────────────────────────────────────────────── 12 ready ╮
+│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
 │                              ( Ready to roll. )                              │
-│                                                                              │
 │     ▄▄▀▜▛▀▜█▄                                                                │
 │   █▄█▐█▌▐█▌███▄    ▄ ▄▀▜▜▄     ▄ ▄▀▜▜▄     ▄ ▄▀▜▜▄     ▄ ▄▀▜▜▄     ▄ ▄▀▜▜▄   │
 │ ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄ │
@@ -8,17 +9,16 @@
 │    claude-0       claude-1    claude-2    claude-3    claude-4    claude-5   │
 │                                                                              │
 │▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                                             │
-│        claude-0 | claude | ready | 5h 72% left, week 72% left  [1/3] >       │
-│        ╭────────────────────────────────────────────────────────────╮        │
-│        │> press Tab to search, / for commands                       │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
-│        > Run claude on claude-0        5h 72% left, week 72% left            │
-│          Continue last session         this account in current folder        │
-│          Account details               quotas, login, profile                │
-│          Add account                   new isolated profile                  │
-│          Import installed CLIs         copy existing CLI logins              │
-│          ↓ 4 more                                                            │
+│        RECOMMENDED  claude-0 · ready · 5h 72% left, week 72% left  [1/3      │
+│      > Run claude on claude-0        5h 72% left, week 72% left              │
+│        Continue last session         this account in current folder          │
+│        Run with options…             model, policy, dry run                  │
+│        ACCOUNTS                                                              │
+│        Account details               quotas, login, profile                  │
+│        Add account                   new isolated profile                    │
+│        Import installed CLIs         copy existing CLI logins                │
+│        Probe quotas                  checked 12m ago                         │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓←→ move  enter run  o opts  a add  i import  / cmd  ? help  ctrl+c quit    │
+│ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │
 ╰──────────────────────────────────────────────────────────────────────────────╯

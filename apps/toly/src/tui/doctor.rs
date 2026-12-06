@@ -61,6 +61,10 @@ impl DoctorState {
         *self = Self::default();
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.help
+    }
+
     /// Shows the findings of a check, from the first problem.
     pub(super) fn show(&mut self, mut findings: Vec<CheckItem>) {
         // The sort is stable, so each level keeps the order of the checks.

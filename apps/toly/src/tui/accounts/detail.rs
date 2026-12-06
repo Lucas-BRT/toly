@@ -79,13 +79,7 @@ impl AccountsFrame<'_> {
     fn heading_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
         let status = self.data.status(account);
         let sessions = status.map_or(0, |s| s.sessions.count());
-        let badge = toly_core::AccountStatus::classify(
-            account,
-            status,
-            &toly_core::ModelBucket::default_bucket(),
-            self.data.now,
-        )
-        .dashboard_badge();
+        let badge = self.data.state_of(account).label();
         let mut lines = vec![
             Line::styled(
                 format!(

@@ -101,7 +101,7 @@ impl<'a> HomeData<'a> {
         if let Some(extra) = &extra {
             parts.push(extra.clone());
         }
-        (parts.join(" | "), extra)
+        (parts.join(" · "), extra)
     }
 
     fn route_bucket(&self, reading: &Reading<'a>) -> Option<&'a ModelBucket> {
@@ -214,34 +214,49 @@ impl<'a> HomeData<'a> {
                 "this account only",
                 Action::RunOn(id.clone()),
             )
-        };
-        vec![
+        }
+        .in_section("RECOMMENDED");
+        let mut actions = vec![
             first,
             Entry::new(
                 "Continue last session",
                 "this account in current folder",
                 Action::ResumeLast(id.clone()),
-            ),
+            )
+            .in_section("RECOMMENDED"),
             Entry::new(
-                "Account details",
-                "quotas, login, profile",
-                Action::Accounts(Some(id.clone())),
-            ),
-            Entry::new("Add account", "new isolated profile", Action::Add),
+                "Run with options…",
+                "model, policy, dry run",
+                Action::Options(id.clone()),
+            )
+            .in_section("RECOMMENDED"),
+        ];
+        let other_login = readings
+            .iter()
+            .find(|other| other.health == AccountHealth::AuthRequired && other.account.id != id);
+        if let Some(other) = other_login {
+            actions.push(login_entry(other.account.id.clone()).in_section("ACCOUNTS"));
+        } else {
+            actions.push(
+                Entry::new(
+                    "Account details",
+                    "quotas, login, profile",
+                    Action::Accounts(Some(id)),
+                )
+                .in_section("ACCOUNTS"),
+            );
+        }
+        actions.extend([
+            Entry::new("Add account", "new isolated profile", Action::Add).in_section("ACCOUNTS"),
             Entry::new(
                 "Import installed CLIs",
                 "copy existing CLI logins",
                 Action::Import,
-            ),
-            Entry::new(
-                "Browse sessions",
-                "saved or active sessions",
-                Action::Sessions(Some(id.clone())),
-            ),
-            Entry::new("Run options", "model, policy, dry run", Action::Options(id)),
-            self.probe_entry(readings),
-            Entry::new("All accounts", "list, sort, filter", Action::Accounts(None)),
-        ]
+            )
+            .in_section("ACCOUNTS"),
+            self.probe_entry(readings).in_section("ACCOUNTS"),
+        ]);
+        actions
     }
 
     /// The account `entry` runs or logs in.

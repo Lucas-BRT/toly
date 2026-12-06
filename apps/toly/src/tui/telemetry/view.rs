@@ -2,7 +2,7 @@
 
 use super::{TelemetryFocus, TelemetryState, TelemetryViewMode, analytics};
 use crate::tui::theme::Theme;
-use crate::tui::view::{panel, render_footer};
+use crate::tui::view::{MainTab, panel, render_footer, render_tab_bar};
 use chrono::Utc;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -68,7 +68,7 @@ const GLOSSARY: &[(&str, &str)] = &[
 /// Maximum width of the telemetry help & glossary popup.
 const HELP_MODAL_MAX_WIDTH: u16 = 74;
 /// Maximum height of the telemetry help & glossary popup.
-const HELP_MODAL_MAX_HEIGHT: u16 = 20;
+const HELP_MODAL_MAX_HEIGHT: u16 = 22;
 
 /// Formats a token count concisely (`950`, `14.2k`, `1.8M`).
 #[must_use]
@@ -185,7 +185,7 @@ impl TelemetryFrame<'_> {
         let block = panel(title, true, self.theme)
             .title(Line::raw(count).alignment(Alignment::Right))
             .border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Usage, self.theme);
         frame.render_widget(block, area);
 
         let [body, bottom] =
@@ -231,9 +231,9 @@ impl TelemetryFrame<'_> {
                     self.render_timeline_pane(frame, bottom_area);
                 }
                 &[
-                    ("v", "captured"),
+                    ("v", "history"),
                     ("tab", "pane"),
-                    ("j/k", "select"),
+                    ("↑↓", "select"),
                     ("r", "refresh"),
                     ("?", "help"),
                     ("esc", "back"),
@@ -648,7 +648,7 @@ impl TelemetryFrame<'_> {
                     self.theme.ink(),
                 ),
                 Line::styled(
-                    "Claude, Codex, and agy sessions appear automatically after recorded turns.",
+                    "Sessions from Claude, Codex, agy, Copilot, and OpenCode appear after recorded turns.",
                     self.theme.muted(),
                 ),
             ];

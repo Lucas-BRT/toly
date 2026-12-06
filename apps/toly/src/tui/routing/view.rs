@@ -5,7 +5,7 @@ use super::{Chooser, RoutingState, RoutingView, Setting, Tab};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
     choice_line, padded, panel, policy_description, render_footer, render_keys, scroll_offset,
-    truncate_start,
+    truncate_middle_path,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -105,7 +105,7 @@ impl RoutingFrame<'_> {
     fn setting_lines(&self, view: &RoutingView, width: usize) -> Vec<Line<'static>> {
         let named = |name: &str, path: &str| {
             let room = width.saturating_sub(name.len());
-            format!("{name}{}", truncate_start(path, room))
+            format!("{name}{}", truncate_middle_path(path, room))
         };
         let mut lines = vec![
             Line::styled(
@@ -313,7 +313,7 @@ impl RoutingFrame<'_> {
             let room = width.saturating_sub(verb.len());
             (
                 format!("{name} · PROJECT (this folder)"),
-                format!("{verb}{}", truncate_start(&view.file, room)),
+                format!("{verb}{}", truncate_middle_path(&view.file, room)),
             )
         };
         let mut lines = vec![

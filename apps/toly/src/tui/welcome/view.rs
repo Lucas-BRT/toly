@@ -58,7 +58,7 @@ impl WelcomeFrame<'_> {
             Step::Share { share } => {
                 self.render_share(frame, padded(body), *share);
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "next"),
                     ("s", "skip (no sharing)"),
                     ("esc", "skip setup"),
@@ -67,7 +67,7 @@ impl WelcomeFrame<'_> {
             Step::Armadillo { text_only } => {
                 self.render_armadillo(frame, padded(body), *text_only);
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "next"),
                     ("s", "skip step"),
                     ("esc", "skip setup"),
@@ -85,6 +85,7 @@ impl WelcomeFrame<'_> {
                     &[("enter", "next"), ("s", "skip step"), ("esc", "skip setup")]
                 } else {
                     &[
+                        ("↑↓", "move"),
                         ("space", "mark"),
                         ("enter", "import"),
                         ("s", "skip step"),

@@ -2,7 +2,7 @@
 
 use super::{AccountsData, AccountsState};
 use crate::tui::theme::Theme;
-use crate::tui::view::{panel, render_footer, render_keys};
+use crate::tui::view::{MainTab, panel, render_footer, render_keys, render_tab_bar};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::Line;
@@ -86,6 +86,17 @@ impl AccountsFrame<'_> {
             .border_style(self.theme.line());
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let main_view = detail.is_none()
+            && self.state.add.is_none()
+            && self.state.import.is_none()
+            && self.state.edit.is_none()
+            && self.state.removal.is_none()
+            && !self.state.progress;
+        let inner = if main_view {
+            render_tab_bar(frame, inner, MainTab::Accounts, self.theme)
+        } else {
+            inner
+        };
         let [body, notice, bottom] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(NOTICE_ROWS),
@@ -99,7 +110,7 @@ impl AccountsFrame<'_> {
         } else if let Some(list) = &self.state.import {
             self.render_import(frame, body, list);
             vec![
-                ("j/k", "move"),
+                ("↑↓", "move"),
                 ("space", "mark"),
                 ("enter", "import"),
                 ("esc", "cancel"),
@@ -120,7 +131,7 @@ impl AccountsFrame<'_> {
             if form.typed.is_some() {
                 vec![("enter", "delete"), ("esc", "back")]
             } else {
-                vec![("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
+                vec![("↑↓", "choose"), ("enter", "select"), ("esc", "cancel")]
             }
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);

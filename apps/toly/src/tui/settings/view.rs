@@ -1,16 +1,24 @@
 //! Drawing the settings screen inside the 80x24 minimum.
 
-use super::{CalibrationPreviewState, Chooser, Preferences, SettingsState, Tab};
+use super::{
+    CalibrationPreviewState, Chooser, Preferences, STATUSLINE_PROVIDERS, Setting, SettingsOverlay,
+    SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
+    statusline_metric_style_choices,
+};
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
+use crate::tui::view::{
+    MainTab, choice_line, panel, render_footer, render_keys, render_tab_bar, wrapped_line_count,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use toly_core::{
     BrtSimulation, CalibrationConfidence, CalibrationRecommendation, ModelTelemetryProfile,
     ProviderKind,
 };
+use toly_store::TelemetryMetric;
 
 /// Left gutter width reserved for Y-axis labels + spine in the Token Economy charts.
 const Y_AXIS_WIDTH: u16 = 8;
@@ -37,22 +45,27 @@ const MIN_GAIN_TAIL_TURNS: usize = 10;
 /// Step size for rounding the adaptive turn horizon.
 const SIM_TURN_STEP: usize = 10;
 
-/// Rows of the answer to a choice.
-const NOTICE_ROWS: u16 = 2;
-/// Rows of the warning about older accounts.
-const WARNING_ROWS: u16 = 1;
+/// Width of the left-hand category sidebar in Settings.
+const CATEGORY_PANE_WIDTH: u16 = 16;
+/// Minimum right-pane width to show the full `Show for` label ahead of all 5 provider checkboxes.
+const WIDE_PROVIDERS_WIDTH: usize = 65;
+/// Rows reserved for the bottom description pane inside the right-hand Settings column.
+const DESC_ROWS: u16 = 2;
 /// Rows of the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 2;
 /// Minimum columns of the name of a setting.
-const NAME_WIDTH: usize = 20;
-/// Minimum gap in columns between a setting name and its value.
-const NAME_VALUE_GAP: usize = 1;
+const NAME_WIDTH: usize = 22;
+/// Column width for the `shown` column in Advanced status-line metrics.
+const METRIC_SHOWN_WIDTH: usize = 19;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("tab, left/right", "next or previous tab"),
-    ("j k, up/down", "select a setting"),
-    ("enter", "list its values"),
+    ("1-6", "switch top-level tab"),
+    ("tab", "switch between categories and items"),
+    ("↑↓ / j k", "choose category or setting"),
+    ("←→ / h l", "cycle value, provider, or button"),
+    ("space", "toggle checkbox or cycle value"),
+    ("enter", "open long list, toggle, or switch metric col"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
     ("ctrl+c", "quit"),
@@ -147,116 +160,164 @@ impl SettingsFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let block =
             panel(" Settings ".to_owned(), true, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Settings, self.theme);
         frame.render_widget(block, area);
-        let [tabs, _, body, warning, notice, bottom] = Layout::vertical([
-            Constraint::Length(1),
+        let [main, bottom] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
+        let [categories, divider, right] = Layout::horizontal([
+            Constraint::Length(CATEGORY_PANE_WIDTH),
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(WARNING_ROWS),
-            Constraint::Length(NOTICE_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
         ])
-        .areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
-            )
-        };
-        frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
+        .areas(main);
+        self.render_categories(frame, categories);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::LEFT)
+                .border_style(self.theme.line()),
+            divider,
+        );
         if let Some(preferences) = &self.state.preferences {
-            let body_area = padded(body);
-            let lines = self.state.chooser.as_ref().map_or_else(
-                || {
-                    self.setting_lines(
-                        preferences,
-                        usize::from(body.height),
-                        usize::from(body_area.width),
-                    )
-                },
-                |chooser| {
-                    self.chooser_lines(
-                        chooser,
-                        preferences,
-                        usize::from(body.height),
-                        usize::from(body_area.width),
-                    )
-                },
-            );
-            let show_cal_table = self.state.tab == Tab::Autocompact
-                && !self.state.autocompact_advanced
-                && self.state.chooser.is_none()
-                && body_area.height >= MIN_CAL_TABLE_HEIGHT;
-            if show_cal_table {
-                let wrapped = wrapped_line_count(&lines, body_area.width);
-                let list_rows = u16::try_from(wrapped)
-                    .unwrap_or(body_area.height)
-                    .min(body_area.height.saturating_sub(5));
-                let [list_area, table_area] =
-                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(5)])
-                        .areas(body_area);
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
-                self.render_calibration_table(frame, table_area, preferences);
-            } else {
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
-            }
-            if preferences.older_accounts > 0 {
-                let accounts = match preferences.older_accounts {
-                    1 => "1 account shares".to_owned(),
-                    count => format!("{count} accounts share"),
-                };
-                let line = Line::styled(
-                    format!("! {accounts} as when added: see /doctor"),
-                    self.theme.warn(),
-                );
-                frame.render_widget(Paragraph::new(line), padded(warning));
-            }
+            self.render_right_pane(frame, right, preferences);
         }
-        if let Some(text) = &self.state.notice {
-            let paragraph = Paragraph::new(Line::styled(text.clone(), self.theme.ink()))
-                .wrap(Wrap { trim: true });
-            frame.render_widget(paragraph, padded(notice));
-        }
-        let keys: &[(&str, &str)] = if self.state.chooser.is_some() {
-            &[("j/k", "choose"), ("enter", "save"), ("esc", "cancel")]
-        } else {
-            &[
-                ("tab", "next"),
-                ("enter", "change"),
-                ("?", "help"),
+        let keys: &[(&str, &str)] = match &self.state.overlay {
+            SettingsOverlay::Chooser(_) => {
+                &[("↑↓", "choose"), ("enter", "save"), ("esc", "cancel")]
+            }
+            _ => &[
+                ("tab", "pane"),
+                ("↑↓", "choose"),
+                ("←→", "change"),
+                ("space", "toggle"),
+                ("enter", "list"),
                 ("esc", "back"),
-            ]
+            ],
         };
         render_footer(frame, bottom, keys, self.theme);
-        if self.state.help {
-            render_keys(frame, area, KEYS, self.theme);
-        } else if let Some(modal) = &self.state.calibration_preview
-            && let Some(preferences) = &self.state.preferences
-        {
-            self.render_calibration_preview_modal(frame, area, preferences, modal);
-        } else if self.state.preview_modal
-            && let Some(preferences) = &self.state.preferences
-        {
-            self.render_preview_modal(frame, area, preferences);
+        match &self.state.overlay {
+            SettingsOverlay::Help => render_keys(frame, area, KEYS, self.theme),
+            SettingsOverlay::PrivacyInfo => {
+                if let Some(preferences) = &self.state.preferences {
+                    self.render_privacy_modal(frame, area, preferences);
+                }
+            }
+            SettingsOverlay::CalibrationPreview(modal) => {
+                if let Some(preferences) = &self.state.preferences {
+                    self.render_calibration_preview_modal(frame, area, preferences, modal);
+                }
+            }
+            SettingsOverlay::PreviewModal => {
+                if let Some(preferences) = &self.state.preferences {
+                    self.render_preview_modal(frame, area, preferences);
+                }
+            }
+            SettingsOverlay::None | SettingsOverlay::Chooser(_) => {}
         }
     }
 
-    fn tab_line(&self) -> Line<'static> {
-        let spans: Vec<_> = Tab::ALL
+    fn render_categories(&self, frame: &mut Frame<'_>, area: Rect) {
+        let focused = self.state.pane == SettingsPane::Categories;
+        let width = usize::from(area.width);
+        let lines: Vec<Line<'static>> = Tab::ALL
             .into_iter()
-            .flat_map(|tab| {
-                let span = if self.state.tab == tab {
-                    Span::styled(format!("[{}]", tab.name()), self.theme.heading())
+            .map(|tab| {
+                let active = tab == self.state.tab;
+                let marker = if active { " > " } else { "   " };
+                let label = format!("{marker}{}", tab.name());
+                let pad = width.saturating_sub(label.chars().count());
+                let text = format!("{label}{}", " ".repeat(pad));
+                if active && focused {
+                    Line::styled(text, self.theme.selected())
+                } else if active {
+                    Line::styled(text, self.theme.heading())
                 } else {
-                    Span::styled(format!(" {} ", tab.name()), self.theme.muted())
-                };
-                [span, Span::raw("  ")]
+                    Line::styled(text, self.theme.ink())
+                }
             })
             .collect();
-        Line::from(spans)
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    fn render_right_pane(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
+        let right = Rect::new(
+            area.x.saturating_add(1),
+            area.y,
+            area.width.saturating_sub(1),
+            area.height,
+        );
+        let has_notice = self.state.notice.is_some() || preferences.older_accounts > 0;
+        let desc_rows = if has_notice { DESC_ROWS + 1 } else { DESC_ROWS };
+        let [body_area, rule_area, desc_area] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(desc_rows),
+        ])
+        .areas(right);
+
+        if let SettingsOverlay::Chooser(chooser) = &self.state.overlay {
+            let lines = self.chooser_lines(
+                chooser,
+                preferences,
+                usize::from(body_area.height),
+                usize::from(body_area.width),
+            );
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+        } else {
+            let show_cal_table =
+                self.state.tab == Tab::Autocompact && body_area.height >= MIN_CAL_TABLE_HEIGHT;
+            let (list_area, table_area) = if show_cal_table {
+                let [top, tbl] =
+                    Layout::vertical([Constraint::Min(8), Constraint::Min(5)]).areas(body_area);
+                (top, Some(tbl))
+            } else {
+                (body_area, None)
+            };
+            let lines = self.setting_lines(
+                preferences,
+                usize::from(list_area.height),
+                usize::from(list_area.width),
+            );
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
+            if let Some(tbl) = table_area {
+                self.render_calibration_table(frame, tbl, preferences);
+            }
+        }
+
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(self.theme.line()),
+            rule_area,
+        );
+        self.render_description(frame, desc_area, preferences);
+    }
+
+    fn render_description(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
+        let settings = self.state.visible_settings();
+        let selected = match &self.state.overlay {
+            SettingsOverlay::Chooser(chooser) => Some(chooser.setting),
+            _ => settings.get(self.state.line).copied(),
+        };
+        let mut lines = Vec::new();
+        if let Some(setting) = selected {
+            lines.push(Line::styled(
+                setting.hint(Some(preferences)),
+                self.theme.muted(),
+            ));
+        }
+        if let Some(text) = &self.state.notice {
+            lines.push(Line::styled(text.clone(), self.theme.ink()));
+        } else if preferences.older_accounts > 0 {
+            let accounts = match preferences.older_accounts {
+                1 => "1 account shares".to_owned(),
+                count => format!("{count} accounts share"),
+            };
+            lines.push(Line::styled(
+                format!("! {accounts} as when added: see 6 Doctor"),
+                self.theme.warn(),
+            ));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
 
     fn setting_lines(
@@ -266,48 +327,269 @@ impl SettingsFrame<'_> {
         list_width: usize,
     ) -> Vec<Line<'static>> {
         let settings = self.state.visible_settings();
-        let hint_line = settings
-            .get(self.state.line)
-            .map(|setting| Line::styled(setting.hint(Some(preferences)), self.theme.muted()));
-        let hint_rows = hint_line
-            .as_ref()
-            .map_or(0, |line| 1 + wrapped_rows(line, list_width));
-        let visible_rows = body_height.saturating_sub(hint_rows).max(1);
-        let pairs: Vec<(String, String)> = settings
-            .iter()
-            .map(|setting| {
-                (
-                    setting.name(Some(preferences)),
-                    self.state.setting_value(*setting, preferences),
-                )
-            })
-            .collect();
-        let name_width = pairs
-            .iter()
-            .map(|(name, _)| name.chars().count().saturating_add(NAME_VALUE_GAP))
-            .max()
-            .unwrap_or(NAME_WIDTH)
-            .max(NAME_WIDTH);
-        let rendered: Vec<(Line<'static>, usize)> = pairs
-            .into_iter()
-            .enumerate()
-            .map(|(at, (name, value))| {
-                let selected = at == self.state.line;
-                let text = format!("{name:<name_width$}{value}");
-                let mut line = choice_line(self.theme, selected, &text);
-                if !selected && SettingsState::is_setting_inactive(settings[at], preferences) {
-                    line = line.style(self.theme.muted());
-                }
-                let rows = wrapped_rows(&line, list_width);
-                (line, rows)
-            })
-            .collect();
-        let mut lines = visible_window(rendered, self.state.line, visible_rows, self.theme);
-        if let Some(hint) = hint_line {
-            lines.push(Line::raw(""));
-            lines.push(hint);
+        let items_focused = self.state.pane == SettingsPane::Items;
+        let mut rendered: Vec<(Line<'static>, usize)> = Vec::new();
+        let mut current_group = "";
+        let mut selected_display_row = 0usize;
+
+        for (idx, &setting) in settings.iter().enumerate() {
+            let group = setting.group();
+            if group != current_group {
+                current_group = group;
+                let heading = if group == "METRICS IN STATUS LINE" {
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<w$}", "METRICS IN STATUS LINE", w = NAME_WIDTH + 2),
+                            self.theme.heading(),
+                        ),
+                        Span::styled(
+                            format!("{:<METRIC_SHOWN_WIDTH$}", "shown"),
+                            self.theme.muted(),
+                        ),
+                        Span::styled("style", self.theme.muted()),
+                    ])
+                } else {
+                    Line::styled(group, self.theme.heading())
+                };
+                let rows = wrapped_rows(&heading, list_width);
+                rendered.push((heading, rows));
+            }
+            if setting == Setting::PrivacyActionsRow {
+                let info = Line::styled(
+                    "  Numbers only: tokens, % drop, model. No ids/paths/prompts.",
+                    self.theme.muted(),
+                );
+                let rows = wrapped_rows(&info, list_width);
+                rendered.push((info, rows));
+            }
+            let selected = idx == self.state.line;
+            if selected {
+                selected_display_row = rendered.len();
+            }
+            let line =
+                self.render_setting_row(setting, preferences, selected, items_focused, list_width);
+            let rows = wrapped_rows(&line, list_width);
+            rendered.push((line, rows));
         }
-        lines
+
+        visible_window(rendered, selected_display_row, body_height, self.theme)
+    }
+
+    fn render_setting_row(
+        &self,
+        setting: Setting,
+        preferences: &Preferences,
+        selected: bool,
+        items_focused: bool,
+        list_width: usize,
+    ) -> Line<'static> {
+        let active = selected && items_focused;
+        let inactive = SettingsState::is_setting_inactive(setting, preferences);
+        match setting {
+            Setting::StatuslineProvidersRow => {
+                self.render_providers_row(preferences, selected, active, inactive, list_width)
+            }
+            Setting::StatuslineMetricRow(metric) => {
+                self.render_metric_row(metric, preferences, selected, active, inactive)
+            }
+            Setting::AutocompactActionsRow => {
+                let cal_label = if preferences.calibration_reports.is_empty() {
+                    "Auto-calibrate".to_owned()
+                } else {
+                    format!("Auto-calibrate ({})", preferences.calibration_reports.len())
+                };
+                self.render_button_row(&[&cal_label, "View preview"], selected, active)
+            }
+            Setting::PrivacyActionsRow => self.render_button_row(
+                &["View what is sent", "View local ledger"],
+                selected,
+                active,
+            ),
+            _ => {
+                let marker = if selected { "> " } else { "  " };
+                let name = setting.name(Some(preferences));
+                let value_text = if let Some(on) = setting.bool_value(preferences) {
+                    if on { "[x] on" } else { "[ ] off" }.to_owned()
+                } else if setting == Setting::ModelReset {
+                    "[ reset to defaults ]".to_owned()
+                } else {
+                    let val = self.state.setting_value(setting, preferences);
+                    format!("‹ {val} ›")
+                };
+                let note = setting.inline_note(preferences);
+                let mut spans = vec![
+                    Span::raw(format!("{marker}{name:<NAME_WIDTH$}")),
+                    Span::raw(value_text),
+                ];
+                if let Some(note_text) = note {
+                    spans.push(Span::styled(format!("   {note_text}"), self.theme.muted()));
+                }
+                let text_len: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                if active {
+                    let pad = list_width.saturating_sub(text_len);
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    Line::from(spans).style(self.theme.selected())
+                } else if inactive {
+                    Line::from(spans).style(self.theme.muted())
+                } else {
+                    Line::from(spans)
+                }
+            }
+        }
+    }
+
+    fn render_providers_row(
+        &self,
+        preferences: &Preferences,
+        selected: bool,
+        active: bool,
+        inactive: bool,
+        list_width: usize,
+    ) -> Line<'static> {
+        let marker = if selected { "> " } else { "  " };
+        let label_style = if active {
+            self.theme.heading()
+        } else if inactive {
+            self.theme.muted()
+        } else {
+            self.theme.ink()
+        };
+        let label = if list_width >= WIDE_PROVIDERS_WIDTH {
+            format!("{marker}Show for  ")
+        } else {
+            format!("{marker}For ")
+        };
+        let mut spans = vec![Span::styled(label, label_style)];
+        let focused_idx = self.state.sub_cursor % STATUSLINE_PROVIDERS.len();
+        for (idx, provider) in STATUSLINE_PROVIDERS.into_iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let on = preferences.statusline.providers.enabled_for(provider);
+            let box_str = if on { "[x]" } else { "[ ]" };
+            let chip = format!("{box_str} {provider}");
+            let style = if active && idx == focused_idx {
+                self.theme.selected()
+            } else if inactive {
+                self.theme.muted()
+            } else {
+                self.theme.ink()
+            };
+            spans.push(Span::styled(chip, style));
+        }
+        Line::from(spans)
+    }
+
+    fn render_metric_row(
+        &self,
+        metric: TelemetryMetric,
+        preferences: &Preferences,
+        selected: bool,
+        active: bool,
+        inactive: bool,
+    ) -> Line<'static> {
+        let marker = if selected { "> " } else { "  " };
+        let name = Setting::StatuslineMetricRow(metric).name(Some(preferences));
+        let shown_val = statusline_metric_enabled_choices(metric, preferences)
+            .into_iter()
+            .find_map(|(label, _, in_force)| in_force.then_some(label))
+            .unwrap_or_default();
+        let style_val = statusline_metric_style_choices(metric, preferences)
+            .into_iter()
+            .find_map(|(label, _, in_force)| in_force.then_some(label))
+            .unwrap_or_default();
+        let col = self.state.sub_cursor % 2;
+        let base_style = if inactive {
+            self.theme.muted()
+        } else {
+            self.theme.ink()
+        };
+        let name_style = if active {
+            self.theme.heading()
+        } else {
+            base_style
+        };
+        let shown_chip = format!("‹ {shown_val} ›");
+        let shown_pad = METRIC_SHOWN_WIDTH.saturating_sub(shown_chip.chars().count());
+        let style_chip = format!("‹ {style_val} ›");
+        let shown_style = if active && col == 0 {
+            self.theme.selected()
+        } else {
+            base_style
+        };
+        let style_col_style = if active && col == 1 {
+            self.theme.selected()
+        } else {
+            base_style
+        };
+        Line::from(vec![
+            Span::styled(format!("{marker}{name:<NAME_WIDTH$}"), name_style),
+            Span::styled(shown_chip, shown_style),
+            Span::raw(" ".repeat(shown_pad)),
+            Span::styled(style_chip, style_col_style),
+        ])
+    }
+
+    fn render_button_row(&self, labels: &[&str], selected: bool, active: bool) -> Line<'static> {
+        let marker = if selected { "> " } else { "  " };
+        let focused_idx = self.state.sub_cursor % labels.len().max(1);
+        let mut spans = vec![Span::raw(marker)];
+        for (idx, label) in labels.iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw("   "));
+            }
+            let style = if active && idx == focused_idx {
+                self.theme.selected()
+            } else {
+                self.theme.heading().add_modifier(Modifier::BOLD)
+            };
+            spans.push(Span::styled(format!("[ {label} ]"), style));
+        }
+        Line::from(spans)
+    }
+
+    fn render_privacy_modal(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
+        let popup_w = area.width.saturating_sub(6).min(72);
+        let popup_h = area.height.saturating_sub(4).min(15);
+        let popup = Rect::new(
+            area.x + area.width.saturating_sub(popup_w) / 2,
+            area.y + area.height.saturating_sub(popup_h) / 2,
+            popup_w,
+            popup_h,
+        );
+        frame.render_widget(Clear, popup);
+        let block = panel(" What quota telemetry sends ".to_owned(), true, self.theme)
+            .style(self.theme.base());
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let status = if preferences.telemetry_share {
+            "enabled"
+        } else {
+            "disabled (nothing is uploaded)"
+        };
+        let lines = vec![
+            Line::styled(
+                format!("Sharing is currently {status}."),
+                self.theme.heading(),
+            ),
+            Line::raw(""),
+            Line::styled("Sent when enabled:", self.theme.accent()),
+            Line::raw("  provider, model, CLI version, plan tier, effort, token counts,"),
+            Line::raw("  quota window % drop, context band, compaction count, reported USD."),
+            Line::raw(""),
+            Line::styled("Never sent:", self.theme.accent()),
+            Line::raw("  account IDs, session IDs, prompts, code, file paths, credentials,"),
+            Line::raw("  or wall-clock times of day."),
+            Line::raw(""),
+            Line::styled("Press enter or esc to close.", self.theme.muted()),
+        ];
+        let padded = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
     }
 
     fn chooser_lines(
@@ -321,9 +603,7 @@ impl SettingsFrame<'_> {
             chooser.setting.name(Some(preferences)).trim().to_owned(),
             self.theme.heading(),
         );
-        let hint_line = Line::styled(chooser.setting.hint(Some(preferences)), self.theme.muted());
-        let overhead =
-            1 + wrapped_rows(&heading, list_width) + 1 + wrapped_rows(&hint_line, list_width);
+        let overhead = 1 + wrapped_rows(&heading, list_width);
         let visible_rows = body_height.saturating_sub(overhead).max(1);
         let rendered: Vec<(Line<'static>, usize)> = chooser
             .choices
@@ -343,8 +623,6 @@ impl SettingsFrame<'_> {
             visible_rows,
             self.theme,
         ));
-        lines.push(Line::raw(""));
-        lines.push(hint_line);
         lines
     }
 
@@ -1264,10 +1542,9 @@ mod tests {
     use crate::tui::settings::{Preferences, SettingsState, Tab};
 
     #[test]
-    fn statusline_settings_keep_gap_between_long_names_and_values() {
+    fn advanced_metric_rows_keep_gap_between_name_and_columns() {
         let state = SettingsState {
-            tab: Tab::Statusline,
-            statusline_advanced: true,
+            tab: Tab::Advanced,
             ..SettingsState::default()
         };
         let theme = Theme::default();
@@ -1276,18 +1553,18 @@ mod tests {
             theme: &theme,
         };
         let prefs = Preferences::of(&toly_store::AppConfig::default());
-        let lines = frame.setting_lines(&prefs, 40, 80);
+        let lines = frame.setting_lines(&prefs, 40, 90);
         let rendered: Vec<String> = lines
             .iter()
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
         let metric_line = rendered
             .iter()
-            .find(|line| line.contains("compaction advice style"))
-            .expect("compaction advice style line");
+            .find(|line| line.contains("First-token latency"))
+            .expect("First-token latency line");
         assert!(
-            metric_line.contains("compaction advice style "),
-            "expected gap after long setting name, got `{metric_line}`"
+            metric_line.contains("First-token latency   ‹ default (off) ›"),
+            "expected gap after long metric name, got `{metric_line}`"
         );
     }
 }

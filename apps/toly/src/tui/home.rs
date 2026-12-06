@@ -143,6 +143,11 @@ impl HomeState {
         self.notice = Some(notice.into());
     }
 
+    /// Whether a text input or overlay currently owns digit keys.
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.typing || self.help
+    }
+
     /// Keeps the selection, intent and page valid after accounts or quotas refresh.
     pub(super) fn clamp(&mut self, model: &HomeModel, now: Duration) {
         if let Some(id) = &self.account
@@ -297,6 +302,7 @@ impl HomeState {
             KeyCode::Tab => self.type_text(String::new()),
             KeyCode::Char(PALETTE_PREFIX) => self.type_text(PALETTE_PREFIX.to_string()),
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('q') => return HomeEffect::Quit,
             KeyCode::Char('a') => return HomeEffect::Add,
             KeyCode::Char('i') => return HomeEffect::Import,
             KeyCode::Char('r') => return HomeEffect::Probe,

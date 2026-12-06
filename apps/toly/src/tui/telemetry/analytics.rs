@@ -22,9 +22,10 @@ pub(super) fn render_captured_body(
     theme: &Theme,
 ) {
     let report = state.grouped_report();
+    let spacer = u16::from(area.height > 18);
     let [summary_area, _, main_area] = Layout::vertical([
         Constraint::Length(2),
-        Constraint::Length(1),
+        Constraint::Length(spacer),
         Constraint::Min(8),
     ])
     .areas(area);
@@ -48,7 +49,7 @@ pub(super) fn render_captured_body(
         render_charts_pane(frame, chart_inner, state, &report, theme);
     } else {
         let [top_area, bottom_area] =
-            Layout::vertical([Constraint::Percentage(45), Constraint::Min(7)]).areas(main_area);
+            Layout::vertical([Constraint::Percentage(50), Constraint::Min(7)]).areas(main_area);
         render_group_pane(frame, top_area, state, &report, theme);
         render_charts_pane(frame, bottom_area, state, &report, theme);
     }
@@ -175,7 +176,7 @@ fn render_group_table(
     let mut lines = vec![Line::styled(header, theme.heading())];
     if report.groups.is_empty() {
         lines.push(Line::styled(
-            "  No captured sessions yet — run a CLI session through toly.",
+            "  No captured sessions yet. Run a CLI via toly.",
             theme.muted(),
         ));
     } else {

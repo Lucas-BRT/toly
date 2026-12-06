@@ -445,9 +445,13 @@ proptest::proptest! {
         }
 
         let theme = Theme::default();
-        let required: &[&str] = match state.view {
-            TelemetryViewMode::Live => &["Telemetry", "TOTAL"],
-            TelemetryViewMode::Captured => &["Telemetry", "CAPTURED"],
+        let required: &[&str] = if state.help {
+            &["Telemetry help & terms"]
+        } else {
+            match state.view {
+                TelemetryViewMode::Live => &["Telemetry", "TOTAL"],
+                TelemetryViewMode::Captured => &["Telemetry", "CAPTURED"],
+            }
         };
         assert_frame_invariants(width, height, required, |frame| {
             TelemetryFrame {

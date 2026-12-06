@@ -220,8 +220,8 @@ fn a_long_path_keeps_its_end_in_view() {
 
     let shown = screen(&state);
 
-    assert!(shown.contains("creates .toly.toml: ..."), "{shown}");
-    assert!(shown.contains("deep/demo/.toly.toml"), "{shown}");
+    assert!(shown.contains("creates .toly.toml: /"), "{shown}");
+    assert!(shown.contains("…/.toly.toml"), "{shown}");
 }
 
 fn on_chains() -> RoutingState {

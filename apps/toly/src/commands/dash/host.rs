@@ -406,9 +406,9 @@ pub(in crate::commands::dash) fn project_line(
     parts.extend(branch_of(cwd));
     parts.push(match project {
         Some(_) => format!("policy {}", default_policy(app, project)),
-        None => format!("policy {}, no .toly.toml", app.config.default_policy),
+        None => format!("policy {} · no .toly.toml", app.config.default_policy),
     });
-    parts.join(", ")
+    parts.join(" · ")
 }
 
 /// The policy a run in the project uses when it names none, and where it comes from.
