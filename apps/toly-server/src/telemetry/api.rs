@@ -62,16 +62,17 @@ pub(crate) async fn ingest_samples(cx: &Cx, body: Bytes) -> topcoat::Result<Resp
     }
 
     let service = context::<TelemetryService>(cx);
-    if let Err(err) = service.authorize_upload(headers(cx)) {
-        return err.into_response(cx);
-    }
+    let authenticated = match service.authorize_upload(headers(cx)) {
+        Ok(authenticated) => authenticated,
+        Err(err) => return err.into_response(cx),
+    };
 
     let batch: IngestBatch = match serde_json::from_slice(&body) {
         Ok(batch) => batch,
         Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(cx),
     };
 
-    match service.ingest_batch(batch).await {
+    match service.ingest_batch(batch, authenticated).await {
         Ok(res) => Json(res).into_response(cx),
         Err(err) => err.into_response(cx),
     }

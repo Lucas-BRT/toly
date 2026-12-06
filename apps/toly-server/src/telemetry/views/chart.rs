@@ -75,10 +75,15 @@ fn build_bars(models: Vec<ModelWeightReport>, plot_width: f64) -> (Vec<ChartBar>
                 .map_or_else(|| "—".to_owned(), |n| format!("~{n} turns/window"));
             ChartBar {
                 key: item.key(),
-                short_label: truncate_label(&item.model, 22),
-                legend_label: truncate_label(&item.model, 18),
+                short_label: truncate_label(&item.display_model(), 22),
+                legend_label: truncate_label(&item.display_model(), 18),
                 window_name: item.window_name.clone(),
-                hover_title: format!("{} · {} ({})", item.provider, item.model, item.window_name),
+                hover_title: format!(
+                    "{} · {} ({})",
+                    item.provider,
+                    item.display_model(),
+                    item.window_name
+                ),
                 hover_metrics: format!(
                     "{:.3}%/turn · {} · {} samples",
                     item.avg_quota_per_turn, est_turns, item.samples

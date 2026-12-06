@@ -280,6 +280,7 @@ fn the_summary_of_a_run_that_failed_over() {
         bucket: ModelBucket::default_bucket(),
         remaining: Some(RemainingPercent::try_from(41).expect("percent")),
         resets_at: None,
+        remaining_hundredths: None,
     });
     let end = ended(&["claude-work", "claude-home"], &["claude-work"], 0);
     assert_snapshot("run-summary-failover", &summary(&end, Some(&status), false));

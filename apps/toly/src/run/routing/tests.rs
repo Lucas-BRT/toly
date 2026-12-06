@@ -561,6 +561,7 @@ fn a_built_in_chain_runs_unconfigured_and_hands_over_from_the_best_priority() {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(90).expect("percent")),
                 resets_at: None,
+                remaining_hundredths: None,
             }];
         })
         .expect("save state");
@@ -659,6 +660,7 @@ fn use_up(host: &mut Host, id: &str) {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(0).expect("percent")),
                 resets_at: Some(Utc::now() + TimeDelta::hours(1)),
+                remaining_hundredths: None,
             }];
             status.metrics = vec![Metric {
                 scope: MetricScope::Account,

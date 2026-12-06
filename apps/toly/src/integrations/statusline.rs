@@ -222,10 +222,21 @@ impl Statusline {
             )?;
             0
         };
-        if config.effective_statusline().enabled_for(account.provider)
-            && let Err(error) = record(&paths.state_file, &account.id, report.windows)
-        {
-            tracing::debug!(account = %account.id, %error, "status line quota not saved");
+        if config.effective_statusline().enabled_for(account.provider) {
+            match record(&paths.state_file, &account.id, report.windows) {
+                Ok(true) => {
+                    let _ = crate::ops::telemetry::collect_telemetry_for(
+                        &config,
+                        &paths,
+                        Some(&account.id),
+                        crate::ops::telemetry::default_max_sessions(),
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::debug!(account = %account.id, %error, "status line quota not saved");
+                }
+            }
         }
         Ok(code)
     }
@@ -535,9 +546,9 @@ pub(super) fn record(
     state_file: &Path,
     account: &AccountId,
     windows: Vec<QuotaWindow>,
-) -> Result<()> {
+) -> Result<bool> {
     if windows.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let now = Utc::now();
     let mut preview = RuntimeState::load(state_file)?;
@@ -545,12 +556,12 @@ pub(super) fn record(
         .status_for_mut(account)
         .advance_windows(windows.clone(), now)
     {
-        return Ok(());
+        return Ok(false);
     }
     RuntimeState::update_locked(state_file, |state| {
         state.status_for_mut(account).advance_windows(windows, now)
     })?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

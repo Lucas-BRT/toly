@@ -172,6 +172,7 @@ fn build_carcara_sample_payload(samples: &[QuotaBurnSample]) -> Vec<serde_json::
                 "parser_revision": s.provenance.parser_revision,
                 "provider": s.provider.as_str(),
                 "model": s.model.as_deref().unwrap_or("unknown"),
+                "effort": s.effort.as_deref().unwrap_or_default(),
                 "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
                 "window_name": s.window_name,
                 "bucket": s.bucket,
@@ -223,21 +224,17 @@ fn share_quota_samples_if_enabled(
         debug!("telemetry uploads require HTTPS");
         return;
     }
-    let Some(config_dir) = paths.config_file.parent() else {
-        return;
-    };
-    let Ok(token) = std::fs::read_to_string(config_dir.join("telemetry-upload-token")) else {
-        return;
-    };
-    let token = token.trim();
-    if token.is_empty() {
-        return;
-    }
-    let Ok(mut authorization) = ureq::http::HeaderValue::from_str(&format!("Bearer {token}"))
-    else {
-        return;
-    };
-    authorization.set_sensitive(true);
+    let authorization = paths
+        .config_file
+        .parent()
+        .and_then(|dir| std::fs::read_to_string(dir.join("telemetry-upload-token")).ok())
+        .map(|raw| raw.trim().to_owned())
+        .filter(|token| !token.is_empty())
+        .and_then(|token| {
+            let mut header = ureq::http::HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+            header.set_sensitive(true);
+            Some(header)
+        });
     let recent = build_carcara_sample_payload(samples);
     if recent.is_empty() {
         return;
@@ -248,11 +245,11 @@ fn share_quota_samples_if_enabled(
         .max_redirects(0)
         .build()
         .new_agent();
-    if let Err(err) = agent
-        .post(&endpoint)
-        .header(ureq::http::header::AUTHORIZATION, authorization)
-        .send_json(&body)
-    {
+    let mut request = agent.post(&endpoint);
+    if let Some(auth) = authorization {
+        request = request.header(ureq::http::header::AUTHORIZATION, auth);
+    }
+    if let Err(err) = request.send_json(&body) {
         debug!(%err, %endpoint, "opt-in telemetry upload failed");
     }
 }
@@ -279,6 +276,8 @@ struct CarcaraWeightsResponse {
 struct CarcaraWeightRow {
     provider: String,
     model: String,
+    #[serde(default)]
+    effort: String,
     window_name: String,
     samples: usize,
     #[serde(default)]
@@ -316,8 +315,10 @@ pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, Carca
 }
 
 impl CarcaraWeightsResponse {
+    /// Keys priors by `provider/model`. Rows that differ only by reasoning effort compete and the
+    /// one with the most samples wins; true duplicates (same effort) are dropped as ambiguous.
     fn into_priors(self) -> BTreeMap<String, CarcaraWeightPrior> {
-        let mut priors = BTreeMap::new();
+        let mut priors: BTreeMap<String, (String, usize, CarcaraWeightPrior)> = BTreeMap::new();
         let mut ambiguous = std::collections::BTreeSet::new();
         for row in self.models {
             if row.window_name != "5h"
@@ -331,21 +332,25 @@ impl CarcaraWeightsResponse {
                 continue;
             }
             let key = format!("{}/{}", row.provider, row.model);
-            if priors
-                .insert(
-                    key.clone(),
-                    CarcaraWeightPrior {
-                        cache_read_ratio: row.cache_read_ratio,
-                        output_ratio: row.output_ratio,
-                    },
-                )
-                .is_some()
-            {
-                ambiguous.insert(key);
+            let prior = CarcaraWeightPrior {
+                cache_read_ratio: row.cache_read_ratio,
+                output_ratio: row.output_ratio,
+            };
+            match priors.get(&key) {
+                Some((effort, _, _)) if *effort == row.effort => {
+                    ambiguous.insert(key);
+                }
+                Some((_, samples, _)) if *samples >= row.samples => {}
+                _ => {
+                    priors.insert(key, (row.effort, row.samples, prior));
+                }
             }
         }
-        priors.retain(|key, _| !ambiguous.contains(key));
         priors
+            .into_iter()
+            .filter(|(key, _)| !ambiguous.contains(key))
+            .map(|(key, (_, _, prior))| (key, prior))
+            .collect()
     }
 }
 
@@ -410,6 +415,7 @@ mod tests {
             account_id: account.parse().expect("account id"),
             provider: ProviderKind::Claude,
             model: Some("claude-sonnet-4-6".to_owned()),
+            effort: None,
             model_attribution: QuotaModelAttribution::Verified,
             window_name: "5h".to_owned(),
             bucket: ModelBucket::default_bucket(),
@@ -439,6 +445,8 @@ mod tests {
             spontaneous_eviction_turns: 2,
             compactions_in_interval: 1,
             reported_cost_usd_delta: Some(0.42),
+            quota_before_hundredths: None,
+            quota_after_hundredths: None,
         };
 
         let a = make_sample("claude-a", 5);

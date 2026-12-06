@@ -140,6 +140,7 @@ fn server_reading(
             bucket: ModelBucket::default_bucket(),
             remaining: None,
             resets_at: None,
+            remaining_hundredths: None,
         });
     }
     Ok(Some(probe))

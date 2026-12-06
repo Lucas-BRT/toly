@@ -102,9 +102,9 @@ mod tests {
         assert!(!legacy_db.exists());
         assert!(target_db.exists());
 
-        let report = store.compute_report(false).await.unwrap();
+        let report = store.compute_report().await.unwrap();
         assert_eq!(report.total_samples, 1);
-        assert_eq!(store.compute_report(true).await.unwrap().total_samples, 0);
+        assert_eq!(report.models[0].effort, "");
         assert_eq!(report.models[0].window_name, "5h");
 
         let mut connection =
@@ -119,6 +119,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "one end-to-end scenario")]
     async fn ingest_dedup_capacity_openapi_mirror_health_and_rate_limit() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("toly-metrics.db");
@@ -147,25 +148,57 @@ mod tests {
             ]
         });
 
-        // Missing or wrong bearer token -> 401
-        for token in [None, Some("Bearer wrong-token")] {
-            let mut request = Request::builder().method("POST").uri("/v1/samples");
-            if let Some(token) = token {
-                request = request.header(header::AUTHORIZATION, token);
-            }
-            let response = app.handle(request.body(Body::empty()).unwrap()).await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        }
+        // Wrong bearer token -> 401
+        let bad_auth = Request::builder()
+            .method("POST")
+            .uri("/v1/samples")
+            .header(header::AUTHORIZATION, "Bearer wrong-token")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.handle(bad_auth).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Anonymous opt-in upload (no Authorization header) -> 200
+        let anon_payload = serde_json::json!({
+            "samples": [{
+                "record_id": "rec-anon",
+                "toly_version": "0.7.0",
+                "provider": "agy",
+                "model": "gemini-4-neon-high",
+                "plan_kind": "pro",
+                "window_name": "5h",
+                "bucket": "default",
+                "quota_before_pct": 100,
+                "quota_after_pct": 98,
+                "quota_delta_pct": 2,
+                "uncached_input": 500,
+                "cache_read": 2_000,
+                "cache_write": 0,
+                "output_tokens": 300,
+                "turns_delta": 1,
+                "single_model": true
+            }]
+        });
+        let anon_req = Request::builder()
+            .method("POST")
+            .uri("/v1/samples")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(anon_payload.to_string()))
+            .unwrap();
+        assert_eq!(app.handle(anon_req).await.status(), StatusCode::OK);
+        assert!(updates.try_recv().is_ok());
 
         // First upload accepted & broadcasts update; second upload deduplicated
         assert_eq!(post_samples(&app, &payload).await["accepted"], 1);
         assert!(updates.try_recv().is_ok());
         assert_eq!(post_samples(&app, &payload).await["duplicates"], 1);
 
-        // Report and weights endpoints
+        // Report and weights both count anonymous + authenticated samples
         let report = get_json(&app, "/v1/report.json").await;
-        assert_eq!(report["total_samples"], 1);
-        assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 1);
+        assert_eq!(report["total_samples"], 2);
+        assert_eq!(get_json(&app, "/v1/weights.json").await["total_samples"], 2);
 
         // OpenAPI 3.1 spec
         let openapi = get_json(&app, "/openapi.json").await;
@@ -207,14 +240,14 @@ mod tests {
                     provider, model, plan_kind, window_name, bucket, quota_delta_pct,
                     uncached_input, cache_read, cache_write, output_tokens, turns_delta,
                     peak_context_tokens, cold_miss_turns, compactions_in_interval,
-                    single_model, authenticated
-             FROM quota_samples CROSS JOIN (
+                    single_model, authenticated, effort
+             FROM (SELECT * FROM quota_samples LIMIT 1) CROSS JOIN (
                  WITH RECURSIVE sequence(value) AS (
                      SELECT 1 UNION ALL SELECT value + 1 FROM sequence WHERE value < ?1
                  ) SELECT value FROM sequence
              )",
         )
-        .bind(i64::try_from(MAX_STORED_SAMPLES - 1).unwrap())
+        .bind(i64::try_from(MAX_STORED_SAMPLES - 2).unwrap())
         .execute(&mut connection)
         .await
         .unwrap();

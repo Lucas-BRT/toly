@@ -15,6 +15,8 @@ const MAX_METADATA_BYTES: usize = 128;
 const MAX_PROVIDER_BYTES: usize = 64;
 const MAX_MODEL_BYTES: usize = 128;
 const MAX_WINDOW_BYTES: usize = 32;
+/// Longest accepted reasoning-effort label (`minimal`, `xhigh`, ...).
+const MAX_EFFORT_BYTES: usize = 16;
 const MAX_QUOTA_DELTA_PCT: i64 = 100;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -30,6 +32,10 @@ pub struct QuotaSampleIn {
     pub parser_revision: i64,
     pub provider: String,
     pub model: String,
+    /// Reasoning effort reported apart from the model id (e.g. Codex `low`); empty when unknown
+    /// or when the provider bakes it into `model`.
+    #[serde(default)]
+    pub effort: String,
     #[serde(default = "default_plan_kind")]
     pub plan_kind: String,
     pub window_name: String,
@@ -95,6 +101,14 @@ impl QuotaSampleIn {
         if self.model.trim().is_empty() || self.model.len() > MAX_MODEL_BYTES {
             return Err("invalid model");
         }
+        if self.effort.len() > MAX_EFFORT_BYTES
+            || !self
+                .effort
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("invalid effort");
+        }
         if self.window_name.trim().is_empty() || self.window_name.len() > MAX_WINDOW_BYTES {
             return Err("invalid window_name");
         }
@@ -144,6 +158,11 @@ impl QuotaSampleIn {
         ] {
             h.update(n.to_le_bytes());
         }
+        // Appended only when present, so hashes of samples without effort stay unchanged.
+        if !self.effort.is_empty() {
+            h.update(b"|effort|");
+            h.update(self.effort.as_bytes());
+        }
         hex::encode(h.finalize())
     }
 }
@@ -160,6 +179,9 @@ pub struct IngestResponse {
 pub struct ModelWeightReport {
     pub provider: String,
     pub model: String,
+    /// Reasoning effort; empty when the provider bakes it into `model` or did not report it.
+    #[serde(default)]
+    pub effort: String,
     pub window_name: String,
     pub samples: usize,
     pub total_turns: i64,
@@ -178,7 +200,19 @@ pub struct ModelWeightReport {
 impl ModelWeightReport {
     /// Stable identifier used to preserve open disclosure state across HTMX updates.
     pub fn key(&self) -> String {
-        format!("{}|{}|{}", self.provider, self.model, self.window_name)
+        format!(
+            "{}|{}|{}|{}",
+            self.provider, self.model, self.effort, self.window_name
+        )
+    }
+
+    /// Model label for display: `model · effort` when effort is reported separately.
+    pub fn display_model(&self) -> String {
+        if self.effort.is_empty() {
+            self.model.clone()
+        } else {
+            format!("{} · {}", self.model, self.effort)
+        }
     }
 
     pub fn is_low_confidence(&self) -> bool {
@@ -264,6 +298,7 @@ mod proptests {
                     parser_revision: 2,
                     provider,
                     model,
+                    effort: String::new(),
                     plan_kind: "subscription".to_owned(),
                     window_name,
                     bucket: "default".to_owned(),

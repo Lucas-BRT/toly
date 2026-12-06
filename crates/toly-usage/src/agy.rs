@@ -165,6 +165,7 @@ impl QuotaSource for AgyUsage {
                 bucket: limit.bucket,
                 remaining: Some(remaining),
                 resets_at,
+                remaining_hundredths: None,
             });
         }
 

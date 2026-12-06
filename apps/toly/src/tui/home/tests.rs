@@ -71,6 +71,7 @@ impl World {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(left).expect("percent")),
                 resets_at: None,
+                remaining_hundredths: None,
             });
         }
         self

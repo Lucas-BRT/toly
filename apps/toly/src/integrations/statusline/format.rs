@@ -963,12 +963,14 @@ mod tests {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(RemainingPercent::try_from(80).expect("pct")),
                 resets_at: Some(now + TimeDelta::minutes(90)),
+                remaining_hundredths: None,
             },
             QuotaWindow {
                 window_name: "weekly".to_owned(),
                 bucket: "claude".parse().expect("bucket"),
                 remaining: Some(RemainingPercent::try_from(5).expect("pct")),
                 resets_at: None,
+                remaining_hundredths: None,
             },
         ]
     }
@@ -1459,14 +1461,12 @@ mod tests {
                     window_name: "5h".to_owned(),
                     bucket: ModelBucket::default_bucket(),
                     remaining: Some(RemainingPercent::try_from(remaining_a).expect("pct")),
-                    resets_at: has_reset.then(|| now + TimeDelta::minutes(75)),
-                },
+                    resets_at: has_reset.then(|| now + TimeDelta::minutes(75)), remaining_hundredths: None, },
                 QuotaWindow {
                     window_name: "weekly".to_owned(),
                     bucket: "claude".parse().expect("bucket"),
                     remaining: Some(RemainingPercent::try_from(remaining_b).expect("pct")),
-                    resets_at: None,
-                },
+                    resets_at: None, remaining_hundredths: None, },
             ];
 
             let profile = conservative_profile();

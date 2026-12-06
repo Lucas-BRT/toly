@@ -47,6 +47,7 @@ impl QuotaSource for CodexUsage {
                     bucket: ModelBucket::default_bucket(),
                     remaining: None,
                     resets_at: None,
+                    remaining_hundredths: None,
                 }],
                 ..ProbeOutput::default()
             });

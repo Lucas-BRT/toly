@@ -126,12 +126,18 @@ impl TelemetryService {
         }
     }
 
-    pub(crate) fn authorize_upload(&self, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
-        let expected = self
-            .token
-            .ok_or_else(|| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
+    pub(crate) fn authorize_upload(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<bool, (StatusCode, String)> {
+        if !headers.contains_key(topcoat::router::header::AUTHORIZATION) {
+            return Ok(false);
+        }
+        let Some(expected) = self.token else {
+            return Err((StatusCode::UNAUTHORIZED, String::new()));
+        };
         if expected.verify_headers(headers) {
-            Ok(())
+            Ok(true)
         } else {
             Err((StatusCode::UNAUTHORIZED, String::new()))
         }
@@ -140,6 +146,7 @@ impl TelemetryService {
     pub(crate) async fn ingest_batch(
         &self,
         batch: IngestBatch,
+        authenticated: bool,
     ) -> Result<IngestResponse, (StatusCode, String)> {
         let Some(store) = self.store.clone() else {
             return Err((
@@ -156,13 +163,16 @@ impl TelemetryService {
         let _permit = Arc::clone(&self.upload)
             .try_acquire_owned()
             .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, String::new()))?;
-        let response = store.insert_batch(&batch).await.map_err(|error| {
-            tracing::error!(%error, "telemetry ingest write failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "telemetry database unavailable".to_owned(),
-            )
-        })?;
+        let response = store
+            .insert_batch(&batch, authenticated)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "telemetry ingest write failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "telemetry database unavailable".to_owned(),
+                )
+            })?;
         if response.accepted > 0 {
             let _ = self.updates.send(());
         }
@@ -171,8 +181,8 @@ impl TelemetryService {
 }
 
 async fn build_local_snapshot(store: &TelemetryStore) -> anyhow::Result<ReportSnapshot> {
-    let report = store.compute_report(false).await?;
-    let mut weights = store.compute_report(true).await?;
+    let report = store.compute_report().await?;
+    let mut weights = report.clone();
     weights
         .models
         .retain(|model| model.samples >= MIN_SAMPLES_FOR_WEIGHTS);

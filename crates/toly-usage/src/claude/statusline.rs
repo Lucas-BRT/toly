@@ -68,12 +68,21 @@ pub(crate) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
             bucket,
             remaining: Some(percent_left(f64::from(MAX_REMAINING_PERCENT) - used)?),
             resets_at,
+            remaining_hundredths: hundredths_left(&meter["utilization_precise"]),
         });
     }
     if windows.is_empty() {
         return Err("no Claude meter could be read");
     }
     Ok(windows)
+}
+
+/// The remaining quota in hundredths of a percent from a fractional `used` reading.
+/// Anything missing or out of range is left out: the rounded reading still stands.
+fn hundredths_left(used: &Value) -> Option<u16> {
+    let used = used.as_f64().filter(|used| (0.0..=100.0).contains(used))?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(((100.0 - used) * 100.0).round() as u16)
 }
 
 /// Paid usage of a `get_usage` answer, the reserve for when the plan's limits are used
@@ -135,6 +144,7 @@ pub fn parse_claude_statusline(input: &Value) -> Vec<QuotaWindow> {
                 bucket: ModelBucket::default_bucket(),
                 remaining: Some(left),
                 resets_at: Some(resets_at),
+                remaining_hundredths: None,
             })
         })
         .collect()
@@ -198,6 +208,24 @@ mod tests {
             ]
         );
         assert!(windows[0].resets_at.is_some() && windows[1].resets_at.is_none());
+    }
+
+    #[test]
+    fn a_fractional_reading_is_kept_in_hundredths_beside_the_rounded_one() {
+        let mut answer = answer();
+        // Claude Code 2.1.337 adds `utilization_precise` next to the rounded reading.
+        answer["rate_limits"]["five_hour"]["utilization"] = json!(45);
+        answer["rate_limits"]["five_hour"]["utilization_precise"] = json!(44.9);
+        answer["rate_limits"]["seven_day"]["utilization_precise"] = json!("not a number");
+        let read = windows(&answer).expect("windows");
+
+        assert_eq!(read[0].remaining.map(RemainingPercent::value), Some(55));
+        assert_eq!(read[0].remaining_hundredths, Some(5_510));
+        assert_eq!(read[1].remaining_hundredths, None);
+        assert_eq!(
+            windows(&self::answer()).expect("windows")[0].remaining_hundredths,
+            None
+        );
     }
 
     #[test]

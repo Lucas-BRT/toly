@@ -57,6 +57,7 @@ impl Fixture {
                 bucket: bucket.parse().expect("bucket"),
                 remaining: Some(RemainingPercent::try_from(REMAINING).expect("percent")),
                 resets_at: None,
+                remaining_hundredths: None,
             });
         }
         Self {

@@ -55,6 +55,7 @@ impl World {
             bucket: bucket.parse().expect("bucket"),
             remaining: left.map(|left| RemainingPercent::try_from(left).expect("percent")),
             resets_at: None,
+            remaining_hundredths: None,
         });
         self
     }

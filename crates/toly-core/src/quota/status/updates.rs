@@ -210,6 +210,7 @@ mod advance_tests {
             bucket: ModelBucket::default_bucket(),
             remaining: Some(RemainingPercent::try_from(left).expect("percent")),
             resets_at: resets_in.map(|seconds| now() + TimeDelta::seconds(seconds)),
+            remaining_hundredths: None,
         }
     }
 

@@ -1299,6 +1299,7 @@ mod tests {
                 account_id: account.clone(),
                 provider: ProviderKind::Claude,
                 model: Some("claude-sonnet-5-5".to_owned()),
+                effort: None,
                 model_attribution: crate::QuotaModelAttribution::default(),
                 window_name: "5h".to_owned(),
                 bucket: ModelBucket::default_bucket(),
@@ -1319,6 +1320,8 @@ mod tests {
                 spontaneous_eviction_turns: 0,
                 compactions_in_interval: 0,
                 reported_cost_usd_delta: None,
+                quota_before_hundredths: None,
+                quota_after_hundredths: None,
             })
             .collect();
         let sample_refs: Vec<&_> = samples.iter().collect();

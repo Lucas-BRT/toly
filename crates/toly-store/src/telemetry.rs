@@ -53,6 +53,9 @@ pub struct TelemetryCaptureContext {
 pub struct AccountQuotaCheckpoint {
     pub observed_at: DateTime<Utc>,
     pub remaining_pct: u8,
+    /// The same reading in hundredths of a percent, when the provider gave a fraction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_hundredths: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -73,9 +76,35 @@ pub struct AccountQuotaCheckpoint {
     session_counters: Option<BTreeMap<String, QuotaSessionCounter>>,
 }
 
+impl AccountQuotaCheckpoint {
+    fn observed(
+        now: DateTime<Utc>,
+        remaining_pct: u8,
+        window: &toly_core::QuotaWindow,
+        totals: &AccountCumulativeTotals,
+    ) -> Self {
+        Self {
+            observed_at: now,
+            remaining_pct,
+            remaining_hundredths: window.remaining_hundredths,
+            resets_at: window.resets_at,
+            account_usage: totals.usage,
+            account_turns: totals.turns,
+            account_compactions: totals.compactions,
+            account_cold_misses: totals.cold_misses,
+            account_spontaneous_evictions: totals.spontaneous_evictions,
+            account_context_bands: totals.context_bands,
+            account_reported_cost_usd: totals.reported_cost_usd,
+            session_counters: Some(totals.sessions.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct QuotaSessionCounter {
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
     turns: u64,
     tokens: u64,
 }
@@ -140,6 +169,9 @@ pub struct RecordedSessionTelemetry {
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Reasoning effort reported apart from the model id (e.g. Codex `low`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toly_version: Option<String>,
@@ -632,12 +664,8 @@ impl TelemetryStore {
             };
             let bucket_str = window.bucket.as_str();
             let totals = self.account_bucket_totals(&account.account_id, bucket_str);
-            let latest_matching = account
-                .recent_sessions
-                .iter()
-                .find(|s| session_matches_bucket(s.model.as_deref(), bucket_str))
-                .or_else(|| account.recent_sessions.first());
-            let latest_model = latest_matching.and_then(|s| s.model.clone());
+            let latest_matching = latest_session_for_bucket(account, bucket_str);
+            let latest_identity = latest_matching.map(|s| (s.model.clone(), s.effort.clone()));
             let latest_harness = latest_matching.and_then(|s| s.harness_version.clone());
             let latest_parser_rev = latest_matching.map_or(0, |s| s.parser_revision);
             let cur_pct = remaining.value();
@@ -647,19 +675,7 @@ impl TelemetryStore {
                 window.window_name,
                 window.bucket.as_str()
             );
-            let next_cp = AccountQuotaCheckpoint {
-                observed_at: now,
-                remaining_pct: cur_pct,
-                resets_at: window.resets_at,
-                account_usage: totals.usage,
-                account_turns: totals.turns,
-                account_compactions: totals.compactions,
-                account_cold_misses: totals.cold_misses,
-                account_spontaneous_evictions: totals.spontaneous_evictions,
-                account_context_bands: totals.context_bands,
-                account_reported_cost_usd: totals.reported_cost_usd,
-                session_counters: Some(totals.sessions),
-            };
+            let next_cp = AccountQuotaCheckpoint::observed(now, cur_pct, window, &totals);
 
             let Some(prev) = self.quota_checkpoints.get(&cp_key).cloned() else {
                 self.quota_checkpoints.insert(cp_key, next_cp);
@@ -678,11 +694,19 @@ impl TelemetryStore {
                 continue;
             }
 
+            let (quota_before_hundredths, quota_after_hundredths) = prev
+                .remaining_hundredths
+                .zip(window.remaining_hundredths)
+                .unzip();
             let tokens_delta = totals.usage.saturating_sub(&prev.account_usage);
             let turns_delta = totals.turns.saturating_sub(prev.account_turns);
             if tokens_delta.total_tokens() > 0 {
                 let cost_delta = totals.reported_cost_usd - prev.account_reported_cost_usd;
-                let (model_attribution, attributed_model) = prev.model_attribution(&next_cp);
+                let (model_attribution, attributed) = prev.model_attribution(&next_cp);
+                let (model, effort) = attributed.map_or_else(
+                    || latest_identity.clone().unwrap_or_default(),
+                    |(model, effort)| (Some(model), effort),
+                );
                 let sample = QuotaBurnSample {
                     provenance: TelemetryProvenance {
                         toly_version: capture.toly_version.clone(),
@@ -696,7 +720,8 @@ impl TelemetryStore {
                     timestamp_end: now,
                     account_id: account.account_id.clone(),
                     provider: account.provider,
-                    model: attributed_model.or_else(|| latest_model.clone()),
+                    model,
+                    effort,
                     model_attribution,
                     window_name: window.window_name.clone(),
                     bucket: window.bucket.clone(),
@@ -704,6 +729,8 @@ impl TelemetryStore {
                     quota_before_pct: prev.remaining_pct,
                     quota_after_pct: cur_pct,
                     quota_delta_pct: prev.remaining_pct.saturating_sub(cur_pct),
+                    quota_before_hundredths,
+                    quota_after_hundredths,
                     tokens_delta,
                     turns_delta,
                     context_bands: totals
@@ -744,6 +771,7 @@ impl TelemetryStore {
                 key.clone(),
                 QuotaSessionCounter {
                     model: ses.model.clone(),
+                    effort: ses.effort.clone(),
                     turns: ses.turns,
                     tokens: ses.usage.total_tokens(),
                 },
@@ -1088,6 +1116,7 @@ impl RecordedSessionTelemetry {
             account_id: account_id.clone(),
             provider,
             model: session.model.clone(),
+            effort: session.effort.clone(),
             session_id: session.session_id.clone(),
             toly_version: (!capture.toly_version.is_empty()).then(|| capture.toly_version.clone()),
             harness_version: session.harness_version.clone(),
@@ -1198,7 +1227,11 @@ struct AccountCumulativeTotals {
 }
 
 impl AccountQuotaCheckpoint {
-    fn model_attribution(&self, next: &Self) -> (QuotaModelAttribution, Option<String>) {
+    /// Attributes the interval to one `(model, effort)` pair when every session that moved used it.
+    fn model_attribution(
+        &self,
+        next: &Self,
+    ) -> (QuotaModelAttribution, Option<(String, Option<String>)>) {
         use QuotaModelAttribution::{Mixed, Unknown, Verified};
 
         let (Some(before), Some(after)) = (&self.session_counters, &next.session_counters) else {
@@ -1218,7 +1251,8 @@ impl AccountQuotaCheckpoint {
             if let Some(previous) = previous
                 && (current.tokens < previous.tokens
                     || current.turns < previous.turns
-                    || current.model != previous.model)
+                    || current.model != previous.model
+                    || current.effort != previous.effort)
             {
                 uncertain = true;
                 continue;
@@ -1228,7 +1262,7 @@ impl AccountQuotaCheckpoint {
             }
             match current.model.as_deref() {
                 Some(model) => {
-                    models.insert(model);
+                    models.insert((model, current.effort.as_deref()));
                 }
                 None => uncertain = true,
             }
@@ -1238,12 +1272,27 @@ impl AccountQuotaCheckpoint {
             (Mixed, None)
         } else if uncertain {
             (Unknown, None)
-        } else if let Some(model) = models.first() {
-            (Verified, Some((*model).to_owned()))
+        } else if let Some((model, effort)) = models.first() {
+            (
+                Verified,
+                Some(((*model).to_owned(), effort.map(str::to_owned))),
+            )
         } else {
             (Unknown, None)
         }
     }
+}
+
+/// Newest session whose model fits the bucket, else the newest session overall.
+fn latest_session_for_bucket<'a>(
+    account: &'a AccountTelemetrySummary,
+    bucket: &str,
+) -> Option<&'a SessionTelemetrySummary> {
+    account
+        .recent_sessions
+        .iter()
+        .find(|s| session_matches_bucket(s.model.as_deref(), bucket))
+        .or_else(|| account.recent_sessions.first())
 }
 
 fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
@@ -1781,6 +1830,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             remaining: Some(RemainingPercent::try_from(pct).expect("pct")),
             resets_at: Some(reset),
+            remaining_hundredths: None,
         });
         map.insert(account_id.clone(), status);
         map
@@ -1854,6 +1904,50 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, LedgerEntry::QuotaBurn(_)))
         );
+    }
+
+    #[test]
+    fn a_burn_sample_keeps_hundredths_only_when_both_readings_have_them() {
+        use chrono::TimeDelta;
+
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(4);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: None,
+        };
+        let precise = |pct: u8, hundredths: Option<u16>| {
+            let mut status = quota_fixture_status(&account_id, pct, resets_at);
+            for window in &mut status.get_mut(&account_id).expect("status").windows {
+                window.remaining_hundredths = hundredths;
+            }
+            status
+        };
+        let observe = |store: &mut TelemetryStore, turns, status, minutes| {
+            store.record_accounts_with_quotas(
+                &[quota_fixture_account(&account_id, t0, turns, 100_000)],
+                &status,
+                &capture,
+                t0 + TimeDelta::minutes(minutes),
+            );
+        };
+
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 2, precise(90, Some(8_951)), 0);
+        observe(&mut store, 6, precise(89, Some(8_872)), 5);
+        let sample = &store.quota_burn_samples[0];
+        assert_eq!((sample.quota_before_pct, sample.quota_after_pct), (90, 89));
+        assert_eq!(sample.quota_before_hundredths, Some(8_951));
+        assert_eq!(sample.quota_after_hundredths, Some(8_872));
+
+        // A rounded-only reading on either side gives no false precision.
+        let mut store = TelemetryStore::default();
+        observe(&mut store, 2, precise(90, Some(8_951)), 0);
+        observe(&mut store, 6, precise(89, None), 5);
+        let sample = &store.quota_burn_samples[0];
+        assert_eq!(sample.quota_before_hundredths, None);
+        assert_eq!(sample.quota_after_hundredths, None);
     }
 
     #[test]

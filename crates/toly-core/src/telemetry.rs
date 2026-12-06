@@ -377,6 +377,9 @@ impl ModelTelemetryProfile {
 pub struct SessionTelemetrySummary {
     pub session_id: String,
     pub model: Option<String>,
+    /// Reasoning effort the provider reports separately from the model id (e.g. Codex `low`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_version: Option<String>,
     #[serde(default)]

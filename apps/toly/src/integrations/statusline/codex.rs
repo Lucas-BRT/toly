@@ -220,10 +220,21 @@ fn render_and_record(
             "children": []
         });
     }
-    if !live_windows.is_empty()
-        && let Err(error) = record(&paths.state_file, account, live_windows.clone())
-    {
-        tracing::debug!(%account, %error, "codex status line quota not saved");
+    if !live_windows.is_empty() {
+        match record(&paths.state_file, account, live_windows.clone()) {
+            Ok(true) => {
+                let _ = crate::ops::telemetry::collect_telemetry_for(
+                    &config,
+                    paths,
+                    Some(account),
+                    crate::ops::telemetry::default_max_sessions(),
+                );
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(%account, %error, "codex status line quota not saved");
+            }
+        }
     }
 
     let windows: Vec<QuotaWindow> = if live_windows.is_empty() {

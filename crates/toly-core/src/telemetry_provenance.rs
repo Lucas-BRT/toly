@@ -284,6 +284,9 @@ pub struct QuotaBurnSample {
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Reasoning effort attributed together with `model`, when the provider reports it separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Whether observed activity supports attributing this interval to its model.
     #[serde(default)]
     pub model_attribution: QuotaModelAttribution,
@@ -299,6 +302,12 @@ pub struct QuotaBurnSample {
     pub quota_after_pct: u8,
     /// Positive percentage points burned (`quota_before_pct - quota_after_pct`).
     pub quota_delta_pct: u8,
+    /// Remaining quota in hundredths of a percent at the start and end of the interval,
+    /// set only when both readings carried a fraction (Claude's `utilization_precise`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_before_hundredths: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_after_hundredths: Option<u16>,
     /// Disjoint token deltas consumed during `[timestamp_start, timestamp_end]`.
     pub tokens_delta: TokenUsage,
     /// Turns observed during the interval.

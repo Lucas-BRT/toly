@@ -39,6 +39,7 @@ fn prepare_rows(models: Vec<ModelWeightReport>) -> Vec<TableRowData> {
         .into_iter()
         .map(|item| {
             let key = item.key();
+            let model = item.display_model();
             let est_turns = item
                 .estimated_turns_per_window()
                 .map_or_else(|| "—".to_owned(), |v| v.to_string());
@@ -50,7 +51,7 @@ fn prepare_rows(models: Vec<ModelWeightReport>) -> Vec<TableRowData> {
             TableRowData {
                 key,
                 provider: item.provider,
-                model: item.model,
+                model,
                 window_name: item.window_name,
                 samples: item.samples,
                 avg_burn: format!("{:.3}%", item.avg_quota_per_turn),

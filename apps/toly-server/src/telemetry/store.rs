@@ -33,7 +33,7 @@ const TOKENS_PER_MILLION: f64 = 1e6;
 const CREATE_SCHEMA: &str = include_str!("../../migrations/0001_init.sql");
 const NORMALIZE_WINDOWS: &str = include_str!("../../migrations/0002_normalize_windows.sql");
 
-type ReportRow = (String, String, String, i64, i64, i64, i64, i64);
+type ReportRow = (String, String, String, String, i64, i64, i64, i64, i64);
 
 /// SQLite-backed store for anonymized quota samples.
 #[derive(Clone)]
@@ -61,7 +61,11 @@ impl TelemetryStore {
         Ok(Self { pool })
     }
 
-    pub(crate) async fn insert_batch(&self, batch: &IngestBatch) -> anyhow::Result<IngestResponse> {
+    pub(crate) async fn insert_batch(
+        &self,
+        batch: &IngestBatch,
+        authenticated: bool,
+    ) -> anyhow::Result<IngestResponse> {
         let now = Utc::now().to_rfc3339();
         let mut accepted = 0_usize;
         let mut duplicates = 0_usize;
@@ -120,10 +124,10 @@ impl TelemetryStore {
                     provider, model, plan_kind, window_name, bucket,
                     quota_delta_pct, uncached_input, cache_read, cache_write,
                     output_tokens, turns_delta, peak_context_tokens,
-                    cold_miss_turns, compactions_in_interval, single_model, authenticated
+                    cold_miss_turns, compactions_in_interval, single_model, authenticated, effort
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                    ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+                    ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
                 )",
             )
             .bind(&hash)
@@ -145,7 +149,8 @@ impl TelemetryStore {
             .bind(sample.cold_miss_turns)
             .bind(sample.compactions_in_interval)
             .bind(i64::from(sample.single_model))
-            .bind(1_i64)
+            .bind(i64::from(authenticated))
+            .bind(sample.effort.trim())
             .execute(&mut *tx)
             .await
             .context("insert quota sample")?;
@@ -167,22 +172,16 @@ impl TelemetryStore {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    pub(crate) async fn compute_report(&self, trusted_only: bool) -> anyhow::Result<PublicReport> {
+    /// Fits every single-model sample, anonymous or not: in an open-source client an upload token
+    /// cannot stay secret, so `authenticated` is kept as provenance only.
+    pub(crate) async fn compute_report(&self) -> anyhow::Result<PublicReport> {
         type FitGroup = Vec<(FitRow, i64, i64)>;
 
-        let sql = if trusted_only {
-            "SELECT provider, model, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
-             FROM quota_samples
-             WHERE single_model = 1 AND authenticated = 1
-             ORDER BY received_at DESC
-             LIMIT ?1"
-        } else {
-            "SELECT provider, model, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
+        let sql = "SELECT provider, model, effort, window_name, quota_delta_pct, uncached_input, cache_read, output_tokens, turns_delta
              FROM quota_samples
              WHERE single_model = 1
              ORDER BY received_at DESC
-             LIMIT ?1"
-        };
+             LIMIT ?1";
 
         let limit = i64::try_from(MAX_REPORT_SAMPLES).unwrap_or(i64::MAX);
         let rows: Vec<ReportRow> = sqlx::query_as(sql)
@@ -197,6 +196,7 @@ impl TelemetryStore {
         for (
             provider,
             model,
+            effort,
             window_name,
             quota_delta_pct,
             uncached_input,
@@ -207,7 +207,7 @@ impl TelemetryStore {
         {
             total_turns = total_turns.saturating_add(turns_delta);
             grouped
-                .entry((provider, model, window_name))
+                .entry((provider, model, effort, window_name))
                 .or_default()
                 .push((
                     FitRow {
@@ -222,7 +222,7 @@ impl TelemetryStore {
         }
 
         let mut models = Vec::with_capacity(grouped.len());
-        for ((provider, model, window_name), entries) in grouped {
+        for ((provider, model, effort, window_name), entries) in grouped {
             let samples = entries.len();
             let turns = entries
                 .iter()
@@ -245,6 +245,7 @@ impl TelemetryStore {
             models.push(ModelWeightReport {
                 provider,
                 model,
+                effort,
                 window_name,
                 samples,
                 total_turns: turns,
@@ -296,6 +297,18 @@ async fn ensure_sqlite_schema(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await
         .context("record authenticated telemetry provenance")?;
+    }
+    let has_effort: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quota_samples') WHERE name = 'effort')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("check telemetry effort column")?;
+    if !has_effort {
+        sqlx::raw_sql("ALTER TABLE quota_samples ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
+            .execute(&mut *tx)
+            .await
+            .context("add telemetry effort column")?;
     }
     tx.commit().await.context("commit telemetry schema")?;
     Ok(())
