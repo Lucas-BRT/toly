@@ -141,8 +141,9 @@ Without a command, `toly` opens the dashboard when standard input
 and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
 lists the accounts, as `toly ls` does.
 
-It opens on the [home](#home). The account table described after
-it is reached from there.
+It opens on the [home](#home). A fixed top tab bar appears on every main screen
+(`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`):
+press `1`–`6` from anywhere outside a text field to switch tabs directly.
 
 ### Home
 
@@ -154,19 +155,20 @@ login, trotting is being probed. Under it are the account's name and, only when
 it needs attention, the state in words.
 
 `h` / `l` or left / right select an armadillo, marked by a bar under it, and the
-page follows. The line below shows its name, provider, state and quota; `<` and
-`>` beside it mean there are more pages.
+page follows. The **RECOMMENDED** (or **SELECTED**) heading shows its name,
+state and quota. All home actions appear grouped under **RECOMMENDED** and
+**ACCOUNTS**, with no hidden overflow:
 
-- **The selection starts on the recommended account** and follows it. There the
-  suggestions are the general ones described below.
-- **On any other account** the lines are about it: run its agent on that account,
-  or log it in; then its details, the run options aimed
-  at it, probe and accounts. `Esc` goes back to the recommendation.
+- **The selection starts on the recommended account** and follows it. The first
+  action runs the recommended agent when an account is ready, or offers the fix
+  (such as logging in), followed by continuing the last session and opening run
+  options.
+- **ACCOUNTS** offers the next account action (logging in to an account that
+  needs login, or opening account details), adding an account, importing CLIs,
+  and probing quotas. `Esc` returns to the recommended account.
 
-The balloon names one problem at a time: a login, then a failed probe, then quota
-running out, then a newer release. Under the prompt are up to four suggestions.
-The first one runs the recommended agent when an account is ready for it, and
-otherwise offers the fix.
+The banner names one problem at a time: a login, then a failed probe, then quota
+running out, then a newer release.
 
 - **The recommended agent** is the project's fallback chain, when `.toly.toml`
   sets one. Otherwise it is the first of: providers the project pins an account
@@ -180,31 +182,30 @@ otherwise offers the fix.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` or up / down | Choose a line. |
-| `Enter` | Do the chosen line. |
+| `1`–`6` | Switch between `Home`, `Accounts`, `Sessions`, `Usage`, `Settings`, and `Doctor`. |
+| `j` / `k` or up / down | Choose an action. |
+| `Enter` | Do the chosen action. |
 | `o` | Run options, on the selected account when it is not the recommended one. |
 | `h` / `l` or left / right | Select an account. |
-| `/` | Open the command list. `Tab` completes a command. |
-| Any other letter | Search accounts and actions. |
-| `Tab` | Move to the prompt, to search for text starting with `h`, `j`, `k` or `l`. |
-| `Esc` | Clear the prompt or a message, and go back to the recommended account. |
+| `a` / `i` / `r` | Add account / import installed CLIs / probe quotas. |
+| `/` | Open the command palette. `Tab` completes a command. |
+| `Tab` | Open universal search across accounts, actions and commands. |
+| `Esc` | Clear search or a message, and return to the recommended account. |
 | `?` | Show or close the list of keys. |
-| `Ctrl-C` | Quit. `/quit` does too. |
-
-`/setup`, which the dashboard does not have, shows the command line that does the
-same.
+| `q` or `Ctrl-C` | Quit. `/quit` does too. |
 
 ### Accounts
 
-Choose **Accounts**, `/accounts`, or an account found by searching, which opens
-its detail.
+Press `2` (or `/accounts`) to open the account table.
 
-The list shows problems first. For each account it has the state, what is left of
-the five hour and weekly quota, when each comes back, and how long ago it was
-checked. A `~` marks an old reading. When a provider has several such windows, the
-one of the whole account is shown, or else the one that limits most. The lines
-under the list describe the selected account, with every quota bucket, active
-cooldown and OpenRouter budget.
+The list shows problems first, with plain-language states (`ready`, `login needed`,
+`not measured`, `probe error`, `cooling down`, `out of quota`, `partial`,
+`disabled`). For each account it shows the state, what is left of the five hour
+and weekly quota, when each resets, and how long ago it was checked. A `~` marks
+an old reading. Sort and filter controls appear under the table as `‹ value ›`
+chips (`s` sort, `f` show filter, `p` provider filter). The lines under them
+describe the selected account, with every quota bucket, active cooldown and
+OpenRouter budget.
 
 | Key | Action |
 | --- | --- |
@@ -238,6 +239,22 @@ does, logs in again, enables or disables it,
 | `g` | Cycle the model scope. |
 | `PgUp` / `PgDn` | Page through the quota or model lines. |
 | `Esc` | Go back to the list. |
+
+### Settings
+
+Press `5` (or `/settings`) to open Settings. The left column lists the eight
+categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
+`Routing`, `Privacy`, `Updates`, `Advanced`); the right column shows grouped
+items with the selected item's description below a divider.
+
+| Key | Action |
+| --- | --- |
+| `Tab` | Switch focus between categories and items. |
+| `↑` / `↓` (or `j` / `k`) | Choose a category or setting. |
+| `Space` | Toggle checkboxes (`[x]` / `[ ]`), provider flags, or cycle values. |
+| `←` / `→` (or `h` / `l`) | Cycle inline `‹ value ›` choices, or move across provider checkboxes and buttons. |
+| `Enter` | Open a value list for long lists (intervals, models), activate buttons, or switch `shown`/`style` on Advanced metric rows. |
+| `Esc` | Return to Home (or close a popup). |
 
 ### Running from the dashboard
 
