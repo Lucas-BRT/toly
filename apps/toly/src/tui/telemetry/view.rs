@@ -500,7 +500,9 @@ impl TelemetryFrame<'_> {
 
         let mut lines = vec![header];
         if report.groups.is_empty() {
-            let msg = if self.state.store.sessions.is_empty() && self.state.summaries.is_empty() {
+            let msg = if self.state.period == UsagePeriod::All
+                || (self.state.store.sessions.is_empty() && self.state.summaries.is_empty())
+            {
                 "  No telemetry recorded yet. Run a session or press r to refresh.".to_owned()
             } else {
                 format!(

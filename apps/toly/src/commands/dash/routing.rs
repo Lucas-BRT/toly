@@ -67,7 +67,7 @@ pub(in crate::commands::dash) fn routing_view(
                     let label = match unavail {
                         None => status
                             .and_then(|st| st.lowest_remaining_percent(&bucket, now))
-                            .map_or_else(|| "ready".to_owned(), |pct| format!("{pct}%")),
+                            .map_or_else(|| "ready".to_owned(), |pct| pct.to_string()),
                         Some(Unavailability::LoginRequired(_)) => "login needed ✗".to_owned(),
                         Some(Unavailability::Disabled) => "off ✗".to_owned(),
                         Some(Unavailability::BlockedUntil(until)) => {
