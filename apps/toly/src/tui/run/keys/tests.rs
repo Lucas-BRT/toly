@@ -88,7 +88,35 @@ fn on(screen: Screen) -> Interface {
         std::path::PathBuf::from("."),
     );
     interface.screen = screen;
+    interface.tab_focus = false;
     interface
+}
+
+#[test]
+fn launch_and_digit_jumps_land_on_the_tab_bar_and_letters_reach_the_screen() {
+    let world = World::new();
+    let mut options = UiOptions::resolve(&AppConfig::default(), |_| None);
+    let first_run = Interface::new(options, std::path::PathBuf::from("."));
+    assert_eq!(first_run.screen, Screen::Welcome);
+    assert!(!first_run.tab_focus, "the welcome flow owns the keys");
+    options.first_run = false;
+    let mut interface = Interface::new(options, std::path::PathBuf::from("."));
+    assert_eq!(interface.screen, Screen::Home);
+    assert!(interface.tab_focus, "launch starts on the tab bar");
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+
+    let mut interface = on(Screen::Home);
+    world.press(&mut interface, KeyCode::Char('5'));
+    assert_eq!(interface.screen, Screen::Settings);
+    assert!(interface.tab_focus, "a digit keeps focus on the tab bar");
+    assert_eq!(world.press(&mut interface, KeyCode::Char('k')), Step::Stay);
+    assert!(interface.tab_focus, "up stays on the tab bar");
+
+    world.press(&mut interface, KeyCode::Char('1'));
+    world.press(&mut interface, KeyCode::Char('o'));
+    assert!(!interface.tab_focus, "a screen shortcut leaves the tab bar");
+    assert_eq!(interface.screen, Screen::Options);
 }
 
 #[test]

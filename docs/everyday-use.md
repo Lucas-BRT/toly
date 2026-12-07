@@ -145,10 +145,11 @@ It opens on the [home](#home). A fixed top tab bar appears on every main screen
 and sub-screen (`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`,
 `6 Doctor`):
 
-- **Level 1 (top tab bar)**: press `1`–`6` from anywhere outside a text field to
-  jump straight to a tab, or press `Esc` from a screen's first pane to focus the
-  tab bar (`←` / `→` or `h` / `l` switch tabs; `↓` / `j` / `Enter` enter the
-  screen).
+- **Level 1 (top tab bar)**: toly starts with the tab bar focused. `←` / `→`
+  or `h` / `l` switch tabs; `↓` / `j` / `Enter` enter the screen; a screen's
+  shortcut letter (such as `o` or `r`) works straight away. Press `1`–`6` from
+  anywhere outside a text field to jump to a tab (focus stays on the tab bar),
+  or `Esc` from a screen's first pane to return to it.
 - **Inside screens**: `↑` / `↓` (or `j` / `k`) move in the focused list; `→` /
   `l` / `Enter` move into the next pane; `←` / `h` / `Esc` step back one level
   (and from the first pane focus the top tab bar). `Tab` / `Shift+Tab` remain

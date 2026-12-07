@@ -464,7 +464,9 @@ impl Interface {
                 self.home.open_palette();
                 Step::Stay
             }
-            KeyCode::Char('?') => {
+            KeyCode::Char('k') => Step::Stay,
+            // Help and screen shortcuts such as `o` or `r` keep working from the tab bar.
+            KeyCode::Char(_) => {
                 self.tab_focus = false;
                 self.dispatch_screen_key(code, modifiers, shown, elapsed)
             }
@@ -485,7 +487,7 @@ impl Interface {
             && let Some(tab) = MainTab::from_digit(ch)
             && (self.tab_focus || self.accepts_tab_digits())
         {
-            return self.open_tab(tab, false);
+            return self.open_tab(tab, true);
         }
         if self.tab_focus && self.screen != Screen::Welcome {
             return self.on_tab_bar_key(code, modifiers, shown, elapsed);
