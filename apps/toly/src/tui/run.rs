@@ -14,16 +14,16 @@ mod sessions;
 mod tests;
 
 pub(crate) use appearance::UiOptions;
-pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob};
+pub(crate) use host::{DoctorJob, Host, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob};
 
+use crate::doctor::{CheckItem, CheckLevel};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
 use crate::tui::launch::flow::Handoff;
-use crate::tui::maintenance::MaintenanceState;
-use crate::tui::options::{DryRunState, OptionsState};
+use crate::tui::options::OptionsState;
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
 use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
@@ -41,16 +41,42 @@ use crossterm::event;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary};
+use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary, ProviderKind};
 use toly_mascot::Mascot;
-use toly_store::RuntimeState;
+use toly_store::{RuntimeState, TelemetryStore};
 
 /// Cadence for background telemetry polling while viewing Telemetry or Account Details.
 const TELEMETRY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
+/// Key identifying a cached session scan by its active filter criteria.
+pub(in crate::tui::run) type SessionsCacheKey = (
+    Option<ProviderKind>,
+    Option<AccountId>,
+    Option<std::path::PathBuf>,
+    usize,
+);
+
+/// Builds the in-memory cache key for a [`SessionFilter`].
+pub(in crate::tui::run) fn sessions_cache_key(filter: &SessionFilter) -> SessionsCacheKey {
+    (
+        filter.provider,
+        filter.account.clone(),
+        filter.directory.clone(),
+        filter.limit_per_account,
+    )
+}
+
+type TelemetryPayload = (
+    Option<AccountId>,
+    Vec<AccountTelemetrySummary>,
+    TelemetryStore,
+);
+
 /// The open screen and what each screen remembers.
 struct Interface {
     screen: Screen,
+    /// When true, Level 1 (the top tab bar) owns navigation (`←→` switches tab, `↓/enter` enters).
+    tab_focus: bool,
     theme: Theme,
     /// Progress or result of a probe.
     status: String,
@@ -58,11 +84,12 @@ struct Interface {
     routing: RoutingState,
     settings: SettingsState,
     doctor: DoctorState,
-    maintenance: MaintenanceState,
+    doctor_job: Option<Receiver<Result<Vec<CheckItem>, String>>>,
     sessions: SessionsState,
-    sessions_job: Option<Receiver<SessionScanReport>>,
+    sessions_cache: BTreeMap<SessionsCacheKey, (SessionScanReport, Instant)>,
+    sessions_job: Option<(SessionsCacheKey, Receiver<SessionScanReport>)>,
     telemetry: TelemetryState,
-    telemetry_job: Option<Receiver<(Option<AccountId>, Vec<AccountTelemetrySummary>)>>,
+    telemetry_job: Option<Receiver<TelemetryPayload>>,
     telemetry_refreshed_at: Option<Instant>,
     account_telemetry: BTreeMap<AccountId, AccountTelemetrySummary>,
     cwd: std::path::PathBuf,
@@ -74,9 +101,8 @@ struct Interface {
     /// The settings behind [`Surroundings`] changed.
     redescribe: bool,
     accounts: AccountsState,
-    /// The choices of the options screen, while it or the dry run is open.
+    /// The choices of the options screen, while it is open.
     options: Option<OptionsState>,
-    dry_run: DryRunState,
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
@@ -92,6 +118,7 @@ impl Interface {
             } else {
                 Screen::Home
             },
+            tab_focus: false,
             welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),
@@ -101,8 +128,9 @@ impl Interface {
             settings: SettingsState::default(),
             restyled: None,
             doctor: DoctorState::default(),
-            maintenance: MaintenanceState::default(),
+            doctor_job: None,
             sessions: SessionsState::default(),
+            sessions_cache: BTreeMap::new(),
             sessions_job: None,
             telemetry: TelemetryState::default(),
             telemetry_job: None,
@@ -112,23 +140,30 @@ impl Interface {
             searching: None,
             redescribe: false,
             options: None,
-            dry_run: DryRunState::default(),
             mascot: options.mascot(),
             ended: None,
         }
     }
+    pub(in crate::tui::run) fn has_background_job(&self) -> bool {
+        self.sessions_job.is_some()
+            || self.telemetry_job.is_some()
+            || self.doctor_job.is_some()
+            || self.searching.is_some()
+    }
+
     fn start_sessions_job_with(
         &mut self,
         host: &impl Host,
         state: &RuntimeState,
         filter: &SessionFilter,
     ) {
+        let key = sessions_cache_key(filter);
         let job = host.sessions_job(state, filter);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(job());
         });
-        self.sessions_job = Some(rx);
+        self.sessions_job = Some((key, rx));
     }
 
     fn start_sessions_job(&mut self, host: &impl Host, state: &RuntimeState) {
@@ -136,6 +171,7 @@ impl Interface {
         self.start_sessions_job_with(host, state, &filter);
     }
 
+    /// Loads Usage telemetry asynchronously off the UI thread, keeping any cached view visible.
     fn load_telemetry(
         &mut self,
         host: &mut impl Host,
@@ -145,10 +181,8 @@ impl Interface {
         if let Ok(prefs) = host.preferences() {
             self.telemetry.set_autocompact(prefs.autocompact);
         }
-        let summaries = host.account_telemetry(None);
-        self.telemetry.set_store(host.telemetry_store());
-        self.apply_telemetry_summaries(summaries, focus);
-        self.telemetry_refreshed_at = Some(Instant::now());
+        self.telemetry.set_refreshing(true);
+        self.start_telemetry_job(host, focus.cloned());
         if self.sessions_job.is_none() {
             self.start_sessions_job_with(host, runtime_state, &SessionFilter::for_directory(None));
         }
@@ -173,7 +207,8 @@ impl Interface {
         let job = host.telemetry_job();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send((focus, job()));
+            let (summaries, store) = job();
+            let _ = tx.send((focus, summaries, store));
         });
         self.telemetry_job = Some(rx);
     }
@@ -183,16 +218,45 @@ impl Interface {
             return false;
         };
         match rx.try_recv() {
-            Ok((focus, summaries)) => {
+            Ok((focus, summaries, store)) => {
+                self.telemetry.set_store(store);
                 self.apply_telemetry_summaries(summaries, focus.as_ref());
-                self.telemetry_refreshed_at = Some(Instant::now());
+                let now = Instant::now();
+                self.telemetry.mark_updated(now);
+                self.telemetry_refreshed_at = Some(now);
                 self.telemetry_job = None;
                 true
             }
             Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Disconnected) => {
+                self.telemetry.set_refreshing(false);
                 self.telemetry_job = None;
                 false
+            }
+        }
+    }
+
+    fn receive_doctor(&mut self) {
+        let Some(rx) = &self.doctor_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(findings)) => {
+                self.doctor.show(findings);
+                self.doctor_job = None;
+            }
+            Ok(Err(error)) => {
+                self.doctor.show(vec![CheckItem {
+                    level: CheckLevel::Error,
+                    subject: "config".to_owned(),
+                    message: format!("The checks could not run: {error}"),
+                    advice: None,
+                }]);
+                self.doctor_job = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.doctor_job = None;
             }
         }
     }
@@ -214,20 +278,25 @@ impl Interface {
     fn poll_background(&mut self, host: &impl Host) {
         self.receive_release();
         self.receive_sessions();
-        if self.receive_telemetry() {
-            self.telemetry.set_store(host.telemetry_store());
-        }
+        self.receive_doctor();
+        let _ = self.receive_telemetry();
         self.maybe_refresh_telemetry(host);
     }
 
     fn receive_sessions(&mut self) {
-        let Some(rx) = &self.sessions_job else {
+        let Some((key, rx)) = &self.sessions_job else {
             return;
         };
         match rx.try_recv() {
             Ok(report) => {
+                let key = key.clone();
+                let now = Instant::now();
                 self.telemetry.set_session_states(&report.sessions);
-                self.sessions.set_report(report);
+                self.sessions_cache
+                    .insert(key.clone(), (report.clone(), now));
+                if key == sessions_cache_key(self.sessions.filter()) {
+                    self.sessions.set_report(report);
+                }
                 self.sessions_job = None;
             }
             Err(TryRecvError::Empty) => {}
@@ -320,7 +389,7 @@ pub(crate) fn run_with_sessions(
         let preview = interface
             .options
             .as_ref()
-            .filter(|_| matches!(interface.screen, Screen::Options | Screen::DryRun))
+            .filter(|_| interface.screen == Screen::Options)
             .map(|options| Preview::new(options, host, runtime_state));
         let shown = Shown {
             surroundings: &surroundings,

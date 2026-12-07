@@ -7,17 +7,17 @@
 │                         ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄                         │
 │                        ▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██                          │
 │                           claude-work    codex-main                          │
-│                                                                              │
+│                            ████░ 72%      ████░ 72%                          │
 │                        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                     │
-│        RECOMMENDED  claude-work · ready · 5h 72% left, week 72% left         │
-│      > Run claude on claude-work     5h 72% left, week 72% left              │
-│        Continue last session         this account in current folder          │
-│        Run with options…             model, policy, dry run                  │
+│        ★ RUN claude-work · 5h 72% left, week 72% left                        │
+│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
 │        ACCOUNTS                                                              │
 │        Account details               quotas, login, profile                  │
 │        Add account                   new isolated profile                    │
 │        Import installed CLIs         copy existing CLI logins                │
 │        Probe quotas                  checked 12m ago                         │
+│                                                                              │
+│                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │

@@ -5,7 +5,6 @@ use crate::run::spawn::AgentExit;
 use crate::tui::accounts::AccountsData;
 use crate::tui::home::{HomeData, HomeModel};
 use crate::tui::launch::{SessionEnd, SessionRecord, SummaryState};
-use crate::tui::maintenance::{MaintenanceStart, MaintenanceState};
 use crate::tui::routing::{ChainSummary, RoutingChange, RoutingView};
 use crate::tui::run::screen::Preview;
 use crate::tui::run::{Surroundings, UiOptions};
@@ -99,11 +98,9 @@ fn control_c_quits_from_every_screen() {
         Screen::Home,
         Screen::Accounts,
         Screen::Options,
-        Screen::DryRun,
         Screen::Routing,
         Screen::Settings,
         Screen::Doctor,
-        Screen::Maintenance,
         Screen::Sessions,
         Screen::Welcome,
         Screen::Summary,
@@ -111,10 +108,6 @@ fn control_c_quits_from_every_screen() {
         let mut interface = on(screen);
         if matches!(screen, Screen::Options) {
             world.open_options(&mut interface);
-        }
-        if matches!(screen, Screen::DryRun) {
-            world.open_options(&mut interface);
-            interface.screen = Screen::DryRun;
         }
         assert_eq!(world.interrupt(&mut interface), Step::Quit, "{screen:?}");
     }
@@ -167,18 +160,18 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
         ),
         (
             "/setup",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Setup)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
         (
             "/update",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
         (
             "/uninstall",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
     ];
 
@@ -190,22 +183,46 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
 }
 
 #[test]
-fn escape_leaves_a_screen_for_the_home() {
+fn escape_from_first_pane_focuses_top_tabs_and_arrows_switch_tabs() {
     let world = World::new();
     for screen in [
         Screen::Accounts,
-        Screen::Routing,
         Screen::Settings,
         Screen::Doctor,
-        Screen::Maintenance,
         Screen::Sessions,
+        Screen::Telemetry,
     ] {
         let mut interface = on(screen);
-        assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
-        assert_eq!(interface.screen, screen);
         assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
-        assert_eq!(interface.screen, Screen::Home, "{screen:?}");
+        assert!(interface.tab_focus, "esc focuses top tabs from {screen:?}");
+        assert_eq!(interface.screen, screen, "{screen:?}");
     }
+    let mut routing_interface = on(Screen::Routing);
+    assert_eq!(
+        world.press(&mut routing_interface, KeyCode::Esc),
+        Step::Stay
+    );
+    assert_eq!(routing_interface.screen, Screen::Home);
+
+    // Level 1 (top tab bar): ←→ / h l switch tabs, ↓ / enter enters the screen.
+    let mut interface = on(Screen::Home);
+    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(interface.tab_focus);
+    assert_eq!(
+        world.press(&mut interface, KeyCode::Char('l')),
+        Step::LoadSessions
+    );
+    assert_eq!(interface.screen, Screen::Sessions);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Left), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
+    assert!(!interface.tab_focus);
+    assert_eq!(interface.screen, Screen::Accounts);
 }
 
 #[test]
@@ -235,12 +252,13 @@ fn a_new_routing_value_is_handed_to_the_loop_to_save() {
         project_policy: None,
         project_chain: None,
         preferences: Vec::new(),
+        queues: Vec::new(),
         global_policy: SelectionPolicy::MostQuota,
         known_targets: Vec::new(),
         chains: Vec::<ChainSummary>::new(),
     });
 
-    for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Down] {
+    for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Right] {
         assert_eq!(world.press(&mut interface, code), Step::Stay);
     }
     assert_eq!(
@@ -260,8 +278,12 @@ fn a_new_preference_is_handed_to_the_loop_to_save() {
         .settings
         .show(Preferences::of(&AppConfig::default()));
 
+    // Enter items pane, lock Theme selector, cycle right, and save with Enter.
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert!(matches!(
-        world.press(&mut interface, KeyCode::Right),
+        world.press(&mut interface, KeyCode::Enter),
         Step::Manage(Manage::Prefer(PreferenceChange::Theme(_)))
     ));
 }
@@ -278,33 +300,33 @@ fn the_doctor_checks_again_when_asked() {
 }
 
 #[test]
-fn maintenance_asks_for_the_search_the_uninstall_list_and_the_update() {
+fn settings_updates_tab_checks_release_and_launches_update() {
     let world = World::new();
-    let mut interface = on(Screen::Maintenance);
+    let mut interface = on(Screen::Settings);
+    interface
+        .settings
+        .open_tab(crate::tui::settings::Tab::Updates);
+    interface
+        .settings
+        .show(Preferences::of(&AppConfig::default()));
+
+    // Enter items pane -> first row is UpdatesActionsRow ([ Check now ]).
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Manage(Manage::SearchRelease)
     );
 
-    interface.maintenance = MaintenanceState::default();
-    interface.maintenance.searched(Ok(ReleaseCheck {
+    interface.settings.set_release_result(Ok(ReleaseCheck {
         latest: "v9.0.0".to_owned(),
         is_newer: true,
     }));
-    for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Down] {
-        assert_eq!(world.press(&mut interface, code), Step::Stay);
-    }
+    // Enter opens inline confirmation starting on Cancel; Right moves to Install v9.0.0.
+    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Update("v9.0.0".to_owned())
-    );
-    // Items with newer release: Check (0), Update (1), Providers (2), Setup (3), Uninstall (4).
-    world.press(&mut interface, KeyCode::Down);
-    world.press(&mut interface, KeyCode::Down);
-    world.press(&mut interface, KeyCode::Down);
-    assert_eq!(
-        world.press(&mut interface, KeyCode::Enter),
-        Step::Manage(Manage::ReadUninstallPlan)
     );
 }
 
@@ -329,15 +351,12 @@ fn the_setup_hands_its_answers_to_the_loop() {
 }
 
 #[test]
-fn escape_leaves_the_dry_run_for_the_options_and_those_for_the_home() {
+fn escape_leaves_options_for_home() {
     let world = World::new();
     let mut interface = on(Screen::Home);
     world.open_options(&mut interface);
     assert_eq!(interface.screen, Screen::Options);
 
-    interface.screen = Screen::DryRun;
-    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
-    assert_eq!(interface.screen, Screen::Options);
     assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
     assert_eq!(interface.screen, Screen::Home);
 }

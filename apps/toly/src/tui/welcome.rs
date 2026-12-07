@@ -9,7 +9,7 @@ mod view;
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::tui::accounts::import::{ImportList, Picked};
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::ProviderKind;
+use toly_core::{AccountId, ProviderKind};
 
 pub(super) use view::WelcomeFrame;
 
@@ -25,8 +25,11 @@ enum Step {
     Armadillo {
         text_only: bool,
     },
-    /// What was imported, if anything.
-    Summary(Vec<Imported>),
+    /// What was imported, if anything, plus which button is focused (`0` = primary, `1` = secondary).
+    Summary {
+        imported: Vec<Imported>,
+        button: usize,
+    },
     #[default]
     Done,
 }
@@ -47,6 +50,8 @@ pub(super) enum WelcomeEffect {
     Import(Vec<ProviderKind>),
     /// Leave the setup for the home, and do not open it again.
     Finish,
+    /// Finish setup and immediately run login for an imported account that needs sign-in.
+    Login(AccountId),
 }
 
 /// What the user has chosen during the setup.
@@ -91,7 +96,10 @@ impl WelcomeState {
     /// Goes on to the summary.
     pub(super) fn go_to_summary(&mut self) {
         self.notice = None;
-        self.step = Step::Summary(std::mem::take(&mut self.imported));
+        self.step = Step::Summary {
+            imported: std::mem::take(&mut self.imported),
+            button: 0,
+        };
     }
 
     /// Replaces the answer to the last choice.
@@ -158,8 +166,38 @@ impl WelcomeState {
                     Picked::Open | Picked::Cancelled => WelcomeEffect::None,
                 }
             }
-            Step::Summary(_) if code == KeyCode::Enter => WelcomeEffect::Finish,
-            Step::Summary(_) | Step::Done => WelcomeEffect::None,
+            Step::Summary { imported, button } => {
+                let first_unauthed = imported
+                    .iter()
+                    .find(|a| a.needs_login)
+                    .map(|a| a.id.clone());
+                let count = if first_unauthed.is_some() { 2 } else { 1 };
+                match code {
+                    KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Tab
+                    | KeyCode::BackTab
+                    | KeyCode::Char('h' | 'l' | 'j' | 'k')
+                        if count > 1 =>
+                    {
+                        *button = (*button + 1) % count;
+                        WelcomeEffect::None
+                    }
+                    KeyCode::Enter => {
+                        if let Some(id) = first_unauthed
+                            && *button == 0
+                        {
+                            WelcomeEffect::Login(id)
+                        } else {
+                            WelcomeEffect::Finish
+                        }
+                    }
+                    _ => WelcomeEffect::None,
+                }
+            }
+            Step::Done => WelcomeEffect::None,
         }
     }
 }

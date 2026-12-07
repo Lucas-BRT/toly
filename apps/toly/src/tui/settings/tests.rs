@@ -11,11 +11,19 @@ fn opened() -> SettingsState {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&AppConfig::default()));
+    press(&mut state, KeyCode::Right);
     state
 }
 
 fn press(state: &mut SettingsState, code: KeyCode) -> SettingsEffect {
     state.handle_key(code, KeyModifiers::NONE)
+}
+
+/// Locks the currently focused selector, steps once in `direction`, and confirms with `Enter`.
+fn lock_step_save(state: &mut SettingsState, direction: KeyCode) -> SettingsEffect {
+    assert_eq!(press(state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(state, direction), SettingsEffect::None);
+    press(state, KeyCode::Enter)
 }
 
 fn go_tab(state: &mut SettingsState, target: Tab) {
@@ -119,7 +127,7 @@ fn each_tab_shows_its_settings_and_their_values() {
             "Preset ‹ balanced ›",
             "MODEL & ACTIONS",
             "Model profile",
-            "[ Auto-calibrate ] [ View preview ]",
+            "[ Calibrate ]",
         ],
     );
 
@@ -140,16 +148,6 @@ fn each_tab_shows_its_settings_and_their_values() {
         ],
     );
 
-    go_tab(&mut state, Tab::Updates);
-    shows(
-        &state,
-        &[
-            "RELEASES",
-            "> Check for updates [x] on",
-            "Release channel ‹ stable ›",
-        ],
-    );
-
     go_tab(&mut state, Tab::Advanced);
     shows(
         &state,
@@ -166,22 +164,68 @@ fn each_tab_shows_its_settings_and_their_values() {
 }
 
 #[test]
+fn updates_and_background_tabs_show_maintenance_controls() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    shows(
+        &state,
+        &[
+            "TOLY",
+            "[ Check now ]",
+            "Check for updates [x] on",
+            "Release channel ‹ stable ›",
+            "PROVIDER CLIS",
+            "toly uninstall",
+        ],
+    );
+
+    go_tab(&mut state, Tab::Background);
+    shows(
+        &state,
+        &[
+            "PROBE TIMER",
+            "Install timer (15m)",
+            "SHELL INTEGRATION",
+            "Install wrappers",
+        ],
+    );
+}
+
+#[test]
 fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     let mut config = AppConfig::default();
     let mut state = opened();
 
-    // Left/Right cycles Theme inline without opening a picker.
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    // Unlocked arrow on a selector does NOT change its value; ← returns to categories.
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+
+    // Enter locks Theme selector (◀ [ auto ] ▶ + options), ←→ cycles, Esc restores old value.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["◀ [ auto ] ▶", "[auto] · dark · light"]);
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    shows(&state, &["◀ [ dark ] ▶", "auto · [dark] · light"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    shows(&state, &["> Theme ‹ auto ›"]);
+
+    // Lock, cycle to dark, and Enter saves.
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected inline enum save");
     };
     assert_eq!(change, PreferenceChange::Theme(ThemeSetting::Dark));
     change.apply(&mut config);
     state.show(Preferences::of(&config));
 
-    // Space toggles Mouse boolean inline.
+    // Arrow on a checkbox NEVER toggles it; only Space or Enter toggles Mouse.
     for _ in 0..3 {
         press(&mut state, KeyCode::Down);
     }
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert!(!config.mouse);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected inline bool toggle");
     };
@@ -189,12 +233,13 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(config.mouse);
 
-    // Status line provider checkbox row: move right to copilot (index 3) and toggle with space.
+    // Status line provider checkbox row: → moves focus to copilot without toggling; space toggles.
     go_tab(&mut state, Tab::Statusline);
     press(&mut state, KeyCode::Down);
     for _ in 0..3 {
-        press(&mut state, KeyCode::Right);
+        assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
     }
+    assert!(config.effective_statusline().providers.copilot);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected copilot checkbox toggle");
     };
@@ -205,20 +250,20 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(!config.effective_statusline().providers.copilot);
 
-    // Advanced metric row: space cycles shown, enter switches to style, right cycles style.
+    // Advanced metric row: enter locks shown, → moves unlocked focus to style without changing it.
     go_tab(&mut state, Tab::Advanced);
     for _ in 0..3 {
         press(&mut state, KeyCode::Down);
     }
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected metric shown save");
     };
     assert_eq!(
         change,
         PreferenceChange::StatuslineMetricEnabled(toly_store::TelemetryMetric::Hit, Some(true))
     );
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected metric style save");
     };
     assert_eq!(
@@ -273,14 +318,18 @@ fn an_interval_written_by_hand_stays_on_offer() {
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
     shows(&state, &["> agy ‹ every 90 s ›"]);
-    // Interval has >4 choices, so Enter opens the list picker.
     press(&mut state, KeyCode::Enter);
 
     shows(
         &state,
-        &["> every 90 s (now)", "every 1 min", "every 2 min", "off"],
+        &[
+            "◀ [ every 90 s ] ▶",
+            "[every 90 s]",
+            "every 1 min",
+            "every 2 min",
+        ],
     );
-    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Right);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::Save(PreferenceChange::Interval(ProviderKind::Agy, interval(120)))
@@ -298,28 +347,26 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Enter);
+    // 1st Esc unlocks selector; 2nd Esc returns to Categories; 3rd Esc returns to top tabs.
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::Back);
 }
 
 #[test]
-fn autocompact_tab_shows_live_brt_preview_panel() {
+fn autocompact_tab_shows_inline_cost_curve_without_modal() {
     let mut state = opened();
     go_tab(&mut state, Tab::Autocompact);
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    // Second button is [ View preview ].
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
     shows(
         &state,
-        &["Token Economy", "claude-opus-5-5", "1000k window"],
+        &[
+            "COST PER TURN",
+            "claude-opus-5-5",
+            "1000k window",
+            "Need 3 more clean sessions",
+        ],
     );
 }
 
@@ -349,17 +396,10 @@ fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
     state.open();
     state.show(prefs);
     go_tab(&mut state, Tab::Autocompact);
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["200k window", "from logs"]);
+    shows(
+        &state,
+        &["200k window", "from logs", "Need 3 more clean sessions"],
+    );
 }
 
 #[test]
@@ -397,9 +437,24 @@ fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
         press(&mut state, KeyCode::Down);
     }
     press(&mut state, KeyCode::Enter);
-    shows(&state, &["codex/gpt-5.4", "claude/*", "codex/*"]);
-    press(&mut state, KeyCode::Up);
-    shows(&state, &["> opencode/*"]);
+    shows(&state, &["◀ [", "claude/claude-opus-5-5"]);
+    // Cycle to the observed codex model and verify wildcard entries are reachable too.
+    let mut saw_observed = false;
+    for _ in 0..30 {
+        press(&mut state, KeyCode::Right);
+        if screen(&state).contains("codex/gpt-5.4") {
+            saw_observed = true;
+            break;
+        }
+    }
+    assert!(
+        saw_observed,
+        "expected codex/gpt-5.4 in locked model selector"
+    );
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Left);
+    shows(&state, &["◀ [", "opencode/*"]);
 }
 
 #[test]
@@ -439,13 +494,13 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
         press(&mut state, KeyCode::Down);
     }
     shows(&state, &["> claude-work ‹ default ›"]);
-    // Cycle inline: default -> native -> observe.
-    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Right) else {
+    // Lock and cycle: default -> native -> observe.
+    let SettingsEffect::Save(c1) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected native save");
     };
     c1.apply(&mut config);
     state.show(Preferences::of(&config));
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected account override save");
     };
     assert_eq!(
@@ -521,7 +576,7 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
     for _ in 0..total_lines {
         let setting = state.visible_settings()[state.line];
         let label = if setting == Setting::AutocompactActionsRow {
-            "Auto-calibrate".to_owned()
+            "Calibrate".to_owned()
         } else {
             setting.name(state.preferences.as_ref())
         };
@@ -585,8 +640,8 @@ proptest::proptest! {
         let theme = Theme::default();
         let expected_marker = match &state.overlay {
             SettingsOverlay::Help => "Keys",
-            SettingsOverlay::PreviewModal => "Token Economy",
-            SettingsOverlay::CalibrationPreview(_) => "Calibration Preview",
+            SettingsOverlay::CalibrationInline(_) => "CALIBRATE (",
+            SettingsOverlay::UpdateConfirm { .. } => "Update to",
             SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
             _ => state.tab.name(),
         };
@@ -600,9 +655,14 @@ proptest::proptest! {
         if matches!(state.overlay, SettingsOverlay::None) {
             let current = state.visible_settings()[state.line];
             let label = match current {
-                Setting::AutocompactActionsRow => "Auto-calibrate".to_owned(),
+                Setting::AutocompactActionsRow => "Calibrate".to_owned(),
                 Setting::PrivacyActionsRow => "View what is sent".to_owned(),
                 Setting::StatuslineProvidersRow => "opencode".to_owned(),
+                Setting::UpdatesActionsRow => "toly v".to_owned(),
+                Setting::ProviderUpdatesRow => "Update all".to_owned(),
+                Setting::BackgroundTimerRow => "timer".to_owned(),
+                Setting::BackgroundShellRow => "wrappers".to_owned(),
+                Setting::RoutingOpenRow => "Open Routing".to_owned(),
                 other => other.name(state.preferences.as_ref()),
             };
             proptest::prop_assert!(
@@ -622,9 +682,9 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Autocompact);
 
-    // Move to preset -> cycle right to Focus.
+    // Move to preset -> lock, cycle right to Focus, save.
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected preset save");
     };
     assert_eq!(
@@ -637,7 +697,7 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         toly_core::AutocompactPreset::Focus
     );
 
-    // Move to actions button row (index 5) and open [ Auto-calibrate ] preview.
+    // Move to actions button row (index 5) and open inline [ Calibrate ] diff.
     state.show(Preferences::of(&config));
     for _ in 0..4 {
         press(&mut state, KeyCode::Down);
@@ -645,24 +705,16 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     assert!(matches!(
         state.overlay,
-        SettingsOverlay::CalibrationPreview(_)
+        SettingsOverlay::CalibrationInline(_)
     ));
-    shows(
-        &state,
-        &[
-            "Calibration Preview (unsaved)",
-            "Preset: focus",
-            "> Cancel",
-            "Save calibration",
-        ],
-    );
-    // Enter on Cancel saves nothing.
+    shows(&state, &["CALIBRATE (focus)", "[ Save ]", "[ Discard ]"]);
+    // Default focus is Discard (index 1); Enter on Discard saves nothing.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     assert!(matches!(state.overlay, SettingsOverlay::None));
 
-    // Re-open, switch to Save calibration, and confirm.
+    // Re-open, switch to Save, and confirm.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Left);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
@@ -688,10 +740,10 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Autocompact);
 
-    // Move to `Calibration` (row 2) -> cycle right to `periodic`.
+    // Move to `Calibration` (row 2) -> lock, cycle right to `periodic`, save.
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected calibration type save");
     };
     assert_eq!(
@@ -704,15 +756,13 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
         CalibrationType::Periodic
     );
 
-    // Move to `Calibration interval` (row 3) -> cycle left twice to `24h` (7d -> 3d -> 24h).
+    // Move to `Calibration interval` (row 3) -> lock, cycle left twice to `24h` (7d -> 3d -> 24h).
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Left) else {
-        panic!("expected 3d save");
-    };
-    c1.apply(&mut config);
-    state.show(Preferences::of(&config));
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Left) else {
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
         panic!("expected calibration interval save");
     };
     assert_eq!(
@@ -800,89 +850,83 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
 
     let mut state = SettingsState::default();
     state.open();
-    state.show(Preferences::of(&config).with_calibration_reports(vec![report]));
+    state.show(Preferences::of(&config).with_calibration_reports(vec![report.clone()]));
     go_tab(&mut state, Tab::Autocompact);
 
-    shows(&state, &["92k/64k", "+15%", "HI", "22k/4.2k"]);
-
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
-
     let theme = Theme::default();
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        36,
-        &["Token Economy", "from logs", "█ context"],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        },
-    );
+    for (w, h, min_y_rows) in [(120, 36, 8), (100, 30, 5), (80, 24, 1)] {
+        let heading = if w >= 100 {
+            "floor 22k, growth 4.2k/turn"
+        } else {
+            "22k+4.2k/t"
+        };
+        let drawn = crate::tui::testing::assert_frame_invariants(
+            w,
+            h,
+            &[
+                "$/turn",
+                heading,
+                "compact here ▲ ~92k · saves ~15%",
+                "250k",
+                "1000k",
+            ],
+            |frame| {
+                SettingsFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            },
+        );
+        assert!(
+            drawn.matches('┤').count() >= min_y_rows,
+            "expected >= {min_y_rows} Y-axis plot rows at {w}x{h}:\n{drawn}"
+        );
+        assert!(
+            drawn.contains('└'),
+            "missing X-axis corner at {w}x{h}:\n{drawn}"
+        );
+    }
+    assert_native_optimal_chart_marks_native_trigger(&config, report, &theme);
 }
 
-#[test]
-fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
-    let mut state = opened();
+fn assert_native_optimal_chart_marks_native_trigger(
+    config: &AppConfig,
+    mut native_report: toly_core::ModelCalibrationReport,
+    theme: &Theme,
+) {
+    native_report.metrics.observed_context_window = Some(200_000);
+    native_report.recommendation = toly_core::CalibrationRecommendation::KeepNative {
+        reason: toly_core::KeepNativeReason::MarginalSavings,
+    };
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(config).with_calibration_reports(vec![native_report]));
     go_tab(&mut state, Tab::Autocompact);
-
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert!(matches!(state.overlay, SettingsOverlay::PreviewModal));
-
-    let theme = Theme::default();
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        36,
-        &["Token Economy", "█ context", "█ net savings (+)"],
+    let native_drawn = crate::tui::testing::assert_frame_invariants(
+        100,
+        30,
+        &[
+            "native ▲ ~184k · native optimal",
+            "50k",
+            "100k",
+            "150k",
+            "200k",
+        ],
         |frame| {
             SettingsFrame {
                 state: &state,
-                theme: &theme,
+                theme,
             }
             .render(frame, frame.area());
         },
     );
-
-    press(&mut state, KeyCode::Right);
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        36,
-        &["Token Economy", "█ net savings (+)"],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        },
-    );
-
-    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    assert!(matches!(state.overlay, SettingsOverlay::None));
+    assert!(!native_drawn.contains("context200k"), "{native_drawn}");
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn calibration_preview_modal_explains_consequences_and_preserves_manual_overrides() {
+fn calibration_inline_diff_explains_consequences_and_preserves_manual_overrides() {
     use toly_core::{
         AutocompactMode, AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
         CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport,
@@ -993,10 +1037,10 @@ fn calibration_preview_modal_explains_consequences_and_preserves_manual_override
         110,
         30,
         &[
-            "Calibration Preview (unsaved)",
-            "1 calibrated, 0 native, 0 stale cleared, 1 manual kept",
+            "CALIBRATE (balanced)",
+            "1 adaptive, 0 native, 0 cleared, 1 manual kept",
             "claude/claude-opus-5-5",
-            "inherit -> adaptive (warm 90k / cold 60k)",
+            "inherit → adaptive (warm 90k / cold 60k)",
             "codex/gpt-5.3-codex",
             "manual override preserved",
         ],
@@ -1165,12 +1209,13 @@ fn update_channel_toggles_between_stable_and_preview() {
     let mut state = opened();
     go_tab(&mut state, Tab::Updates);
     press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
     shows(
         &state,
         &["> Release channel ‹ stable ›", "rolling", "develop"],
     );
 
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected update channel save");
     };
     assert_eq!(
@@ -1179,4 +1224,173 @@ fn update_channel_toggles_between_stable_and_preview() {
     );
     change.apply(&mut config);
     assert_eq!(config.update_channel, toly_store::UpdateChannel::Preview);
+}
+
+#[test]
+fn nothing_is_looked_for_until_asked_and_only_once_at_a_time() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    shows(&state, &["not checked yet", "[ Check now ]"]);
+
+    // First Enter asks to check for releases and switches to Checking...
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::CheckRelease
+    );
+    shows(&state, &["checking releases...", "[ Checking... ]"]);
+
+    // Pressing Enter again while a check is in flight does not start a second check.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+}
+
+#[test]
+fn updating_is_offered_only_for_a_newer_release() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: format!("v{}", env!("CARGO_PKG_VERSION")),
+        is_newer: false,
+    }));
+    let up_to_date = screen(&state);
+    assert!(up_to_date.contains("up to date"), "{up_to_date}");
+    assert!(up_to_date.contains("[ Check now ]"), "{up_to_date}");
+    assert!(!up_to_date.contains("Install v"), "{up_to_date}");
+
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: "v9.0.0".to_owned(),
+        is_newer: true,
+    }));
+    shows(&state, &["v9.0.0 available", "[ Install v9.0.0 ]"]);
+}
+
+#[test]
+fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: "v9.2.0".to_owned(),
+        is_newer: true,
+    }));
+
+    // Enter on [ Install v9.2.0 ] opens inline confirmation starting on Cancel.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(
+        &state,
+        &["Update to v9.2.0?", "[ > Cancel ]", "[ Install v9.2.0 ]"],
+    );
+
+    // Enter immediately cancels without updating.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+
+    // Re-open, move to Install, and confirm: installs the exact tag that was shown.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Right);
+    shows(
+        &state,
+        &["Update to v9.2.0?", "[ Cancel ]", "[ > Install v9.2.0 ]"],
+    );
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::UpdateToly("v9.2.0".to_owned())
+    );
+}
+
+#[test]
+fn provider_cli_updates_lists_updatable_and_package_manager_agents() {
+    use crate::ops::providers::ProviderUpdateTarget;
+    use std::path::PathBuf;
+    use toly_core::ProviderKind;
+
+    let mut state = opened();
+    state.set_provider_targets(vec![
+        ProviderUpdateTarget {
+            provider: ProviderKind::Claude,
+            binary_path: PathBuf::from("/usr/local/bin/claude"),
+            update_args: Some(vec!["update".to_owned()]),
+        },
+        ProviderUpdateTarget {
+            provider: ProviderKind::Codex,
+            binary_path: PathBuf::from("/usr/local/bin/codex"),
+            update_args: None,
+        },
+    ]);
+    go_tab(&mut state, Tab::Updates);
+
+    shows(
+        &state,
+        &[
+            "PROVIDER CLIS",
+            "claude /usr/local/bin/claude update",
+            "codex package manager / manual",
+            "[ Update all ]",
+        ],
+    );
+
+    // Row 3 is ProviderUpdatesRow; Enter triggers UpdateProviders.
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::UpdateProviders
+    );
+}
+
+#[test]
+fn background_tab_configures_timer_interval_and_shell_integrations() {
+    use crate::minutes::Minutes;
+    use crate::ops::setup::{SetupOperation, SetupStatus, TimerState};
+
+    let mut state = opened();
+    state.set_setup_status(SetupStatus {
+        systemd_installed: true,
+        systemd_interval: Some(Minutes::declared(15)),
+        timer_state: TimerState::Active,
+        shell_installed: vec![],
+        completion_installed: vec![],
+    });
+    go_tab(&mut state, Tab::Background);
+    shows(
+        &state,
+        &[
+            "PROBE TIMER",
+            "Timer: active (every 15 min)",
+            "> Timer interval ‹ 15m ›",
+            "[ Install timer (15m) ] [ Enable timer ]",
+            "SHELL INTEGRATION",
+            "[ Install wrappers ] [ Install completion ]",
+        ],
+    );
+
+    // Lock Timer interval, step right from 15m -> 30m, and save.
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["Timer interval ‹ 30m ›", "Install timer (30m)"]);
+
+    // Move to BackgroundTimerRow -> Install timer (30m), then Enable timer.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallTimer(Minutes::declared(30)))
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::EnableTimer)
+    );
+
+    // Move to BackgroundShellRow -> Install wrappers, then Install completion.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallShell)
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
+    );
 }

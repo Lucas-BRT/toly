@@ -1,12 +1,12 @@
 ╭ Accounts > probe ──────────────────────────────────────────────── 2 accounts ╮
+│ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
 │                                                                              │
 │                         Checking quotas, 1 of 2 done                         │
 │                        ███████████████░░░░░░░░░░░░░░░                        │
 │                                                                              │
 │  ok    claude-work      default:47%                                          │
 │  ...   codex-home       checking                                             │
-│                                                                              │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

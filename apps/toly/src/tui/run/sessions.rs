@@ -105,12 +105,10 @@ impl Interface {
             Screen::Accounts => self.accounts.set_notice(notice),
             Screen::Home
             | Screen::Options
-            | Screen::DryRun
             | Screen::Summary
             | Screen::Routing
             | Screen::Settings
             | Screen::Doctor
-            | Screen::Maintenance
             | Screen::Sessions
             | Screen::Telemetry
             | Screen::Welcome => {

@@ -1,8 +1,9 @@
 ╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
-│  claude, ready, priority 50, "Work", 0 sessions                              │
-│  profile  ~/.local/share/toly/profiles/claude/claude-work                    │
-│  sharing  isolated login: provider login is separate; other tools shared     │
-│                                                                              │
+│ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
+│  claude-work   claude   ● ready   priority 50   "Work"                       │
+│  [Quota]   Sessions (0)   Profile   Stats                                    │
+│  ─────────────────────────────────────────────────────────────────────────── │
 │  QUOTA  1-1 of 1, checked 0m ago                                             │
 │  5h                 █████████░░░░░░░░░░░ 47% left                            │
 │                                                                              │
@@ -12,13 +13,12 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│  > Run on this account                                                       │
-│    Re-authenticate (leaves toly)                                             │
-│    Disable (skip in routing)                                                 │
-│    Edit label and priority                                                   │
-│    Remove account...                                                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ choose  enter run  r probe  m models  t stats  ? help  esc back           │
+│ l log in  enter run here  e edit  d disable  x remove  ←→ tab  ? help  esc li│
 ╰──────────────────────────────────────────────────────────────────────────────╯

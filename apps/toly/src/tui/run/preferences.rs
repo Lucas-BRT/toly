@@ -12,6 +12,11 @@ use toly_store::RuntimeState;
 
 impl Interface {
     pub(in crate::tui::run) fn read_preferences(&mut self, host: &mut impl Host) {
+        self.settings
+            .set_provider_targets(host.provider_update_targets());
+        if let Ok(status) = host.setup_status() {
+            self.settings.set_setup_status(status);
+        }
         match host.preferences() {
             Ok(preferences) => self.settings.show(preferences),
             Err(error) => self

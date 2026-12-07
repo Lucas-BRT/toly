@@ -8,6 +8,7 @@ mod view;
 use crate::doctor::{CheckItem, CheckLevel};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::Cell;
+use std::time::Instant;
 
 pub(super) use view::DoctorFrame;
 
@@ -52,27 +53,51 @@ pub(super) struct DoctorState {
     detail_scroll: Cell<usize>,
     /// Last rendered maximum vertical scroll offset for the selected finding's detail pane.
     detail_max_scroll: Cell<Option<usize>>,
+    updated_at: Option<Instant>,
+    refreshing: bool,
     help: bool,
 }
 
 impl DoctorState {
-    /// Starts the screen over, before the checks run.
+    /// Opens the screen, keeping any cached findings visible while refreshing in the background.
     pub(super) fn open(&mut self) {
-        *self = Self::default();
+        self.help = false;
+        self.focus = DoctorFocus::List;
+        self.refreshing = true;
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
         self.help
     }
 
-    /// Shows the findings of a check, from the first problem.
+    #[cfg(test)]
+    pub(in crate::tui) const fn has_findings(&self) -> bool {
+        self.findings.is_some()
+    }
+
+    /// Shows the findings of a check, from the first problem, preserving selection across refreshes.
     pub(super) fn show(&mut self, mut findings: Vec<CheckItem>) {
+        let prev = self
+            .findings
+            .as_ref()
+            .and_then(|list| list.get(self.line))
+            .map(|item| (item.subject.clone(), item.message.clone()));
         // The sort is stable, so each level keeps the order of the checks.
         findings.sort_by_key(|finding| rank(finding.level));
-        self.line = 0;
-        self.focus = DoctorFocus::List;
-        self.reset_detail_scroll();
+        let next_line = prev
+            .and_then(|(subject, message)| {
+                findings
+                    .iter()
+                    .position(|item| item.subject == subject && item.message == message)
+            })
+            .unwrap_or(0);
+        if next_line != self.line || self.findings.is_none() {
+            self.line = next_line;
+            self.reset_detail_scroll();
+        }
         self.findings = Some(findings);
+        self.updated_at = Some(Instant::now());
+        self.refreshing = false;
     }
 
     fn reset_detail_scroll(&mut self) {
@@ -115,13 +140,12 @@ impl DoctorState {
                 DoctorEffect::None
             };
         }
-        let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
-            self.help = !(closes || code == KeyCode::Char('?'));
+            self.help = !(matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc));
             return DoctorEffect::None;
         }
-        if closes {
-            return DoctorEffect::Back;
+        if code == KeyCode::Char('q') {
+            return DoctorEffect::Quit;
         }
         let last = self
             .findings
@@ -129,10 +153,17 @@ impl DoctorState {
             .map_or(0, |findings| findings.len().saturating_sub(1));
         match code {
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => match self.focus {
+                DoctorFocus::Detail => self.focus = DoctorFocus::List,
+                DoctorFocus::List => return DoctorEffect::Back,
+            },
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if self.focus == DoctorFocus::List {
+                    self.focus = DoctorFocus::Detail;
+                }
+            }
             KeyCode::Char('r') => {
-                self.findings = None;
-                self.focus = DoctorFocus::List;
-                self.reset_detail_scroll();
+                self.refreshing = true;
                 return DoctorEffect::Check;
             }
             KeyCode::Tab | KeyCode::BackTab => {

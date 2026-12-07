@@ -11,14 +11,13 @@ use crate::tui::doctor::DoctorEffect;
 use crate::tui::home::{HomeEffect, OptionsStart};
 use crate::tui::launch::SummaryAction;
 use crate::tui::launch::view::SummaryFrame;
-use crate::tui::maintenance::MaintenanceEffect;
-use crate::tui::options::view::dry_run_rows;
-use crate::tui::options::{DryRunState, OptionsEffect, OptionsState};
+use crate::tui::maintenance::MaintenanceStart;
+use crate::tui::options::{OptionsEffect, OptionsState};
 use crate::tui::routing::RoutingEffect;
-use crate::tui::run::Interface;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
+use crate::tui::run::{Interface, sessions_cache_key};
 use crate::tui::sessions::SessionsEffect;
-use crate::tui::settings::SettingsEffect;
+use crate::tui::settings::{SettingsEffect, Tab as SettingsTab};
 use crate::tui::telemetry::TelemetryEffect;
 use crate::tui::view::MainTab;
 use crate::tui::welcome::WelcomeEffect;
@@ -69,35 +68,15 @@ impl Interface {
             self.screen = Screen::Home;
             return Step::Stay;
         };
-        let on_dry_run = self.screen == Screen::DryRun;
-        let effect = if on_dry_run {
-            self.dry_run.handle_key(code, modifiers)
-        } else {
-            options.handle_key(code, modifiers, shown.options_data())
-        };
-        match effect {
+        match options.handle_key(code, modifiers, shown.options_data()) {
             OptionsEffect::None => Step::Stay,
             OptionsEffect::Quit => Step::Quit,
             OptionsEffect::Back => {
-                self.screen = if on_dry_run {
-                    Screen::Options
-                } else {
-                    Screen::Home
-                };
+                self.screen = Screen::Home;
                 Step::Stay
             }
             OptionsEffect::Launch => self.launch_options(preview),
-            OptionsEffect::DryRun => {
-                match (&preview.request, &preview.plan) {
-                    (Ok(request), Ok(plan)) => {
-                        let rows = dry_run_rows(plan, request.require_quota);
-                        self.dry_run = DryRunState::new(rows);
-                        self.screen = Screen::DryRun;
-                    }
-                    (Err(reason), _) | (_, Err(reason)) => options.set_notice(reason.clone()),
-                }
-                Step::Stay
-            }
+            OptionsEffect::Login(id) => Step::Login(id),
         }
     }
 
@@ -162,10 +141,7 @@ impl Interface {
     fn on_accounts_effect(&mut self, effect: AccountsEffect, accounts: &[AccountConfig]) -> Step {
         match effect {
             AccountsEffect::None => Step::Stay,
-            AccountsEffect::Back => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
+            AccountsEffect::Back => self.focus_tabs(),
             AccountsEffect::Quit => Step::Quit,
             AccountsEffect::Probe => {
                 self.accounts.show_progress();
@@ -199,6 +175,7 @@ impl Interface {
     fn on_home_effect(&mut self, effect: HomeEffect, shown: Shown<'_>) -> Step {
         match effect {
             HomeEffect::None => Step::Stay,
+            HomeEffect::FocusTabs => self.focus_tabs(),
             HomeEffect::Quit => Step::Quit,
             HomeEffect::Probe => Step::Probe,
             HomeEffect::Add => {
@@ -207,11 +184,7 @@ impl Interface {
                 let effect = self.accounts.start_add();
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
-            HomeEffect::Maintenance(start) => {
-                self.screen = Screen::Maintenance;
-                self.maintenance.open_at(start);
-                Step::Manage(Manage::LoadMaintenance(start))
-            }
+            HomeEffect::Maintenance(start) => self.open_maintenance_in_settings(start),
             HomeEffect::Doctor => {
                 self.screen = Screen::Doctor;
                 self.doctor.open();
@@ -259,7 +232,10 @@ impl Interface {
                     directory: Some(self.cwd.clone()),
                     limit_per_account: DEFAULT_SESSION_LIMIT,
                 };
-                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                let key = sessions_cache_key(&filter);
+                let cached = self.sessions_cache.get(&key).cloned();
+                self.sessions
+                    .open_cached(self.cwd.clone(), filter, vec![], cached);
                 self.screen = Screen::Sessions;
                 Step::LoadSessions
             }
@@ -282,10 +258,39 @@ impl Interface {
         }
     }
 
+    fn open_maintenance_in_settings(&mut self, start: MaintenanceStart) -> Step {
+        self.tab_focus = false;
+        self.screen = Screen::Settings;
+        match start {
+            MaintenanceStart::Setup => self.settings.open_tab(SettingsTab::Background),
+            MaintenanceStart::Menu => self.settings.open_tab(SettingsTab::Updates),
+        }
+        Step::Manage(Manage::ReadPreferences)
+    }
+
     /// Leaves the open screen for the home.
     fn go_home(&mut self) -> Step {
+        self.tab_focus = false;
         self.screen = Screen::Home;
         Step::Stay
+    }
+
+    /// Moves focus up to Level 1 (the top tab bar) without leaving the current screen.
+    fn focus_tabs(&mut self) -> Step {
+        self.tab_focus = true;
+        Step::Stay
+    }
+
+    /// Active or parent top-level tab for the current screen.
+    pub(in crate::tui::run) const fn active_tab(&self) -> MainTab {
+        match self.screen {
+            Screen::Home | Screen::Options | Screen::Summary | Screen::Welcome => MainTab::Home,
+            Screen::Accounts => MainTab::Accounts,
+            Screen::Sessions => MainTab::Sessions,
+            Screen::Telemetry => MainTab::Usage,
+            Screen::Settings | Screen::Routing => MainTab::Settings,
+            Screen::Doctor => MainTab::Doctor,
+        }
     }
 
     fn on_home_key(
@@ -316,16 +321,27 @@ impl Interface {
     fn on_settings_effect(&mut self, effect: SettingsEffect) -> Step {
         match effect {
             SettingsEffect::None => Step::Stay,
-            SettingsEffect::Back => self.go_home(),
+            SettingsEffect::Back => self.focus_tabs(),
             SettingsEffect::Quit => Step::Quit,
             SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
             SettingsEffect::CalibrateAutocompact(preset) => {
                 Step::Manage(Manage::CalibrateAutocompact(preset))
             }
             SettingsEffect::OpenTelemetry => {
+                self.tab_focus = false;
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(None)
             }
+            SettingsEffect::OpenRouting => {
+                self.tab_focus = false;
+                self.screen = Screen::Routing;
+                self.routing.open();
+                Step::Manage(Manage::ReadRouting)
+            }
+            SettingsEffect::CheckRelease => Step::Manage(Manage::SearchRelease),
+            SettingsEffect::UpdateToly(tag) => Step::Update(tag),
+            SettingsEffect::UpdateProviders => Step::UpdateProviders(None),
+            SettingsEffect::ApplySetup(op) => Step::Manage(Manage::ApplySetup(op)),
         }
     }
 
@@ -333,31 +349,21 @@ impl Interface {
     fn on_doctor_effect(&mut self, effect: DoctorEffect) -> Step {
         match effect {
             DoctorEffect::None => Step::Stay,
-            DoctorEffect::Back => self.go_home(),
+            DoctorEffect::Back => self.focus_tabs(),
             DoctorEffect::Quit => Step::Quit,
             DoctorEffect::Check => Step::Manage(Manage::Check),
         }
     }
 
-    /// What the event loop is asked for by the maintenance screen.
-    fn on_maintenance_effect(&mut self, effect: MaintenanceEffect) -> Step {
-        match effect {
-            MaintenanceEffect::None => Step::Stay,
-            MaintenanceEffect::Back => self.go_home(),
-            MaintenanceEffect::Quit => Step::Quit,
-            MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
-            MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
-            MaintenanceEffect::Update(tag) => Step::Update(tag),
-            MaintenanceEffect::UpdateProviders(provider) => Step::UpdateProviders(provider),
-            MaintenanceEffect::ApplySetup(operation) => Step::Manage(Manage::ApplySetup(operation)),
-        }
-    }
-
     /// What the event loop is asked for by the setup.
-    fn on_welcome_effect(effect: WelcomeEffect) -> Step {
+    fn on_welcome_effect(&mut self, effect: WelcomeEffect) -> Step {
         match effect {
             WelcomeEffect::None => Step::Stay,
             WelcomeEffect::Quit => Step::Quit,
+            WelcomeEffect::Login(id) => {
+                self.screen = Screen::Home;
+                Step::Login(id)
+            }
             effect => Step::Manage(Manage::Welcome(effect)),
         }
     }
@@ -373,19 +379,22 @@ impl Interface {
             Screen::Settings => !self.settings.captures_digits(),
             Screen::Doctor => !self.doctor.captures_digits(),
             Screen::Routing => !self.routing.captures_digits(),
-            Screen::Maintenance => !self.maintenance.captures_digits(),
             Screen::Options => !self
                 .options
                 .as_ref()
                 .is_some_and(OptionsState::captures_digits),
-            Screen::DryRun | Screen::Summary => true,
+            Screen::Summary => true,
         }
     }
 
     /// Switches directly to one of the six top-level tabs.
-    fn open_tab(&mut self, tab: MainTab) -> Step {
+    fn open_tab(&mut self, tab: MainTab, keep_tab_focus: bool) -> Step {
+        self.tab_focus = keep_tab_focus;
         match tab {
-            MainTab::Home => self.go_home(),
+            MainTab::Home => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
             MainTab::Accounts => {
                 self.accounts.open(None);
                 self.screen = Screen::Accounts;
@@ -398,7 +407,10 @@ impl Interface {
                     directory: Some(self.cwd.clone()),
                     limit_per_account: DEFAULT_SESSION_LIMIT,
                 };
-                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                let key = sessions_cache_key(&filter);
+                let cached = self.sessions_cache.get(&key).cloned();
+                self.sessions
+                    .open_cached(self.cwd.clone(), filter, vec![], cached);
                 self.screen = Screen::Sessions;
                 Step::LoadSessions
             }
@@ -419,6 +431,47 @@ impl Interface {
         }
     }
 
+    /// Handles a key while Level 1 (the top tab bar) has focus.
+    fn on_tab_bar_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('c') {
+                Step::Quit
+            } else {
+                Step::Stay
+            };
+        }
+        match code {
+            KeyCode::Char('q') => Step::Quit,
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.open_tab(self.active_tab().step(true), true)
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.open_tab(self.active_tab().step(false), true)
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Tab => {
+                self.tab_focus = false;
+                Step::Stay
+            }
+            KeyCode::Char('/') => {
+                self.tab_focus = false;
+                self.screen = Screen::Home;
+                self.home.open_palette();
+                Step::Stay
+            }
+            KeyCode::Char('?') => {
+                self.tab_focus = false;
+                self.dispatch_screen_key(code, modifiers, shown, elapsed)
+            }
+            _ => Step::Stay,
+        }
+    }
+
     /// Gives one key to the open screen.
     pub(in crate::tui::run) fn on_key(
         &mut self,
@@ -430,17 +483,43 @@ impl Interface {
         if modifiers.is_empty()
             && let KeyCode::Char(ch) = code
             && let Some(tab) = MainTab::from_digit(ch)
+            && (self.tab_focus || self.accepts_tab_digits())
+        {
+            return self.open_tab(tab, false);
+        }
+        if self.tab_focus && self.screen != Screen::Welcome {
+            return self.on_tab_bar_key(code, modifiers, shown, elapsed);
+        }
+        // Global `/` opens the command palette from any screen that does not own `/` itself.
+        if modifiers.is_empty()
+            && code == KeyCode::Char('/')
+            && !matches!(
+                self.screen,
+                Screen::Welcome | Screen::Home | Screen::Sessions
+            )
             && self.accepts_tab_digits()
         {
-            return self.open_tab(tab);
+            self.screen = Screen::Home;
+            self.home.open_palette();
+            return Step::Stay;
         }
+        self.dispatch_screen_key(code, modifiers, shown, elapsed)
+    }
+
+    fn dispatch_screen_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
         match self.screen {
             Screen::Home => self.on_home_key(code, modifiers, shown, elapsed),
             Screen::Accounts => {
                 let effect = self.accounts.handle_key(code, modifiers, shown.data);
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
-            Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
+            Screen::Options => self.on_options_key(code, modifiers, shown),
             Screen::Routing => {
                 let effect = self.routing.handle_key(code, modifiers);
                 self.on_routing_effect(effect)
@@ -453,24 +532,23 @@ impl Interface {
                 let effect = self.doctor.handle_key(code, modifiers);
                 self.on_doctor_effect(effect)
             }
-            Screen::Maintenance => {
-                let effect = self.maintenance.handle_key(code, modifiers);
-                self.on_maintenance_effect(effect)
-            }
             Screen::Sessions => match self.sessions.handle_key(code, modifiers) {
                 SessionsEffect::None => Step::Stay,
-                SessionsEffect::Back => self.go_home(),
+                SessionsEffect::Back => self.focus_tabs(),
                 SessionsEffect::Quit => Step::Quit,
                 SessionsEffect::Reload => Step::LoadSessions,
                 SessionsEffect::Launch(launch) => Step::Launch(launch),
             },
             Screen::Telemetry => match self.telemetry.handle_key(code, modifiers) {
                 TelemetryEffect::None => Step::Stay,
-                TelemetryEffect::Back => self.go_home(),
+                TelemetryEffect::Back => self.focus_tabs(),
                 TelemetryEffect::Quit => Step::Quit,
                 TelemetryEffect::Refresh => Step::LoadTelemetry(None),
             },
-            Screen::Welcome => Self::on_welcome_effect(self.welcome.handle_key(code, modifiers)),
+            Screen::Welcome => {
+                let effect = self.welcome.handle_key(code, modifiers);
+                self.on_welcome_effect(effect)
+            }
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }

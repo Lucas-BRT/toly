@@ -3,7 +3,6 @@ use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
 use crate::ops::autocompact::CalibrationApplyOutcome;
 use crate::ops::import::{ImportCandidate, Imported};
-use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
@@ -98,7 +97,7 @@ impl Host for Probing {
         unimplemented!()
     }
     fn preferences(&mut self) -> Result<Preferences> {
-        unimplemented!()
+        Ok(Preferences::of(&toly_store::AppConfig::default()))
     }
     fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
         unimplemented!()
@@ -115,11 +114,8 @@ impl Host for Probing {
     fn update(&mut self, _: &str) -> UpdateOutcome {
         unimplemented!()
     }
-    fn uninstall_plan(&self) -> Result<UninstallPlan> {
-        unimplemented!()
-    }
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
-        unimplemented!()
+        Ok(Vec::new())
     }
     fn profile_of(&self, _: &AccountConfig) -> String {
         unimplemented!()
@@ -146,14 +142,15 @@ impl Host for Probing {
     fn telemetry_job(&self) -> TelemetryJob {
         let accounts = self.accounts.clone();
         Box::new(move || {
-            accounts
+            let summaries = accounts
                 .into_iter()
                 .map(|acc| {
                     let mut sum = AccountTelemetrySummary::empty(acc.id, acc.provider);
                     sum.turns = 7;
                     sum
                 })
-                .collect()
+                .collect();
+            (summaries, toly_store::TelemetryStore::default())
         })
     }
 }
@@ -292,5 +289,63 @@ fn live_telemetry_refresh_polls_host_while_telemetry_screen_is_open() {
             .get(&id)
             .map(|summary| summary.turns),
         Some(7)
+    );
+}
+
+#[test]
+fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let id: AccountId = "claude-main".parse().expect("id");
+    let mut host = Probing {
+        accounts: vec![AccountConfig::new(
+            id.clone(),
+            ProviderKind::Claude,
+            "Claude".parse().expect("label"),
+        )],
+        state_file: dir.path().join("state.json"),
+        asked: Arc::default(),
+    };
+    let state = RuntimeState::default();
+    let options = UiOptions::resolve(&toly_store::AppConfig::default(), |_| None);
+    let mut interface = Interface::new(options, std::path::PathBuf::from("."));
+
+    // Usage loads off-thread: spawns job and populates state once polled.
+    interface.load_telemetry(&mut host, &state, None);
+    assert!(interface.telemetry_job.is_some());
+    for _ in 0..200 {
+        interface.poll_background(&host);
+        if interface.telemetry_job.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(interface.telemetry_job.is_none());
+    assert!(interface.telemetry_refreshed_at.is_some());
+    assert_eq!(
+        interface
+            .account_telemetry
+            .get(&id)
+            .map(|summary| summary.turns),
+        Some(7)
+    );
+
+    // Doctor runs off-thread and preserves cached findings when reopened.
+    interface.doctor.open();
+    interface.check(&mut host);
+    assert!(interface.doctor_job.is_some());
+    for _ in 0..200 {
+        interface.poll_background(&host);
+        if interface.doctor_job.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(interface.doctor_job.is_none());
+    interface.doctor.open();
+    assert!(
+        interface.doctor.has_findings(),
+        "reopening Doctor must render cached findings immediately"
     );
 }

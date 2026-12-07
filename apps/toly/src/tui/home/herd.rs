@@ -26,6 +26,11 @@ const GAP: u16 = 1;
 const SLOT_COLUMNS: u16 = COMPANION_COLUMNS + GAP;
 /// Rows of the names and alerts under the sprites.
 const CAPTION_ROWS: u16 = 2;
+/// Cells in the compact quota bar under each mascot.
+const MASCOT_BAR_CELLS: usize = 5;
+/// Thresholds for colouring a mascot's remaining quota bar.
+const MASCOT_BAR_HEALTHY: u8 = 50;
+const MASCOT_BAR_WARN: u8 = 20;
 /// The bar under the selected armadillo.
 const MARKER: &str = "\u{2580}";
 /// Rows of the sprites, their captions and the selection bar.
@@ -250,7 +255,7 @@ impl Herd<'_> {
         }
     }
 
-    /// The account name, what needs attention and, when selected, the bar under them.
+    /// The account name, quota bar + plain state, and selection bar under them.
     fn caption(buffer: &mut Buffer, area: Rect, member: &Member, selected: bool, theme: &Theme) {
         let width = usize::from(area.width);
         let name_style = if selected {
@@ -258,11 +263,10 @@ impl Herd<'_> {
         } else {
             theme.muted()
         };
-        let alert_text = member.alert().unwrap_or_default();
-        let alert_style = state_style(member.state, theme);
+        let (status_text, status_style) = mascot_status_caption(member, theme);
         let lines: [(&str, Style, bool); 2] = [
             (member.name.as_str(), name_style, selected),
-            (alert_text, alert_style, false),
+            (status_text.as_str(), status_style, false),
         ];
         for (row, (text, style, fill_slot)) in (area.y..area.bottom()).zip(lines) {
             let shown = if text.chars().count() > width && width > 1 {
@@ -290,15 +294,32 @@ impl Herd<'_> {
     }
 }
 
-/// Colour of a mascot state caption matching its urgency.
-pub(super) fn state_style(state: &str, theme: &Theme) -> Style {
-    match state {
-        "probe error" | "no quota" => theme.danger(),
-        "needs login" | "cooldown" => theme.warn(),
-        "ready" | "rolling in" => theme.leaf(),
+fn mascot_status_caption(member: &Member, theme: &Theme) -> (String, Style) {
+    if let Some(pct) = member.quota_percent {
+        let filled =
+            ((usize::from(pct.min(100)) * MASCOT_BAR_CELLS + 50) / 100).min(MASCOT_BAR_CELLS);
+        let bar = format!(
+            "{}{} {pct}%",
+            "█".repeat(filled),
+            "░".repeat(MASCOT_BAR_CELLS - filled),
+        );
+        let style = if pct >= MASCOT_BAR_HEALTHY {
+            theme.leaf()
+        } else if pct >= MASCOT_BAR_WARN {
+            theme.warn()
+        } else {
+            theme.danger()
+        };
+        return (bar, style);
+    }
+    let style = match member.compact_state.as_str() {
+        "login!" | "cooldown" => theme.warn(),
+        "error" | "0%" => theme.danger(),
+        "ready" => theme.leaf(),
         "checking" => theme.accent(),
         _ => theme.muted(),
-    }
+    };
+    (member.compact_state.clone(), style)
 }
 
 #[cfg(test)]

@@ -142,8 +142,25 @@ and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
 lists the accounts, as `toly ls` does.
 
 It opens on the [home](#home). A fixed top tab bar appears on every main screen
-(`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`):
-press `1`–`6` from anywhere outside a text field to switch tabs directly.
+and sub-screen (`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`,
+`6 Doctor`):
+
+- **Level 1 (top tab bar)**: press `1`–`6` from anywhere outside a text field to
+  jump straight to a tab, or press `Esc` from a screen's first pane to focus the
+  tab bar (`←` / `→` or `h` / `l` switch tabs; `↓` / `j` / `Enter` enter the
+  screen).
+- **Inside screens**: `↑` / `↓` (or `j` / `k`) move in the focused list; `→` /
+  `l` / `Enter` move into the next pane; `←` / `h` / `Esc` step back one level
+  (and from the first pane focus the top tab bar). `Tab` / `Shift+Tab` remain
+  available as an alternative.
+- **Checkboxes and selectors**: checkboxes (`[x]` / `[ ]`) toggle only with
+  `Space` or `Enter` (arrows never toggle them). Selectors (`‹ value ›`) never
+  change while scrolling: press `Enter` or `Space` to lock (`◀ [ value ] ▶` with
+  options underneath), `←` / `→` to cycle, `Enter` to save, or `Esc` to restore
+  the old value.
+- **Caching**: `3 Sessions`, `4 Usage`, and `6 Doctor` keep their last result in
+  memory, render immediately with `updated Xs ago`, and refresh in the
+  background without freezing input.
 
 ### Home
 
@@ -151,21 +168,20 @@ With full motion, ready armadillos take a few steps on arrival and then settle.
 Each enabled account is one armadillo. The first account you connected is the main
 one and always stays; the others show five at a time. Its posture gives the
 state: open is ready, a ball is cooling down or out of quota, peeking needs a
-login, trotting is being probed. Under it are the account's name and, only when
-it needs attention, the state in words.
+login, trotting is being probed. Under each armadillo are its name and a compact
+quota bar with plain state (`████░ 45%`, `login!`, `ready`, `not used`,
+`cooldown`, `error`).
 
-`h` / `l` or left / right select an armadillo, marked by a bar under it, and the
-page follows. The **RECOMMENDED** (or **SELECTED**) heading shows its name,
-state and quota. All home actions appear grouped under **RECOMMENDED** and
-**ACCOUNTS**, with no hidden overflow:
+`←` / `→` (or `h` / `l`) select an armadillo, marked by a bar under it, and the
+page follows. Below the mascots appear:
 
-- **The selection starts on the recommended account** and follows it. The first
-  action runs the recommended agent when an account is ready, or offers the fix
-  (such as logging in), followed by continuing the last session and opening run
-  options.
-- **ACCOUNTS** offers the next account action (logging in to an account that
-  needs login, or opening account details), adding an account, importing CLIs,
-  and probing quotas. `Esc` returns to the recommended account.
+- **One highlighted recommendation line** (`★ RUN <account> · <quota>`) with
+  inline actions (`[ Run ]`, `[ Continue last ]`, `[ Options… ]`).
+- **One problem line** (when any account needs attention) with its direct fix
+  button (for example `! agy-host needs login [ Log in ]`).
+- **ACCOUNTS** actions underneath (details, add, import CLIs, probe quotas) with
+  no hidden overflow. `Esc` returns to the recommended account, and another `Esc`
+  focuses the top tab bar.
 
 The banner names one problem at a time: a login, then a failed probe, then quota
 running out, then a newer release.
@@ -183,14 +199,14 @@ running out, then a newer release.
 | Key | Action |
 | --- | --- |
 | `1`–`6` | Switch between `Home`, `Accounts`, `Sessions`, `Usage`, `Settings`, and `Doctor`. |
-| `j` / `k` or up / down | Choose an action. |
+| `↑` / `↓` (or `j` / `k`) | Choose an action. |
 | `Enter` | Do the chosen action. |
 | `o` | Run options, on the selected account when it is not the recommended one. |
-| `h` / `l` or left / right | Select an account. |
+| `←` / `→` (or `h` / `l`) | Select an account. |
 | `a` / `i` / `r` | Add account / import installed CLIs / probe quotas. |
 | `/` | Open the command palette. `Tab` completes a command. |
 | `Tab` | Open universal search across accounts, actions and commands. |
-| `Esc` | Clear search or a message, and return to the recommended account. |
+| `Esc` | Clear search, return to the recommended account, or focus the top tab bar. |
 | `?` | Show or close the list of keys. |
 | `q` or `Ctrl-C` | Quit. `/quit` does too. |
 
@@ -209,9 +225,9 @@ OpenRouter budget.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` or arrows | Select an account. |
+| `↑` / `↓` (or `j` / `k`) | Select an account. |
 | `Home` / `End` | Select the first or last account. |
-| `Enter` | Open the detail. |
+| `Enter` | Open account details. |
 | `l` | Log in, then come back to this screen. |
 | `Space` | Enable or disable the account. This is saved at once. |
 | `r` | Probe every account, including disabled ones, and show the progress. |
@@ -221,61 +237,104 @@ OpenRouter budget.
 | `a` | [Add an account](#add-an-account). |
 | `i` | [Import installed CLIs](#add-an-account). |
 | `?` | Show or close the list of keys. |
-| `q`, `Esc` | Go back to the home. |
-| `Ctrl-C` | Quit. |
+| `←`, `Esc` | Focus top tab bar. |
+| `q` or `Ctrl-C` | Quit. |
 
-The detail shows the profile directory, what the account
-[shares](safety.md), its quota windows, active cooldowns and the last probe
-error. Its menu runs the agent on that account, as `toly run --account <id>`
-does, logs in again, enables or disables it,
-[edits](#pause-edit-or-remove-an-account) its label and priority, and
-[removes](#removing-an-account) it.
+Account details keep the `[2 Accounts]` top tab bar, show a compact card header
+(account id, provider, state, and primary quota), and organize information into
+four inner tabs: `[Quota]`, `Sessions (n)`, `Profile`, and `Stats`. Direct keys
+act without an extra menu:
 
-| Key in the detail | Action |
+| Key in account details | Action |
 | --- | --- |
-| `j` / `k` and `Enter` | Choose from the menu. |
-| `e` | Edit the label and priority. |
-| `m` | Switch between quota windows and OpenCode models. |
-| `g` | Cycle the model scope. |
-| `PgUp` / `PgDn` | Page through the quota or model lines. |
-| `Esc` | Go back to the list. |
+| `←` / `→` (or `h` / `l`, `Tab`) | Switch inner tabs (`Quota`, `Sessions`, `Profile`, `Stats`). |
+| `Enter` | Run the agent on this account. |
+| `l` | Log in again. |
+| `e` | Edit label and priority. |
+| `d` | Enable or disable the account. |
+| `x` | Remove the account (asks to confirm). |
+| `m` / `g` | Toggle OpenCode models / cycle model scope on `Quota`. |
+| `PgUp` / `PgDn` | Scroll quota or model lines. |
+| `Esc` | Go back to the accounts list. |
+
+### Sessions
+
+Press `3` (or `/sessions`) to browse and resume recoverable sessions. Sessions
+are grouped by project folder with collapsible `▾` / `▸` headers: the current
+directory appears first and starts expanded; other folders start collapsed.
+
+- `Enter` on a session resumes it on the owning account; `Enter` or `Space` on a
+  folder header expands or collapses it.
+- `/` searches within the loaded scope, `a` toggles current folder vs. all
+  folders, `m` loads more recent sessions per account, `c` clears scope, and `r`
+  reloads. Cached results appear at once while a background scan refreshes.
+
+### Usage
+
+Press `4` (or `/telemetry`) to inspect token spend, cache efficiency, and quota
+use across periods:
+
+- **Period bar** (`[Today] 7d 30d All`): press `p` to cycle or focus the bar and
+  lock with `Enter` + `←` / `→`.
+- **Group selector** (`group ‹ account ›`): press `g` or lock with `Enter` +
+  `←` / `→` (`account`, `provider`, `model`, `day`, `week`, `month`, `mode`).
+- **Four summary cards**: `SPEND` (at API prices), `TOKENS`, `CACHE HIT`, and
+  `SESSIONS`, each with its delta against the preceding equal-length period.
+- **Daily spend sparkline** at API prices and a breakdown table
+  (`ACCOUNT  SES  TOKENS  HIT  SPEND  QUOTA USED`) with inline quota bars.
+- `Enter` on a table row opens its detail view (recent sessions, token class
+  breakdown, and daily trend); `←` / `Esc` returns to the table.
 
 ### Settings
 
-Press `5` (or `/settings`) to open Settings. The left column lists the eight
+Press `5` (or `/settings`) to open Settings. The left column lists nine
 categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
-`Routing`, `Privacy`, `Updates`, `Advanced`); the right column shows grouped
-items with the selected item's description below a divider.
+`Routing`, `Privacy`, `Updates`, `Background`, `Advanced`); the right column
+shows grouped items with the selected item's description below a divider.
+
+- **Autocompact** renders an inline cost-per-turn vs. context-size chart right
+  below the policy controls (marking where compaction saves cost, or reporting
+  how many more clean sessions are needed when fewer than 3 are recorded).
+  `[ Calibrate ]` renders the before → after per-model diff inline with
+  `[ Save ]` / `[ Discard ]`.
+- **Routing** opens the unified Routing screen (`[5 Settings]` tab bar), showing
+  project (`.toly.toml`) vs. global (`config.toml`) policy `‹ ›` selectors, the
+  live selection queue per provider (`1 claude-host 45% ──▶ 2 claude-alt 0% ✗`),
+  and inline fallback chains (`name: claude ▶ codex [ Edit ]`).
+- **Updates** checks for new `toly` releases, switches release channel
+  (`stable` / `preview`), updates provider CLIs, and notes that uninstall is
+  CLI-only (`toly uninstall`).
+- **Background** manages the `systemd --user` probe timer and shell wrappers /
+  completions (`/setup` opens directly here; `/update` opens `Updates`).
 
 | Key | Action |
 | --- | --- |
-| `Tab` | Switch focus between categories and items. |
-| `↑` / `↓` (or `j` / `k`) | Choose a category or setting. |
-| `Space` | Toggle checkboxes (`[x]` / `[ ]`), provider flags, or cycle values. |
-| `←` / `→` (or `h` / `l`) | Cycle inline `‹ value ›` choices, or move across provider checkboxes and buttons. |
-| `Enter` | Open a value list for long lists (intervals, models), activate buttons, or switch `shown`/`style` on Advanced metric rows. |
-| `Esc` | Return to Home (or close a popup). |
+| `↑` / `↓` (or `j` / `k`) | Move between categories or settings. |
+| `→` / `l` / `Enter` | Enter the items pane from categories; lock a `‹ value ›` selector or activate a button. |
+| `Space` | Toggle checkboxes (`[x]` / `[ ]`) or lock a selector. |
+| `←` / `→` (while locked) | Cycle options (`Enter` saves, `Esc` restores old value). |
+| `←` / `h` / `Esc` | Return from items to categories, or from categories to the top tab bar. |
 
 ### Running from the dashboard
 
-`Enter` on a run line starts it with the defaults. `o`, with the focus on the
-list, opens the options first, on the agent of the selected line or on the
-recommended one:
+`Enter` on a run line starts it with the defaults. `o` (or `[ Options… ]`) opens
+the two-column Run options screen (keeping the `[1 Home]` top tab bar):
 
-| Line | Choices |
+| Field (left column) | Choices |
 | --- | --- |
-| Agent | Providers with an enabled account. |
+| Agent | Providers with an enabled account (`‹ ›` lock-to-edit). |
 | Target | Automatic routing, one account, or a fallback chain from `config.toml`. |
 | Model | The default bucket, or another one measured on those accounts. |
 | Policy | The default, shown with where it comes from, or one policy for this run. |
 | Arguments | Passed to the agent, quoted as in a shell. `Ctrl-U` clears the line. |
-| Probe quota | The same as adding `--require-quota`. |
+| Probe quota | Checkbox (`Space`/`Enter`) matching `--require-quota`. |
 
-Lines that do not apply to the target say why. The screen shows the account that
-would run and the `toly run` command that asks for the same run. **Dry run** shows
-what `--dry-run` prints: the account and why, the skipped accounts, the
-executable, environment and arguments. It fetches, writes and launches nothing,
-so with required quota it uses the last recorded measurement.
+The right column updates live as fields change, replacing the old separate dry
+run screen (`toly run --dry-run` in the CLI is unchanged): **WILL RUN** shows
+the chosen account, remaining quota and reset time; **WHY** explains the policy
+reason and lists skipped accounts with why each was skipped (when an account
+needs login, press `L` to jump straight to login); **COMMAND** shows the exact
+`toly run` command line. `[ Launch ]` starts the run and `[ Cancel ]` returns.
 
 A short handoff screen names the agent and the account, unless animations are off.
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
@@ -459,51 +518,42 @@ provider.
 
 ## First run of the dashboard
 
-When no account is configured, `toly` opens a setup of four steps: the
+When no account is configured, `toly` opens a four-step guided setup: the
 import checklist, whether to share anonymous usage (token counts, quota drops,
 model, effort and plan tier; never prompts, code, file names, account names or
-times of day), whether the armadillo looks right (answering no uses text
-instead) and a summary. No update check runs until the setup is finished. `s` skips a step and `esc`
-leaves the setup. Finishing or leaving it is remembered, so it does not open
-again; quitting with `Ctrl-C` is not. It never opens when there is an account.
+times of day; changeable later in `5 Settings`), whether the armadillo looks
+right (answering no uses text instead; changeable later in `5 Settings`), and a
+guided summary listing what was imported (`✓` / `!`), a direct
+`[ Log in to <id> now ]` button when any imported account needs sign-in, a
+`[ Go to Home ]` button, and a quick overview of tabs `1`–`6`. No update check
+runs until the setup is finished. `s` skips a step and `Esc` leaves the setup.
+Finishing or leaving it is remembered, so it does not open again; quitting with
+`Ctrl-C` is not. It never opens when there is an account.
 
 ## Settings in the dashboard
 
-`/settings` on the home opens the global preferences, in four tabs
-(`tab` or the left and right arrows switch). `enter` lists the values of the
-selected one; picking another saves it to `config.toml`.
-
-| Tab | Settings |
-| --- | --- |
-| interface | animations, theme, mouse, whether the armadillo is drawn |
-| quota | automatic refresh, the interval of each provider, the status line bridge |
-| updates | checking for new versions |
-| routing | the default policy |
-
-Theme, animations, mouse and refresh apply at once. The check for new versions
-applies the next time toly starts. Environment variables such as `NO_COLOR` still
-count. The screen also says when accounts still
+Press `5` (or `/settings`) to open [Settings](#settings). Theme, animations,
+mouse, status-line choices, and refresh apply immediately; update checks apply
+on the next start. Environment variables such as `NO_COLOR` still take
+precedence. Settings also warns when older accounts still
 [share as when they were added](safety.md#what-is-shared).
 
 ## Doctor in the dashboard
 
-`/doctor` on the home runs the checks of
-[`toly doctor`](commands.md#doctor) and lists what they find, errors first, then
-warnings. Under the list the selected finding is shown in full, with what can be
-done about it when there is a sure answer. `r` checks again. The screen changes
-nothing.
+Press `6` (or `/doctor`) to run the checks of
+[`toly doctor`](commands.md#doctor) in the background (reusing the cached result
+while refreshing) and list findings, errors first, then warnings. Under the list
+the selected finding is shown in full, with what can be done about it when there
+is a sure answer. `r` checks again. The screen changes nothing.
 
-## Update and uninstall in the dashboard
+## Updates and background setup in the dashboard
 
-`/update` or `/uninstall` on the home opens one screen. It looks
-for a newer release only when you ask, in the background. When there is one,
-"update now" asks first, starting on "Cancel", and installs the release it showed
-the way [`toly update`](commands.md#update) does. If the program was replaced the
-dashboard closes, so start `toly` again.
-
-The dashboard does not uninstall. It lists what `toly uninstall` would remove,
-and what `--purge` would delete besides; to uninstall, run the command. Agent CLIs
-are updated with `toly providers update`.
+Updates, provider CLI updates, background probe timer setup, and shell
+integration all live inside `5 Settings` under **Updates** (`/update`) and
+**Background** (`/setup`). Release checks run in the background only when
+requested; installing a newer `toly` release closes the dashboard once the
+binary is replaced. Uninstalling is CLI-only: run `toly uninstall` in your
+shell.
 
 ## Pause, edit or remove an account
 

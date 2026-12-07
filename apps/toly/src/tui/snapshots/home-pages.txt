@@ -7,17 +7,17 @@
 │ ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄  ▄▄▀▀█▟▟██▄ │
 │▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  │
 │    claude-0       claude-1    claude-2    claude-3    claude-4    claude-5   │
-│                                                                              │
+│    ████░ 72%      ████░ 72%   ████░ 72%   ████░ 72%   ████░ 72%   ████░ 72%  │
 │▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                                             │
-│        RECOMMENDED  claude-0 · ready · 5h 72% left, week 72% left  [1/3      │
-│      > Run claude on claude-0        5h 72% left, week 72% left              │
-│        Continue last session         this account in current folder          │
-│        Run with options…             model, policy, dry run                  │
+│        ★ RUN claude-0 · 5h 72% left, week 72% left [1/3]                     │
+│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
 │        ACCOUNTS                                                              │
 │        Account details               quotas, login, profile                  │
 │        Add account                   new isolated profile                    │
 │        Import installed CLIs         copy existing CLI logins                │
 │        Probe quotas                  checked 12m ago                         │
+│                                                                              │
+│                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │

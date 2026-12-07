@@ -1,5 +1,5 @@
-//! The routing screen: what decides which account a run in this project uses, and the
-//! fallback chains.
+//! The routing screen: live per-provider selection queues, project/global policy selectors,
+//! and inline fallback chains.
 
 mod editor;
 #[cfg(test)]
@@ -19,6 +19,23 @@ pub(crate) struct Preference {
     pub(crate) current: Option<AccountId>,
     /// The accounts of the provider.
     pub(crate) choices: Vec<AccountId>,
+}
+
+/// One account inside a provider's live selection queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QueueEntry {
+    pub(crate) id: AccountId,
+    /// Compact quota or unavailability badge (e.g. `45%`, `ready`, `0% ✗`, `login needed ✗`).
+    pub(crate) status: String,
+    pub(crate) available: bool,
+    pub(crate) preferred: bool,
+}
+
+/// Live selection queue for one provider under the active policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderQueue {
+    pub(crate) provider: ProviderKind,
+    pub(crate) entries: Vec<QueueEntry>,
 }
 
 /// A chain a run can be given.
@@ -41,6 +58,8 @@ pub(crate) struct RoutingView {
     pub(crate) project_policy: Option<SelectionPolicy>,
     pub(crate) project_chain: Option<ChainName>,
     pub(crate) preferences: Vec<Preference>,
+    /// Live per-provider selection queues computed from the active policy and statuses.
+    pub(crate) queues: Vec<ProviderQueue>,
     pub(crate) global_policy: SelectionPolicy,
     pub(crate) chains: Vec<ChainSummary>,
     /// The targets a chain of the user can be given.
@@ -81,33 +100,48 @@ impl RoutingChange {
     }
 }
 
-/// A line of the settings tab.
+/// One navigable row on the unified routing screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Setting {
+pub(super) enum RoutingRow {
     ProjectPolicy,
     ProjectChain,
-    /// The preference at this place of [`RoutingView::preferences`].
-    Preferred(usize),
     GlobalPolicy,
+    /// Per-provider preference & live selection queue at index in `preferences`.
+    Preferred(usize),
+    /// Fallback chain row at index in `chains`.
+    Chain(usize),
+    /// Button row to add a new custom global chain.
+    NewChain,
 }
 
-impl Setting {
-    const fn is_global(self) -> bool {
-        matches!(self, Self::GlobalPolicy)
+impl RoutingRow {
+    pub(super) const fn is_global(self) -> bool {
+        matches!(self, Self::GlobalPolicy | Self::Chain(_) | Self::NewChain)
+    }
+
+    pub(super) const fn is_selector(self) -> bool {
+        matches!(
+            self,
+            Self::ProjectPolicy | Self::ProjectChain | Self::GlobalPolicy | Self::Preferred(_)
+        )
     }
 }
 
 impl RoutingView {
-    fn settings(&self) -> Vec<Setting> {
-        [Setting::ProjectPolicy, Setting::ProjectChain]
-            .into_iter()
-            .chain((0..self.preferences.len()).map(Setting::Preferred))
-            .chain([Setting::GlobalPolicy])
-            .collect()
+    pub(super) fn rows(&self) -> Vec<RoutingRow> {
+        let mut rows = vec![
+            RoutingRow::ProjectPolicy,
+            RoutingRow::ProjectChain,
+            RoutingRow::GlobalPolicy,
+        ];
+        rows.extend((0..self.preferences.len()).map(RoutingRow::Preferred));
+        rows.extend((0..self.chains.len()).map(RoutingRow::Chain));
+        rows.push(RoutingRow::NewChain);
+        rows
     }
 
-    /// What `setting` can be set to, with the choice that is in force now.
-    fn choices(&self, setting: Setting) -> (Vec<(String, RoutingChange)>, usize) {
+    /// Choices for a selector row, returning `(short_labels_with_changes, current_idx)`.
+    pub(super) fn choices(&self, row: RoutingRow) -> (Vec<(String, RoutingChange)>, usize) {
         let mut choices = Vec::new();
         let mut current = 0;
         let mut offer = |label: String, change: RoutingChange, in_force: bool| {
@@ -116,26 +150,22 @@ impl RoutingView {
             }
             choices.push((label, change));
         };
-        match setting {
-            Setting::ProjectPolicy => {
+        match row {
+            RoutingRow::ProjectPolicy => {
                 offer(
-                    format!(
-                        "inherit global ({} — {})",
-                        self.global_policy,
-                        policy_description(self.global_policy)
-                    ),
+                    format!("inherit ({})", self.global_policy),
                     RoutingChange::ProjectPolicy(None),
                     self.project_policy.is_none(),
                 );
                 for policy in SELECTION_POLICIES {
                     offer(
-                        format!("{policy} — {}", policy_description(policy)),
+                        policy.to_string(),
                         RoutingChange::ProjectPolicy(Some(policy)),
                         self.project_policy == Some(policy),
                     );
                 }
             }
-            Setting::ProjectChain => {
+            RoutingRow::ProjectChain => {
                 offer(
                     "none".to_owned(),
                     RoutingChange::ProjectChain(None),
@@ -149,7 +179,7 @@ impl RoutingView {
                     );
                 }
             }
-            Setting::Preferred(at) => {
+            RoutingRow::Preferred(at) => {
                 if let Some(preference) = self.preferences.get(at) {
                     let provider = preference.provider;
                     offer(
@@ -166,7 +196,7 @@ impl RoutingView {
                     }
                 }
             }
-            Setting::GlobalPolicy => {
+            RoutingRow::GlobalPolicy => {
                 for policy in SELECTION_POLICIES {
                     offer(
                         format!("{policy} — {}", policy_description(policy)),
@@ -175,50 +205,45 @@ impl RoutingView {
                     );
                 }
             }
+            RoutingRow::Chain(_) | RoutingRow::NewChain => {}
         }
         (choices, current)
     }
+
+    /// Live queue entries for `provider`, if any.
+    pub(super) fn queue_for(&self, provider: ProviderKind) -> Option<&ProviderQueue> {
+        self.queues.iter().find(|q| q.provider == provider)
+    }
 }
 
-/// Which tab is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Settings,
-    Chains,
-}
-
-/// The open list of values of one setting.
+/// Active lock-to-edit state for an inline `‹ value ›` selector.
 #[derive(Debug, Clone)]
-struct Chooser {
-    setting: Setting,
-    choices: Vec<(String, RoutingChange)>,
-    /// The choice in force, which picking again does not save.
-    current: usize,
-    cursor: usize,
+pub(super) struct LockedRoutingSelector {
+    pub(super) row: RoutingRow,
+    pub(super) choices: Vec<(String, RoutingChange)>,
+    /// Index in force before locking; restored on `Esc`.
+    pub(super) current: usize,
+    pub(super) cursor: usize,
 }
 
 /// What a key on this screen asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RoutingEffect {
     None,
-    /// Return to the home.
+    /// Return to the previous screen / Home.
     Back,
     Quit,
     Save(RoutingChange),
 }
 
-/// What the user has chosen on the routing screen.
+/// Interactive state of the routing screen.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RoutingState {
-    /// Absent until it is read, or when it cannot be.
     view: Option<RoutingView>,
-    tab: Tab,
-    setting: usize,
-    chain: usize,
-    chooser: Option<Chooser>,
+    cursor: usize,
+    locked: Option<LockedRoutingSelector>,
     editor: Option<editor::ChainEditor>,
-    /// The chain asked to be deleted, and whether the cursor is on deleting it.
+    /// The chain asked to be deleted, and whether the cursor is on confirming deletion.
     deletion: Option<(ChainName, bool)>,
     help: bool,
     notice: Option<String>,
@@ -231,13 +256,13 @@ impl RoutingState {
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
-        self.chooser.is_some() || self.editor.is_some() || self.deletion.is_some() || self.help
+        self.locked.is_some() || self.editor.is_some() || self.deletion.is_some() || self.help
     }
 
-    /// Shows the settings as read, keeping the selection.
+    /// Shows the settings as read, keeping the selection valid.
     pub(super) fn show(&mut self, view: RoutingView) {
-        self.setting = self.setting.min(view.settings().len().saturating_sub(1));
-        self.chain = self.chain.min(view.chains.len().saturating_sub(1));
+        let count = view.rows().len();
+        self.cursor = self.cursor.min(count.saturating_sub(1));
         self.view = Some(view);
     }
 
@@ -252,11 +277,17 @@ impl RoutingState {
 
     /// Selects the chain called `name`, if it is listed.
     pub(super) fn select_chain(&mut self, name: &ChainName) {
-        let listed = self
-            .view
-            .as_ref()
-            .and_then(|view| view.chains.iter().position(|chain| chain.name == *name));
-        self.chain = listed.unwrap_or(self.chain);
+        let Some(view) = &self.view else {
+            return;
+        };
+        if let Some(chain_idx) = view.chains.iter().position(|chain| chain.name == *name)
+            && let Some(row_idx) = view
+                .rows()
+                .iter()
+                .position(|r| *r == RoutingRow::Chain(chain_idx))
+        {
+            self.cursor = row_idx;
+        }
     }
 
     /// Replaces the answer to the last choice.
@@ -264,27 +295,27 @@ impl RoutingState {
         self.notice = Some(notice.into());
     }
 
-    fn handle_chooser_key(&mut self, code: KeyCode) -> RoutingEffect {
-        let Some(chooser) = &mut self.chooser else {
+    fn handle_locked_key(&mut self, code: KeyCode) -> RoutingEffect {
+        let Some(locked) = &mut self.locked else {
             return RoutingEffect::None;
         };
-        let count = chooser.choices.len();
+        let count = locked.choices.len();
         match code {
-            KeyCode::Home => chooser.cursor = 0,
-            KeyCode::End => chooser.cursor = count.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                chooser.cursor = stepped(chooser.cursor, count, true);
+            KeyCode::Home => locked.cursor = 0,
+            KeyCode::End => locked.cursor = count.saturating_sub(1),
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l' | 'j') => {
+                locked.cursor = stepped(locked.cursor, count, true);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                chooser.cursor = stepped(chooser.cursor, count, false);
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
+                locked.cursor = stepped(locked.cursor, count, false);
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.chooser = None,
-            KeyCode::Enter => {
-                let picked = (chooser.cursor != chooser.current)
-                    .then(|| chooser.choices.get(chooser.cursor))
+            KeyCode::Esc | KeyCode::Char('q') => self.locked = None,
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let picked = (locked.cursor != locked.current)
+                    .then(|| locked.choices.get(locked.cursor))
                     .flatten()
                     .map(|(_, change)| change.clone());
-                self.chooser = None;
+                self.locked = None;
                 if let Some(change) = picked {
                     return RoutingEffect::Save(change);
                 }
@@ -331,45 +362,85 @@ impl RoutingState {
         RoutingEffect::None
     }
 
-    /// What the keys of the chains tab that change a chain do.
-    fn handle_chain_key(&mut self, code: KeyCode) {
+    fn open_new_chain(&mut self) {
         let Some(view) = &self.view else {
             return;
         };
-        let known = view.known_targets.clone();
-        let selected = view.chains.get(self.chain);
-        match (code, selected) {
-            (KeyCode::Char('n'), _) => {
+        self.notice = None;
+        let taken = view.chains.iter().map(|chain| chain.name.clone()).collect();
+        self.editor = Some(editor::ChainEditor::create(
+            view.known_targets.clone(),
+            taken,
+        ));
+    }
+
+    fn activate_selected(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let Some(row) = view.rows().get(self.cursor).copied() else {
+            return;
+        };
+        if row.is_selector() {
+            let (choices, current) = view.choices(row);
+            if !choices.is_empty() {
                 self.notice = None;
-                let taken = view.chains.iter().map(|chain| chain.name.clone()).collect();
-                self.editor = Some(editor::ChainEditor::create(known, taken));
+                self.locked = Some(LockedRoutingSelector {
+                    row,
+                    choices,
+                    current,
+                    cursor: current,
+                });
             }
-            (KeyCode::Enter | KeyCode::Char('d'), Some(chain)) if chain.built_in => {
-                self.notice =
-                    Some("A built-in chain cannot be changed. Press n for your own.".to_owned());
+            return;
+        }
+        match row {
+            RoutingRow::Chain(idx) => {
+                if let Some(chain) = view.chains.get(idx) {
+                    if chain.built_in {
+                        self.notice = Some(
+                            "A built-in chain cannot be changed. Press n for your own.".to_owned(),
+                        );
+                    } else {
+                        self.notice = None;
+                        self.editor = Some(editor::ChainEditor::of(
+                            chain.name.to_string(),
+                            chain.targets.clone(),
+                            view.known_targets.clone(),
+                        ));
+                    }
+                }
             }
-            (KeyCode::Enter, Some(chain)) => {
-                self.notice = None;
-                self.editor = Some(editor::ChainEditor::of(
-                    chain.name.to_string(),
-                    chain.targets.clone(),
-                    known,
-                ));
-            }
-            (KeyCode::Char('d'), Some(chain)) => {
-                self.notice = None;
-                self.deletion = Some((chain.name.clone(), false));
-            }
+            RoutingRow::NewChain => self.open_new_chain(),
             _ => {}
         }
     }
 
-    /// Handles one key.
+    fn delete_selected_chain(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let Some(RoutingRow::Chain(idx)) = view.rows().get(self.cursor).copied() else {
+            return;
+        };
+        let Some(chain) = view.chains.get(idx) else {
+            return;
+        };
+        if chain.built_in {
+            self.notice =
+                Some("A built-in chain cannot be changed. Press n for your own.".to_owned());
+        } else {
+            self.notice = None;
+            self.deletion = Some((chain.name.clone(), false));
+        }
+    }
+
+    /// Handles one key following the unified navigation & lock-to-edit rules.
     pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> RoutingEffect {
         if is_ctrl_c(code, modifiers) {
             return RoutingEffect::Quit;
         }
-        // Every key is text while a name is typed, `q` and `?` included.
+        // Every key is text while a chain name is typed, `q` and `?` included.
         if self.editor.is_some() {
             return self.handle_editor_key(code, modifiers);
         }
@@ -384,84 +455,34 @@ impl RoutingState {
             self.help = !(closes || code == KeyCode::Char('?'));
             return RoutingEffect::None;
         }
-        if self.chooser.is_some() {
-            return self.handle_chooser_key(code);
+        if self.locked.is_some() {
+            return self.handle_locked_key(code);
         }
-        if closes {
+        if closes || matches!(code, KeyCode::Left | KeyCode::Char('h')) {
             return RoutingEffect::Back;
         }
         match code {
             KeyCode::Char('?') => self.help = true,
-            KeyCode::Tab
-            | KeyCode::BackTab
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Char('h' | 'l') => {
-                self.notice = None;
-                self.tab = match self.tab {
-                    Tab::Settings => Tab::Chains,
-                    Tab::Chains => Tab::Settings,
-                };
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => {
+                if let Some(view) = &self.view {
+                    self.cursor = view.rows().len().saturating_sub(1);
+                }
             }
-            KeyCode::Home => self.jump(false),
-            KeyCode::End => self.jump(true),
             KeyCode::Down | KeyCode::Char('j') => self.step(true),
             KeyCode::Up | KeyCode::Char('k') => self.step(false),
-            KeyCode::Enter if self.tab == Tab::Settings => self.open_chooser(),
-            code if self.tab == Tab::Chains => self.handle_chain_key(code),
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected(),
+            KeyCode::Char('n') => self.open_new_chain(),
+            KeyCode::Char('d') => self.delete_selected_chain(),
             _ => {}
         }
         RoutingEffect::None
-    }
-
-    fn jump(&mut self, to_end: bool) {
-        let Some(view) = &self.view else {
-            return;
-        };
-        match self.tab {
-            Tab::Settings => {
-                self.setting = if to_end {
-                    view.settings().len().saturating_sub(1)
-                } else {
-                    0
-                };
-            }
-            Tab::Chains => {
-                self.chain = if to_end {
-                    view.chains.len().saturating_sub(1)
-                } else {
-                    0
-                };
-            }
-        }
     }
 
     fn step(&mut self, forward: bool) {
         let Some(view) = &self.view else {
             return;
         };
-        match self.tab {
-            Tab::Settings => {
-                self.setting = stepped(self.setting, view.settings().len(), forward);
-            }
-            Tab::Chains => self.chain = stepped(self.chain, view.chains.len(), forward),
-        }
-    }
-
-    fn open_chooser(&mut self) {
-        let Some(view) = &self.view else {
-            return;
-        };
-        let Some(setting) = view.settings().get(self.setting).copied() else {
-            return;
-        };
-        let (choices, current) = view.choices(setting);
-        self.notice = None;
-        self.chooser = Some(Chooser {
-            setting,
-            choices,
-            current,
-            cursor: current,
-        });
+        self.cursor = stepped(self.cursor, view.rows().len(), forward);
     }
 }

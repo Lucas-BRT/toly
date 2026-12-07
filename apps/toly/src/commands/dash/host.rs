@@ -15,8 +15,7 @@ use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
 use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
-use crate::ops::uninstall::UninstallPlan;
-use crate::ops::{account, import, providers, release, setup, uninstall};
+use crate::ops::{account, import, providers, release, setup};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -158,14 +157,6 @@ impl tui::Host for DashHost<'_> {
         setup::apply_setup(self.app, operation)
     }
 
-    fn uninstall_plan(&self) -> Result<UninstallPlan> {
-        let mut plan = uninstall::plan(self.app)?;
-        for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
-            *item = shorten_home(item, &self.app.paths.home_dir);
-        }
-        Ok(plan)
-    }
-
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
         let (config, report) = DoctorReport::run_diagnostic(&self.app.paths);
         if let Some(config) = config {
@@ -176,6 +167,18 @@ impl tui::Host for DashHost<'_> {
             finding.message = shorten_home(&finding.message, &self.app.paths.home_dir);
         }
         Ok(findings)
+    }
+
+    fn doctor_job(&mut self) -> tui::DoctorJob {
+        let paths = self.app.paths.clone();
+        Box::new(move || {
+            let (_config, report) = DoctorReport::run_diagnostic(&paths);
+            let mut findings = report.into_items();
+            for finding in &mut findings {
+                finding.message = shorten_home(&finding.message, &paths.home_dir);
+            }
+            Ok(findings)
+        })
     }
 
     fn preferences(&mut self) -> Result<tui::Preferences> {
@@ -251,6 +254,7 @@ impl tui::Host for DashHost<'_> {
                 project_policy: None,
                 project_chain: None,
                 preferences: Vec::new(),
+                queues: Vec::new(),
                 global_policy: self.app.config.default_policy,
                 chains: Vec::new(),
                 known_targets: Vec::new(),
@@ -351,32 +355,19 @@ impl tui::Host for DashHost<'_> {
         })
     }
 
-    fn account_telemetry(
-        &self,
-        account: Option<&AccountId>,
-    ) -> Vec<toly_core::AccountTelemetrySummary> {
-        crate::ops::telemetry::collect_telemetry(
-            self.app,
-            account,
-            crate::ops::telemetry::default_max_sessions(),
-        )
-    }
-
     fn telemetry_job(&self) -> tui::TelemetryJob {
         let config = self.app.config.clone();
         let paths = self.app.paths.clone();
         Box::new(move || {
-            crate::ops::telemetry::collect_telemetry_for(
+            let summaries = crate::ops::telemetry::collect_telemetry_for(
                 &config,
                 &paths,
                 None,
                 crate::ops::telemetry::default_max_sessions(),
-            )
+            );
+            let store = toly_store::TelemetryStore::load(&paths.telemetry_file).unwrap_or_default();
+            (summaries, store)
         })
-    }
-
-    fn telemetry_store(&self) -> toly_store::TelemetryStore {
-        toly_store::TelemetryStore::load(&self.app.paths.telemetry_file).unwrap_or_default()
     }
 }
 

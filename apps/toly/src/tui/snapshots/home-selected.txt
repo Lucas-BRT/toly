@@ -6,17 +6,17 @@
 │ ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄                                                 │
 │▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██                                                  │
 │    claude-0       claude-11                                                  │
-│                                                                              │
+│    ████░ 72%      ████░ 72%                                                  │
 │                  ▀▀▀▀▀▀▀▀▀▀▀                                                 │
-│        SELECTED  claude-11 · ready · 5h 72% left, week 72% left  [3/3]       │
-│      > Run claude on claude-11       this account only                       │
-│        Continue last session         this account in current folder          │
-│        Run with options…             model, policy, dry run                  │
+│        ★ RUN claude-11 · 5h 72% left, week 72% left [3/3]                    │
+│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
 │        ACCOUNTS                                                              │
 │        Account details               quotas, login, profile                  │
 │        Add account                   new isolated profile                    │
 │        Import installed CLIs         copy existing CLI logins                │
 │        Probe quotas                  checked 12m ago                         │
+│                                                                              │
+│                                                                              │
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│

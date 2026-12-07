@@ -1,24 +1,24 @@
-╭ toly > Run ──────────────────────────────────────────────────────────────────╮
-│                                                                              │
-│   Agent         < claude >  codex                                            │
-│   Target        < account claude-work >                                      │
-│   Quota group   < default >  model quota group                               │
-│   Policy        n/a, a named account is not ranked                           │
-│   Arguments     [                                                         ]  │
-│   Probe quota   n/a, not available for a named account                       │
-│                                                                              │
-│   CACHED CHOICE no available account for claude: claude-work is cooling      │
-│                 down for 1h30m, claude-home needs a login; inspect with      │
-│                 `toly ls claude` and `toly doctor`                           │
-│                                                                              │
-│   SHELL         toly run claude --account claude-work                        │
-│                                                                              │
-│                                                                              │
-│ > Launch      Dry run      Cancel                                            │
-│                                                                              │
-│                 Nothing would be launched.                                   │
-│                                                                              │
-│                                                                              │
+╭ Run options ─────────────────────────────────────────────────────────────────╮
+│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
 │──────────────────────────────────────────────────────────────────────────────│
-│ left/right button  enter launch  ? help  esc back                            │
+│ OPTIONS                            │ WILL RUN                                │
+│   Agent    ‹ claude ›              │   ! no available account for claude:    │
+│   Account  ‹ claude-work ›         │ claude-work is cooling down for 1h30m,  │
+│   Model    ‹ default ›             │ claude-home needs a login               │
+│   Policy   n/a (a named account is │                                         │
+│ not ranked)                        │ COMMAND                                 │
+│   Args     [                    ]  │   toly run claude --account claude-work │
+│   Probe    n/a (not available for a│                                         │
+│ named account)                     │                                         │
+│                                    │                                         │
+│   [ Launch ]   [ Cancel ]          │                                         │
+│                                    │                                         │
+│ ! Nothing would be launched.       │                                         │
+│                                    │                                         │
+│                                    │                                         │
+│                                    │                                         │
+│                                    │                                         │
+│                                    │                                         │
+│──────────────────────────────────────────────────────────────────────────────│
+│ ←→ button  enter launch  ? help  esc back                                    │
 ╰──────────────────────────────────────────────────────────────────────────────╯

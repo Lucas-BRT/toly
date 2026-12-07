@@ -4,21 +4,23 @@ use crate::tui::EVENT_POLL_MS;
 use crate::tui::accounts::AccountsFrame;
 use crate::tui::doctor::DoctorFrame;
 use crate::tui::home::HomeFrame;
-use crate::tui::maintenance::MaintenanceFrame;
-use crate::tui::options::view::{DryRunFrame, OptionsFrame};
+use crate::tui::options::view::OptionsFrame;
 use crate::tui::routing::RoutingFrame;
 use crate::tui::run::Interface;
 use crate::tui::run::screen::{Screen, Shown};
 use crate::tui::sessions::SessionsFrame;
 use crate::tui::settings::SettingsFrame;
 use crate::tui::telemetry::TelemetryFrame;
-use crate::tui::view::{fits_minimum, render_backdrop};
+use crate::tui::view::{fits_minimum, render_backdrop, render_tab_bar_focus_overlay};
 use crate::tui::welcome::WelcomeFrame;
 use anyhow::Result;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
 use std::time::Duration;
+
+/// Shorter poll interval while a background scan or check is in flight so results land quickly.
+const BACKGROUND_POLL_MS: u64 = 25;
 
 impl Interface {
     /// Draws the open screen and returns how long it may stay as it is.
@@ -64,12 +66,6 @@ impl Interface {
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),
-                    (Screen::Maintenance, _) => MaintenanceFrame {
-                        state: &self.maintenance,
-                        theme: &self.theme,
-                        version: env!("CARGO_PKG_VERSION"),
-                    }
-                    .render(frame, frame.area()),
                     (Screen::Welcome, _) => WelcomeFrame {
                         state: &self.welcome,
                         theme: &self.theme,
@@ -89,19 +85,28 @@ impl Interface {
                     .render(frame, frame.area()),
                     (Screen::Telemetry, _) => TelemetryFrame {
                         state: &self.telemetry,
+                        statuses: shown.data.statuses,
+                        now: shown.data.now,
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),
                     (Screen::Summary, Some(ended)) => {
                         self.summary(ended, shown, elapsed).render(frame);
                     }
-                    (Screen::Options | Screen::DryRun, _) => self.render_options(frame, shown),
+                    (Screen::Options, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
+                }
+                if self.tab_focus && self.screen != Screen::Welcome {
+                    render_tab_bar_focus_overlay(frame, self.active_tab(), &self.theme);
                 }
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
             .area;
-        let idle = Duration::from_millis(EVENT_POLL_MS);
+        let idle = if self.has_background_job() {
+            Duration::from_millis(BACKGROUND_POLL_MS)
+        } else {
+            Duration::from_millis(EVENT_POLL_MS)
+        };
         let wait = Some(self.screen)
             .filter(|&screen| screen == Screen::Home && fits_minimum(area))
             .and_then(|_| home.next_change())
@@ -110,15 +115,7 @@ impl Interface {
     }
 
     fn render_options(&self, frame: &mut ratatui::Frame<'_>, shown: Shown<'_>) {
-        if self.screen == Screen::DryRun {
-            DryRunFrame {
-                theme: &self.theme,
-                rows: &self.dry_run.rows,
-                scroll: self.dry_run.scroll,
-                back: self.dry_run.back,
-            }
-            .render(frame);
-        } else if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
+        if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
             OptionsFrame {
                 state,
                 data: shown.options_data(),

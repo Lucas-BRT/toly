@@ -13,7 +13,7 @@ use toly_store::{AppConfig, RuntimeState, XdgPaths};
 pub(crate) const DEFAULT_SESSION_LIMIT: usize = 20;
 
 /// Filter controlling which accounts and directories are scanned for sessions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionFilter {
     pub(crate) provider: Option<ProviderKind>,
     pub(crate) account: Option<AccountId>,

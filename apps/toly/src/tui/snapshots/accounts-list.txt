@@ -20,5 +20,5 @@
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ enter details  a add  i import  l login  r probe  ? help  esc home           │
+│ enter details  a add  i import  l login  r probe  ? help  esc tabs           │
 ╰──────────────────────────────────────────────────────────────────────────────╯

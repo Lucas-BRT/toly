@@ -2,9 +2,9 @@
 
 use crate::run::agents::AgentRoute;
 use crate::tui::QUOTA_LOW_PERCENT;
-use crate::tui::home::model::JUST_CONNECTED;
-use crate::tui::home::model::login_entry;
-use crate::tui::home::model::{Action, AlertLevel, Entry, HomeData, Member, Reading};
+use crate::tui::home::model::{
+    Action, AlertLevel, Entry, HomeData, JUST_CONNECTED, Member, Reading, first_problem,
+};
 use crate::tui::quota::all_buckets_left;
 use toly_core::{
     AccountConfig, AccountHealth, AccountId, AccountStatus, ModelBucket, StatusLookup,
@@ -51,6 +51,8 @@ impl<'a> HomeData<'a> {
                     _ => by_position,
                 };
                 let (posture, state) = self.posture(reading);
+                let quota_percent = self.quota_percent(reading);
+                let compact_state = self.compact_state(reading, quota_percent);
                 let recommended_route = self.routes.first().filter(|route| {
                     route
                         .selection
@@ -70,6 +72,8 @@ impl<'a> HomeData<'a> {
                     coat,
                     posture,
                     state,
+                    quota_percent,
+                    compact_state,
                     balloon_level,
                     balloon,
                     detail,
@@ -204,49 +208,79 @@ impl<'a> HomeData<'a> {
         recommended_route: Option<&AgentRoute>,
     ) -> Vec<Entry> {
         let id = reading.account.id.clone();
-        let first = if let Some(route) = recommended_route {
-            self.run_entry(route)
-        } else if reading.health == AccountHealth::AuthRequired {
-            login_entry(id.clone())
-        } else {
-            Entry::new(
-                format!("Run {} on {id}", reading.account.provider),
-                "this account only",
-                Action::RunOn(id.clone()),
-            )
-        }
-        .in_section("RECOMMENDED");
-        let mut actions = vec![
-            first,
-            Entry::new(
-                "Continue last session",
-                "this account in current folder",
-                Action::ResumeLast(id.clone()),
-            )
-            .in_section("RECOMMENDED"),
-            Entry::new(
-                "Run with options…",
-                "model, policy, dry run",
-                Action::Options(id.clone()),
-            )
-            .in_section("RECOMMENDED"),
-        ];
-        let other_login = readings
-            .iter()
-            .find(|other| other.health == AccountHealth::AuthRequired && other.account.id != id);
-        if let Some(other) = other_login {
-            actions.push(login_entry(other.account.id.clone()).in_section("ACCOUNTS"));
-        } else {
+        let runnable = matches!(
+            reading.health,
+            AccountHealth::Ready | AccountHealth::Partial | AccountHealth::Unknown
+        );
+        let mut actions = Vec::new();
+        if let Some(route) = recommended_route {
+            actions.push(self.run_entry(route).in_section("RECOMMENDED"));
             actions.push(
                 Entry::new(
-                    "Account details",
-                    "quotas, login, profile",
-                    Action::Accounts(Some(id)),
+                    "Continue last session",
+                    "this account in current folder",
+                    Action::ResumeLast(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+        } else if runnable {
+            actions.push(
+                Entry::new(
+                    format!("Run {} on {id}", reading.account.provider),
+                    "this account only",
+                    Action::RunOn(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Continue last session",
+                    "this account in current folder",
+                    Action::ResumeLast(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+        }
+
+        // Single problem entry (rendered on the dedicated problem line with its inline button).
+        if let Some(problem) = first_problem(readings) {
+            actions.push(Entry::new("Fix problem", "", problem.action).in_section("PROBLEM"));
+        }
+
+        if !runnable && recommended_route.is_none() {
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
                 )
                 .in_section("ACCOUNTS"),
             );
         }
+
         actions.extend([
+            Entry::new(
+                "Account details",
+                "quotas, login, profile",
+                Action::Accounts(Some(id)),
+            )
+            .in_section("ACCOUNTS"),
             Entry::new("Add account", "new isolated profile", Action::Add).in_section("ACCOUNTS"),
             Entry::new(
                 "Import installed CLIs",
@@ -269,6 +303,47 @@ impl<'a> HomeData<'a> {
                 Some(selection.account.id.clone())
             }
             _ => None,
+        }
+    }
+
+    fn quota_percent(&self, reading: &Reading<'a>) -> Option<u8> {
+        match reading.health {
+            AccountHealth::AuthRequired | AccountHealth::ProbeError | AccountHealth::Disabled => {
+                None
+            }
+            AccountHealth::Exhausted => Some(0),
+            AccountHealth::Cooling(_)
+            | AccountHealth::Unknown
+            | AccountHealth::Partial
+            | AccountHealth::Ready => {
+                let status = reading.status?;
+                let bucket = self
+                    .account_bucket(reading)
+                    .cloned()
+                    .unwrap_or_else(ModelBucket::default_bucket);
+                status
+                    .lowest_remaining_percent(&bucket, self.now)
+                    .map(toly_core::RemainingPercent::value)
+            }
+        }
+    }
+
+    fn compact_state(&self, reading: &Reading<'_>, quota_percent: Option<u8>) -> String {
+        if self
+            .probed
+            .is_some_and(|done| !done.contains(&reading.account.id))
+        {
+            return "checking".to_owned();
+        }
+        match reading.health {
+            AccountHealth::AuthRequired => "login!".to_owned(),
+            AccountHealth::Cooling(_) => "cooldown".to_owned(),
+            AccountHealth::Exhausted => "0%".to_owned(),
+            AccountHealth::ProbeError => "error".to_owned(),
+            AccountHealth::Unknown => "not used".to_owned(),
+            AccountHealth::Disabled | AccountHealth::Partial | AccountHealth::Ready => {
+                quota_percent.map_or_else(|| "ready".to_owned(), |pct| format!("{pct}%"))
+            }
         }
     }
 

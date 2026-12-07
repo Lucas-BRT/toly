@@ -1,23 +1,23 @@
 ╭ toly ────────────────────────────────────────── 1 of 2 ready · 1 needs login ╮
 │ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
 │──────────────────────────────────────────────────────────────────────────────│
-│                ! codex-main logged out. One sign-in fixes it.                │
 │                             ▄▄▀▜▛▀▜█▄                                        │
 │                           █▄█▐█▌▐█▌███▄     ▄▀▜▜▀▄                           │
 │                         ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀█▌▌███                          │
 │                        ▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▀▀▟▟█▀                           │
 │                           claude-work    codex-main                          │
-│                                          needs login                         │
+│                            ████░ 72%       login!                            │
 │                        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                     │
-│        RECOMMENDED  claude-work · ready · 5h 72% left, week 72% left         │
-│      > Run claude on claude-work     5h 72% left, week 72% left              │
-│        Continue last session         this account in current folder          │
-│        Run with options…             model, policy, dry run                  │
+│        ★ RUN claude-work · 5h 72% left, week 72% left                        │
+│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
+│        ! codex-main needs login  [ Log in ]                                  │
 │        ACCOUNTS                                                              │
-│        Log in to codex-main          leaves toly to authenticate             │
+│        Account details               quotas, login, profile                  │
 │        Add account                   new isolated profile                    │
 │        Import installed CLIs         copy existing CLI logins                │
 │        Probe quotas                  checked 12m ago                         │
+│                                                                              │
+│                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │

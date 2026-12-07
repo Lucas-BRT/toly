@@ -1,10 +1,10 @@
-use super::view::{DRY_RUN_ROWS, DryRunFrame, OptionsFrame, dry_run_rows};
+use super::view::OptionsFrame;
 use super::*;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::commands::Command;
 use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
-use crate::tui::snapshots::{assert_centred, assert_snapshot};
+use crate::tui::snapshots::assert_snapshot;
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, Utc};
@@ -83,13 +83,28 @@ impl Fixture {
         state.handle_key(code, KeyModifiers::NONE, self.data())
     }
 
-    /// Moves the focus to `field` and presses `right` that many times.
+    /// Moves focus to `field`, locks/cycles selectors `times` times (or toggles checkboxes), and confirms.
     fn choose(&self, state: &mut OptionsState, field: Field, times: usize) {
         while state.focus != field {
             self.press(state, KeyCode::Down);
         }
-        for _ in 0..times {
-            self.press(state, KeyCode::Right);
+        if times == 0 {
+            return;
+        }
+        if field.is_toggle() {
+            for _ in 0..times {
+                self.press(state, KeyCode::Char(' '));
+            }
+        } else if field.is_selector() {
+            self.press(state, KeyCode::Enter);
+            for _ in 0..times {
+                self.press(state, KeyCode::Right);
+            }
+            self.press(state, KeyCode::Enter);
+        } else {
+            for _ in 0..times {
+                self.press(state, KeyCode::Right);
+            }
         }
     }
 
@@ -185,7 +200,9 @@ fn a_named_account_drops_what_does_not_apply_to_it() {
     while state.focus != Field::Target {
         fixture.press(&mut state, KeyCode::Up);
     }
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Right);
+    fixture.press(&mut state, KeyCode::Enter);
 
     let request = state.request().expect("request");
     assert_eq!(request.account, Some(id("claude-work")));
@@ -209,7 +226,9 @@ fn a_chain_names_its_own_agents_and_models() {
         fixture.press(&mut state, KeyCode::Up);
     }
     // To the left of automatic is the last choice, the chain.
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Left);
+    fixture.press(&mut state, KeyCode::Enter);
 
     let request = state.request().expect("request");
     assert_eq!(request.chain.as_ref().map(ChainName::as_str), Some(CHAIN));
@@ -226,7 +245,9 @@ fn changing_the_agent_forgets_the_target_and_model_of_the_other() {
     while state.focus != Field::Agent {
         fixture.press(&mut state, KeyCode::Up);
     }
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Right);
+    fixture.press(&mut state, KeyCode::Enter);
 
     assert_eq!(
         state.request().expect("request"),
@@ -301,18 +322,17 @@ fn footer_enter_hints_match_each_focused_field() {
         state
             .footer_keys()
             .into_iter()
-            .find_map(|(k, action)| (k == "enter").then_some(action))
+            .find_map(|(k, action)| (k.contains("enter")).then_some(action))
             .expect("enter hint")
     };
     let expected = [
-        (Field::Agent, "next"),
-        (Field::Target, "next"),
-        (Field::Model, "next"),
-        (Field::Policy, "next"),
+        (Field::Agent, "edit"),
+        (Field::Target, "edit"),
+        (Field::Model, "edit"),
+        (Field::Policy, "edit"),
         (Field::Arguments, "next"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
-        (Field::DryRun, "dry run"),
         (Field::Cancel, "cancel"),
     ];
     for (field, want) in expected {
@@ -333,12 +353,7 @@ fn presentation_clarifies_quota_group_cached_choice_and_policy() {
     let mut state = fixture.open();
     fixture.choose(&mut state, Field::Policy, 1);
     let drawn = draw_options(&state, &Ok(plan()));
-    for expected in [
-        "Quota group",
-        "model quota group",
-        "highest remaining quota first",
-        "CACHED CHOICE",
-    ] {
+    for expected in ["WILL RUN", "WHY", "most-quota", "COMMAND"] {
         assert!(
             drawn.contains(expected),
             "missing `{expected}` in:\n{drawn}"
@@ -356,6 +371,53 @@ fn an_unclosed_quote_is_reported_instead_of_guessed() {
 }
 
 #[test]
+fn arrows_never_mutate_unlocked_selectors_or_toggle_checkbox_and_esc_restores() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    // Unlocked arrow on Agent selector does nothing.
+    let initial_agent = state.agent;
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_eq!(state.agent, initial_agent);
+
+    // Enter locks Agent, Right previews next, Esc restores original.
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(state.is_locked(Field::Agent));
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_ne!(state.agent, initial_agent);
+    assert_eq!(fixture.press(&mut state, KeyCode::Esc), OptionsEffect::None);
+    assert!(!state.is_locked(Field::Agent));
+    assert_eq!(state.agent, initial_agent);
+
+    // Arrows on RequireQuota checkbox never toggle it; Space toggles it.
+    fixture.choose(&mut state, Field::RequireQuota, 0);
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Left),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(state.require_quota);
+}
+
+#[test]
 fn enter_launches_only_from_its_button() {
     let fixture = Fixture::new();
     let mut state = fixture.open();
@@ -369,29 +431,10 @@ fn enter_launches_only_from_its_button() {
         }
     }
     assert!(effects.iter().all(|effect| *effect == OptionsEffect::None));
-    for expected in [
-        OptionsEffect::Launch,
-        OptionsEffect::DryRun,
-        OptionsEffect::Back,
-    ] {
+    for expected in [OptionsEffect::Launch, OptionsEffect::Back] {
         assert_eq!(fixture.press(&mut state, KeyCode::Enter), expected);
         fixture.press(&mut state, KeyCode::Right);
     }
-}
-
-#[test]
-fn the_dry_run_scrolls_within_its_rows_and_launches_or_goes_back() {
-    let rows = vec![(String::new(), "row".to_owned()); DRY_RUN_ROWS + 2];
-    let mut state = DryRunState::new(rows);
-    let press = |state: &mut DryRunState, code| state.handle_key(code, KeyModifiers::NONE);
-    for _ in 0..5 {
-        press(&mut state, KeyCode::Down);
-    }
-    assert_eq!(state.scroll, 2);
-    assert_eq!(press(&mut state, KeyCode::Enter), OptionsEffect::Launch);
-    press(&mut state, KeyCode::Right);
-    assert_eq!(press(&mut state, KeyCode::Enter), OptionsEffect::Back);
-    assert_eq!(press(&mut state, KeyCode::Esc), OptionsEffect::Back);
 }
 
 fn plan() -> RunPlan {
@@ -511,7 +554,7 @@ proptest::proptest! {
             let enter_hint = state
                 .footer_keys()
                 .into_iter()
-                .find_map(|(k, action)| (k == "enter").then_some(action));
+                .find_map(|(k, action)| (k.contains("enter")).then_some(action));
             proptest::prop_assert!(enter_hint.is_some());
         }
 
@@ -524,7 +567,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let plan = Ok(plan());
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["toly > Run"], |frame| {
+        assert_frame_invariants(w, h, &["Run options"], |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),
@@ -562,46 +605,37 @@ fn the_options_of_a_named_account_say_what_does_not_apply_and_why_nothing_runs()
 }
 
 #[test]
-fn the_dry_run_explains_the_choice_and_what_would_be_launched() {
-    let rows = dry_run_rows(&plan(), false);
-    assert_snapshot(
-        "run-dry",
-        &draw(|frame, theme| {
-            DryRunFrame {
-                theme,
-                rows: &rows,
-                scroll: 0,
-                back: false,
-            }
-            .render(frame);
-        }),
-    );
-}
+fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
+    use crate::tui::view::plain_account_error;
+    use toly_core::ProbeFailure;
 
-#[test]
-fn the_options_and_the_dry_run_stay_in_the_middle_of_a_large_terminal() {
-    let fixture = Fixture::new();
-    let state = fixture.open();
-    let planned = Ok(plan());
-    assert_centred(1..21, |frame, theme| {
-        OptionsFrame {
-            state: &state,
-            data: fixture.data(),
-            theme,
-            plan: &planned,
-            default_policy: "most-quota (project)",
-            now: now(),
-        }
-        .render(frame);
-    });
-    let rows = dry_run_rows(&plan(), false);
-    assert_centred(1..21, |frame, theme| {
-        DryRunFrame {
-            theme,
-            rows: &rows,
-            scroll: 0,
-            back: false,
-        }
-        .render(frame);
-    });
+    assert_eq!(
+        plain_account_error(
+            "agy-host (agy:default): login required (toly login agy-host); inspect with `toly ls agy` and `toly doctor`: no available agy account",
+            None,
+            false,
+        ),
+        ("agy-host needs login".to_owned(), Some("l log in"))
+    );
+    assert_eq!(
+        plain_account_error(
+            "account 'agy-host' (agy) is not logged in; run `toly login agy-host`",
+            Some("agy-host"),
+            true,
+        ),
+        ("agy-host needs login".to_owned(), Some("l log in"))
+    );
+
+    let mut fixture = Fixture::new();
+    fixture.statuses[0].last_probe_error = Some(ProbeFailure::authentication("login expired"));
+    let mut state = fixture.open();
+    let raw = "claude-work (claude:default): login required (toly login claude-work); inspect with `toly ls claude`".to_owned();
+    let drawn = draw_options(&state, &Err(raw));
+    assert!(drawn.contains("! claude-work needs login"), "{drawn}");
+    assert!(drawn.contains("Fix: l log in"), "{drawn}");
+    assert!(!drawn.contains("inspect with"), "{drawn}");
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char('l')),
+        OptionsEffect::Login("claude-work".parse().expect("id"))
+    );
 }

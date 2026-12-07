@@ -611,36 +611,34 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     };
     tui.wait_for("claude-main");
 
-    // 1. Open Telemetry screen via palette and toggle Live -> Captured.
-    tui.send(b"/telemetry\r");
-    tui.wait_all(&["Telemetry", "v history"]);
-    tui.send(b"v");
-    tui.wait_all(&["CAPTURED", "[provider]", "Daily use", "v: live"]);
+    // 1. Open Usage screen via tab 4 and switch period to All.
+    tui.send(b"4");
+    tui.wait_all(&["Usage", "[Today]", "group ‹ account ›", "SPEND"]);
+    tui.send(b"ppp");
+    tui.wait_all(&["[All]", "claude-main"]);
 
-    // 2. Cycle group dimensions (g -> account, Tab x2 -> day).
-    tui.send(b"g");
-    tui.wait_for("[account]");
-    tui.send(b"\t\t");
-    tui.wait_all(&["[day]", "2026-11-30"]);
+    // 2. Cycle group dimensions (`g` -> model -> day) and verify seeded day row.
+    tui.send(b"gg");
+    tui.wait_all(&["group ‹ day ›", "2026-11-30"]);
 
-    // 3. Resize PTY + vt100 parser to split-pane width (128x38) and wait for wide split render.
+    // 3. Resize PTY + vt100 parser to wide viewport (128x38), open details, and return.
     tui.resize(128, 38);
-    tui.send(b"r");
-    tui.wait_all(&["[2026-11-30]", "Daily use", "saved:"]);
-
-    // 4. Return to Home, open Settings -> Autocompact -> cycle mode inline to observe, then quit.
+    tui.send(b"\r");
+    tui.wait_all(&["day · 2026-11-30", "Spend (API prices):"]);
     tui.send(b"\x1b");
-    tui.wait_all(&["claude-main", "RECOMMENDED"]);
+    tui.wait_for("DAILY SPEND");
+
+    // 4. Return to Home via tab bar, open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
+    tui.send(b"1");
+    tui.wait_all(&["claude-main", "★ RUN"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
-    tui.send(b"\tjjj\t");
-    tui.wait_all(&["Autocompact", "[ View preview ]"]);
+    tui.send(b"jjj\r");
+    tui.wait_all(&["Autocompact", "[ Calibrate ]"]);
 
-    tui.send(b"l");
+    tui.send(b"\rl\r");
     tui.wait_for("observe");
 
-    tui.send(b"\x1b");
-    tui.wait_all(&["claude-main", "RECOMMENDED"]);
     tui.send(b"q");
 
     let status = tui.finish();

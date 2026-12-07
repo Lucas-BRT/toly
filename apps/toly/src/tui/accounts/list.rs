@@ -4,7 +4,6 @@ use super::AccountState;
 use super::view::AccountsFrame;
 use crate::tui::accounts::AccountsData;
 use crate::tui::accounts::AccountsState;
-use crate::tui::accounts::DetailAction;
 use crate::tui::accounts::SortMode;
 use crate::tui::quota::{span, state_style, summarize_buckets};
 use chrono::{DateTime, Utc};
@@ -315,23 +314,23 @@ impl AccountsState {
         self.selected = self.visible(data).get(row).map(|a| a.id.clone());
     }
 
-    /// Moves the selection one line, wrapping around.
+    /// Moves the selection one line, wrapping around; in detail Quota tab pages up/down.
     pub(in crate::tui::accounts) fn step(&mut self, forward: bool, data: AccountsData<'_>) {
-        let count = if self.detail.is_some() {
-            DetailAction::ALL.len()
-        } else {
-            self.visible(data).len()
-        };
+        if self.detail.is_some() {
+            if forward {
+                self.quota_page = (self.quota_page + 1).min(self.last_quota_page.get());
+            } else {
+                self.quota_page = self.quota_page.saturating_sub(1);
+            }
+            return;
+        }
+        let count = self.visible(data).len();
         if count == 0 {
             return;
         }
         let step = if forward { 1 } else { count - 1 };
-        if self.detail.is_some() {
-            self.action = (self.action + step) % count;
-        } else {
-            let row = self.selected_row(&self.visible(data));
-            self.select_row((row + step) % count, data);
-        }
+        let row = self.selected_row(&self.visible(data));
+        self.select_row((row + step) % count, data);
     }
 
     /// Cycles through all providers and each one that has an account.

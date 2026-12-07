@@ -1,10 +1,11 @@
 //! Drawing the sessions recovery browser inside the 80x24 minimum.
 
-use super::SessionsState;
+use super::{DisplayRow, SessionsState};
 use crate::ops::sessions::ListedSession;
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, padded, panel, render_footer, render_keys, render_tab_bar, scroll_offset, truncate_end,
+    MainTab, format_updated_ago, padded, panel, render_footer, render_keys, render_tab_bar,
+    scroll_offset, truncate_end, truncate_middle_path,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -20,8 +21,8 @@ const ACCOUNT_MIN_WIDTH: usize = 10;
 const ACCOUNT_MAX_WIDTH: usize = 24;
 /// Width of the provider column.
 const PROVIDER_WIDTH: usize = 9;
-/// Fixed width of marker, provider, status, and relative age columns.
-const FIXED_PREFIX_WIDTH: usize = 2 + PROVIDER_WIDTH + 1 + 9 + 6;
+/// Fixed width of indent, marker, provider, status, and relative age columns.
+const FIXED_PREFIX_WIDTH: usize = 4 + PROVIDER_WIDTH + 1 + 9 + 6;
 /// Minimum width preserved for session titles.
 const MIN_TITLE_WIDTH: usize = 12;
 /// Maximum columns shown for the inline search input.
@@ -35,17 +36,19 @@ const SECS_PER_DAY: i64 = 86_400;
 
 /// Every key of the sessions recovery screen.
 const KEYS: &[(&str, &str)] = &[
-    ("j k, arrows", "move selection"),
-    ("home / end", "jump to first / last session"),
-    ("enter", "recover / resume selected session"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "move selection"),
+    ("Home / End", "jump to first / last session"),
+    ("enter", "resume session or toggle folder"),
+    ("space", "toggle folder expand / collapse"),
+    ("← / esc", "focus top tabs"),
     ("m", "load more recent sessions per account"),
     ("a", "toggle this folder / all folders"),
     ("c", "clear folder, account and search scope"),
     ("/", "search within loaded scope"),
     ("r", "reload sessions"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back"),
-    ("ctrl+c", "quit"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Everything one frame of the sessions screen is drawn from.
@@ -90,23 +93,23 @@ impl SessionsFrame<'_> {
             ]
         } else if self.state.has_scope_restriction() {
             &[
-                ("enter", "resume"),
+                ("enter", "resume / toggle"),
                 ("m", "more"),
                 ("c", "clear"),
                 ("a", "folder/all"),
                 ("/", "search"),
                 ("?", "help"),
-                ("esc", "back"),
+                ("←/esc", "tabs"),
             ]
         } else {
             &[
-                ("enter", "resume"),
+                ("enter", "resume / toggle"),
                 ("m", "more"),
                 ("a", "folder/all"),
                 ("/", "search"),
                 ("r", "reload"),
                 ("?", "help"),
-                ("esc", "back"),
+                ("←/esc", "tabs"),
             ]
         };
         render_footer(frame, bottom, keys, self.theme);
@@ -139,6 +142,12 @@ impl SessionsFrame<'_> {
             format!(" · up to {limit} recent/acct")
         };
         spans.push(Span::styled(cap_label, self.theme.muted()));
+        if let Some(at) = self.state.updated_at {
+            spans.push(Span::styled(
+                format!(" · {}", format_updated_ago(at, self.state.is_refreshing())),
+                self.theme.muted(),
+            ));
+        }
         Line::from(spans)
     }
 
@@ -157,7 +166,7 @@ impl SessionsFrame<'_> {
             ]);
         }
         let recovery = "Session recovery: resumes on the account that owns it";
-        let summary = if self.state.loading {
+        let summary = if self.state.is_loading() {
             recovery.to_owned()
         } else {
             format!("{recovery} · {total} loaded")
@@ -166,7 +175,7 @@ impl SessionsFrame<'_> {
     }
 
     fn render_list(&self, frame: &mut Frame<'_>, area: Rect) {
-        if self.state.loading {
+        if self.state.is_loading() {
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     "Scanning provider profiles for recoverable sessions...",
@@ -195,10 +204,10 @@ impl SessionsFrame<'_> {
             return;
         }
 
+        let display_rows = self.state.display_rows();
         let rows = usize::from(area.height).max(1);
         let offset = scroll_offset(self.state.cursor, rows);
         let now = Utc::now();
-        let show_dir = self.state.filter.directory.is_none();
         let account_width = visible
             .iter()
             .map(|item| item.account_id.as_str().chars().count())
@@ -206,23 +215,69 @@ impl SessionsFrame<'_> {
             .unwrap_or(ACCOUNT_MIN_WIDTH)
             .clamp(ACCOUNT_MIN_WIDTH, ACCOUNT_MAX_WIDTH);
 
-        let lines: Vec<Line<'static>> = visible
+        let lines: Vec<Line<'static>> = display_rows
             .iter()
             .enumerate()
             .skip(offset)
             .take(rows)
-            .map(|(idx, item)| {
-                self.row_line(
+            .map(|(idx, row)| match row {
+                DisplayRow::Folder {
+                    key,
+                    count,
+                    expanded,
+                    is_current,
+                } => self.folder_line(
+                    key.as_deref(),
+                    *count,
+                    *expanded,
+                    *is_current,
+                    idx == self.state.cursor,
+                    area.width,
+                ),
+                DisplayRow::Session(item) => self.row_line(
                     item,
                     idx == self.state.cursor,
                     now,
-                    show_dir,
                     account_width,
                     area.width,
-                )
+                ),
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    fn folder_line(
+        &self,
+        path: Option<&Path>,
+        count: usize,
+        expanded: bool,
+        is_current: bool,
+        selected: bool,
+        width: u16,
+    ) -> Line<'static> {
+        let marker = if selected { "> " } else { "  " };
+        let glyph = if expanded { "▾ " } else { "▸ " };
+        let current_tag = if is_current { " (this folder)" } else { "" };
+        let count_tag = format!(" · {count}");
+        let raw_name = path.map_or_else(
+            || "other / no folder".to_owned(),
+            |p| p.display().to_string(),
+        );
+        let reserve = 4 + current_tag.chars().count() + count_tag.chars().count();
+        let room = usize::from(width).saturating_sub(reserve).max(12);
+        let name = truncate_middle_path(&raw_name, room);
+        let label_style = if selected {
+            self.theme.selected()
+        } else {
+            self.theme.heading()
+        };
+        Line::from(vec![
+            Span::styled(marker, self.theme.selected()),
+            Span::styled(glyph, label_style),
+            Span::styled(name, label_style),
+            Span::styled(current_tag, self.theme.accent()),
+            Span::styled(count_tag, self.theme.muted()),
+        ])
     }
 
     fn row_line(
@@ -230,25 +285,21 @@ impl SessionsFrame<'_> {
         item: &ListedSession,
         selected: bool,
         now: DateTime<Utc>,
-        show_dir: bool,
         account_width: usize,
         width: u16,
     ) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
+        let marker = if selected { "  > " } else { "    " };
         let (status, status_style) = match item.state() {
             SessionState::Active => ("● active ", self.theme.leaf()),
             SessionState::LikelyActive => ("◐ recent ", self.theme.accent()),
             SessionState::Saved => ("saved    ", self.theme.muted()),
         };
         let age = relative_age(now, item.session.updated_at);
-        let mut title = item
+        let title = item
             .session
             .title
             .clone()
             .unwrap_or_else(|| item.session.id.as_str().to_owned());
-        if show_dir && let Some(dir) = &item.session.directory {
-            title = format!("{title} ({})", short_path(dir));
-        }
 
         let prefix_len = FIXED_PREFIX_WIDTH + account_width;
         let max_title = usize::from(width)

@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use toly_core::{
     AccountConfig, AccountId, AccountStatus, ChainName, ModelBucket, ProviderKind, SelectionPolicy,
+    StatusLookup,
 };
 
 /// What there is to choose from.
@@ -100,12 +101,11 @@ pub(super) enum Field {
     Arguments,
     RequireQuota,
     Launch,
-    DryRun,
     Cancel,
 }
 
 impl Field {
-    const ORDER: [Self; 9] = [
+    const ORDER: [Self; 8] = [
         Self::Agent,
         Self::Target,
         Self::Model,
@@ -113,11 +113,10 @@ impl Field {
         Self::Arguments,
         Self::RequireQuota,
         Self::Launch,
-        Self::DryRun,
         Self::Cancel,
     ];
 
-    const BUTTONS: [Self; 3] = [Self::Launch, Self::DryRun, Self::Cancel];
+    const BUTTONS: [Self; 2] = [Self::Launch, Self::Cancel];
 
     fn neighbour(self, forward: bool) -> Self {
         let at = Self::ORDER.iter().position(|&f| f == self).unwrap_or(0);
@@ -130,7 +129,14 @@ impl Field {
     }
 
     const fn is_button(self) -> bool {
-        matches!(self, Self::Launch | Self::DryRun | Self::Cancel)
+        matches!(self, Self::Launch | Self::Cancel)
+    }
+
+    const fn is_selector(self) -> bool {
+        matches!(
+            self,
+            Self::Agent | Self::Target | Self::Model | Self::Policy
+        )
     }
 
     const fn is_toggle(self) -> bool {
@@ -138,60 +144,23 @@ impl Field {
     }
 }
 
+/// Snapshot of selector values taken when a selector field is locked for editing.
+#[derive(Debug, Clone)]
+struct LockedOptions {
+    agent: ProviderKind,
+    target: Target,
+    model: Option<ModelBucket>,
+    policy: Option<SelectionPolicy>,
+}
+
 /// What a key on the options asks the event loop to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum OptionsEffect {
     None,
     Back,
     Quit,
     Launch,
-    DryRun,
-}
-
-/// What the dry run screen remembers.
-#[derive(Debug, Clone, Default)]
-pub(super) struct DryRunState {
-    /// Name and value of each row, from the plan at the time the screen opened.
-    pub(super) rows: Vec<(String, String)>,
-    pub(super) scroll: usize,
-    /// "Back" is selected instead of "Launch".
-    pub(super) back: bool,
-}
-
-impl DryRunState {
-    pub(super) fn new(rows: Vec<(String, String)>) -> Self {
-        Self {
-            rows,
-            ..Self::default()
-        }
-    }
-
-    /// Handles one key. "Back" and `esc` return to the options.
-    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> OptionsEffect {
-        if is_ctrl_c(code, modifiers) {
-            return OptionsEffect::Quit;
-        }
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return OptionsEffect::None;
-        }
-        let last = self.rows.len().saturating_sub(view::DRY_RUN_ROWS);
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => self.scroll = (self.scroll + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Home => self.scroll = 0,
-            KeyCode::End => self.scroll = last,
-            KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Tab
-            | KeyCode::BackTab
-            | KeyCode::Char('h' | 'l') => self.back = !self.back,
-            KeyCode::Esc | KeyCode::Char('q') => return OptionsEffect::Back,
-            KeyCode::Enter if self.back => return OptionsEffect::Back,
-            KeyCode::Enter => return OptionsEffect::Launch,
-            _ => {}
-        }
-        OptionsEffect::None
-    }
+    Login(AccountId),
 }
 
 /// The choices of one run.
@@ -205,6 +174,7 @@ pub(super) struct OptionsState {
     arguments: TextInput,
     require_quota: bool,
     focus: Field,
+    locked: Option<LockedOptions>,
     help: bool,
     /// Why the last choice could not be carried out.
     notice: Option<String>,
@@ -230,9 +200,79 @@ impl OptionsState {
             arguments: TextInput::default(),
             require_quota: false,
             focus: Field::default(),
+            locked: None,
             help: false,
             notice: None,
         })
+    }
+
+    /// Whether `field` is currently locked for inline cycling.
+    pub(super) fn is_locked(&self, field: Field) -> bool {
+        self.locked.is_some() && self.focus == field
+    }
+
+    /// Labels and active index for the currently locked selector field, if any.
+    pub(super) fn locked_options(&self, data: OptionsData<'_>) -> Option<(Vec<String>, usize)> {
+        self.locked.as_ref()?;
+        match self.focus {
+            Field::Agent => {
+                let agents = data.agents();
+                let cur = agents.iter().position(|a| *a == self.agent).unwrap_or(0);
+                Some((agents.into_iter().map(|a| a.to_string()).collect(), cur))
+            }
+            Field::Target => {
+                let targets = data.targets(self.agent);
+                let cur = targets.iter().position(|t| *t == self.target).unwrap_or(0);
+                let labels = targets
+                    .into_iter()
+                    .map(|t| match t {
+                        Target::Automatic => "automatic".to_owned(),
+                        Target::Account(id) => id.to_string(),
+                        Target::Chain(name) => format!("chain:{name}"),
+                    })
+                    .collect();
+                Some((labels, cur))
+            }
+            Field::Model => {
+                let models = data.models(self.agent, &self.target);
+                let cur = models.iter().position(|m| *m == self.model).unwrap_or(0);
+                let labels = models
+                    .into_iter()
+                    .map(|m| m.map_or_else(|| "default".to_owned(), |b| b.to_string()))
+                    .collect();
+                Some((labels, cur))
+            }
+            Field::Policy => {
+                let policies: Vec<_> = std::iter::once(None)
+                    .chain(SELECTION_POLICIES.map(Some))
+                    .collect();
+                let cur = policies.iter().position(|p| *p == self.policy).unwrap_or(0);
+                let labels = policies
+                    .into_iter()
+                    .map(|p| p.map_or_else(|| "default".to_owned(), |v| v.as_str().to_owned()))
+                    .collect();
+                Some((labels, cur))
+            }
+            _ => None,
+        }
+    }
+
+    /// Account to offer quick login for when an account under the current target needs login.
+    pub(super) fn login_fix_account(&self, data: OptionsData<'_>) -> Option<AccountId> {
+        let needs_login = |id: &AccountId| {
+            data.statuses
+                .status_for(id)
+                .is_some_and(AccountStatus::needs_login)
+        };
+        match &self.target {
+            Target::Account(id) => needs_login(id).then(|| id.clone()),
+            Target::Automatic => data
+                .accounts
+                .iter()
+                .find(|a| a.enabled && a.provider == self.agent && needs_login(&a.id))
+                .map(|a| a.id.clone()),
+            Target::Chain(_) => None,
+        }
     }
 
     /// Aims the run at `account`.
@@ -245,7 +285,7 @@ impl OptionsState {
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
-        self.help || matches!(self.focus, Field::Arguments)
+        self.help || self.locked.is_some() || matches!(self.focus, Field::Arguments)
     }
 
     /// The raw argument string being edited.
@@ -256,15 +296,17 @@ impl OptionsState {
 
     /// Context-sensitive footer key hints for the currently focused field.
     pub(super) fn footer_keys(&self) -> Vec<(&'static str, &'static str)> {
+        if self.locked.is_some() {
+            return vec![("←→", "cycle"), ("enter", "save"), ("esc", "cancel")];
+        }
         if self.focus.is_button() {
             let enter = match self.focus {
                 Field::Launch => "launch",
-                Field::DryRun => "dry run",
                 Field::Cancel => "cancel",
                 _ => "confirm",
             };
             return vec![
-                ("left/right", "button"),
+                ("←→", "button"),
                 ("enter", enter),
                 ("?", "help"),
                 ("esc", "back"),
@@ -272,7 +314,7 @@ impl OptionsState {
         }
         if self.not_applicable(self.focus).is_some() {
             return vec![
-                ("up/down", "move"),
+                ("↑↓", "move"),
                 ("enter", "next"),
                 ("?", "help"),
                 ("esc", "back"),
@@ -281,7 +323,7 @@ impl OptionsState {
         if self.focus == Field::Arguments {
             return vec![
                 ("type", "edit"),
-                ("left/right", "cursor"),
+                ("←→", "cursor"),
                 ("ctrl+u", "clear"),
                 ("enter", "next"),
                 ("esc", "back"),
@@ -289,17 +331,15 @@ impl OptionsState {
         }
         if self.focus.is_toggle() {
             return vec![
-                ("up/down", "move"),
-                ("space", "toggle"),
-                ("enter", "toggle"),
+                ("↑↓", "move"),
+                ("space/enter", "toggle"),
                 ("?", "help"),
                 ("esc", "back"),
             ];
         }
         vec![
-            ("up/down", "move"),
-            ("left/right", "change"),
-            ("enter", "next"),
+            ("↑↓", "move"),
+            ("space/enter", "edit"),
             ("?", "help"),
             ("esc", "back"),
         ]
@@ -382,10 +422,35 @@ impl OptionsState {
                 self.policy = cycled(&policies, &self.policy, forward);
             }
             Field::RequireQuota => self.require_quota = !self.require_quota,
-            Field::Launch | Field::DryRun | Field::Cancel => {
+            Field::Launch | Field::Cancel => {
                 self.focus = self.focus.button_neighbour(forward);
             }
             Field::Arguments => {}
+        }
+    }
+
+    fn handle_locked_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        saved: LockedOptions,
+        data: OptionsData<'_>,
+    ) {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        match code {
+            KeyCode::Left | KeyCode::Char('h' | 'k') | KeyCode::Up => self.change(false, data),
+            KeyCode::Right | KeyCode::Char('l' | 'j') | KeyCode::Down => self.change(true, data),
+            KeyCode::Enter => self.locked = None,
+            KeyCode::Esc => {
+                self.agent = saved.agent;
+                self.target = saved.target;
+                self.model = saved.model;
+                self.policy = saved.policy;
+                self.locked = None;
+            }
+            _ => {}
         }
     }
 
@@ -405,6 +470,10 @@ impl OptionsState {
             }
             return OptionsEffect::None;
         }
+        if let Some(saved) = self.locked.clone() {
+            self.handle_locked_key(code, modifiers, saved, data);
+            return OptionsEffect::None;
+        }
         let typing = self.focus == Field::Arguments;
         if typing {
             if self.arguments.handle_key(code, modifiers) != TextKeyOutcome::Ignored {
@@ -421,6 +490,15 @@ impl OptionsState {
             self.help = true;
             return OptionsEffect::None;
         }
+        if !typing
+            && self.locked.is_none()
+            && (code == KeyCode::Char('L')
+                || (code == KeyCode::Char('l')
+                    && !matches!(self.focus, Field::Launch | Field::Cancel)))
+            && let Some(id) = self.login_fix_account(data)
+        {
+            return OptionsEffect::Login(id);
+        }
         let code = match code {
             KeyCode::Char('j') if !typing => KeyCode::Down,
             KeyCode::Char('k') if !typing => KeyCode::Up,
@@ -434,15 +512,37 @@ impl OptionsState {
             KeyCode::Esc => return OptionsEffect::Back,
             KeyCode::Down | KeyCode::Tab => self.focus = self.focus.neighbour(true),
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.neighbour(false),
-            KeyCode::Left if !typing => self.change(false, data),
-            KeyCode::Right if !typing => self.change(true, data),
-            KeyCode::Char(' ') if !typing && !self.focus.is_button() => self.change(true, data),
+            KeyCode::Left if !typing && self.focus.is_button() => {
+                self.focus = self.focus.button_neighbour(false);
+            }
+            KeyCode::Right if !typing && self.focus.is_button() => {
+                self.focus = self.focus.button_neighbour(true);
+            }
+            KeyCode::Char(' ') if !typing && !self.focus.is_button() => {
+                if self.focus.is_toggle() && self.not_applicable(self.focus).is_none() {
+                    self.require_quota = !self.require_quota;
+                } else if self.focus.is_selector() && self.not_applicable(self.focus).is_none() {
+                    self.locked = Some(LockedOptions {
+                        agent: self.agent,
+                        target: self.target.clone(),
+                        model: self.model.clone(),
+                        policy: self.policy,
+                    });
+                }
+            }
             KeyCode::Enter => match self.focus {
                 Field::Launch => return OptionsEffect::Launch,
-                Field::DryRun => return OptionsEffect::DryRun,
                 Field::Cancel => return OptionsEffect::Back,
                 field if field.is_toggle() && self.not_applicable(field).is_none() => {
-                    self.change(true, data);
+                    self.require_quota = !self.require_quota;
+                }
+                field if field.is_selector() && self.not_applicable(field).is_none() => {
+                    self.locked = Some(LockedOptions {
+                        agent: self.agent,
+                        target: self.target.clone(),
+                        model: self.model.clone(),
+                        policy: self.policy,
+                    });
                 }
                 _ => self.focus = self.focus.neighbour(true),
             },
