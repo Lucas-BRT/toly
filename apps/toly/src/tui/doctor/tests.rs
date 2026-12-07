@@ -75,7 +75,9 @@ fn the_list_follows_the_selection_without_wrapping_and_can_check_again() {
     assert!(shown.contains("> ok account-29"), "{shown}");
     assert!(!shown.contains("account-00"), "{shown}");
     assert_eq!(press(&mut state, KeyCode::Char('r')), DoctorEffect::Check);
-    assert!(screen(&state).contains("Checking..."));
+    let refreshed = screen(&state);
+    assert!(refreshed.contains("refreshing..."), "{refreshed}");
+    assert!(refreshed.contains("> ok account-29"), "{refreshed}");
     assert_eq!(press(&mut state, KeyCode::Esc), DoctorEffect::Back);
 }
 

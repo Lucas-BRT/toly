@@ -20,6 +20,9 @@ use ratatui::backend::Backend;
 use ratatui::layout::Rect;
 use std::time::Duration;
 
+/// Shorter poll interval while a background scan or check is in flight so results land quickly.
+const BACKGROUND_POLL_MS: u64 = 25;
+
 impl Interface {
     /// Draws the open screen and returns how long it may stay as it is.
     pub(in crate::tui::run) fn draw(
@@ -104,7 +107,11 @@ impl Interface {
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
             .area;
-        let idle = Duration::from_millis(EVENT_POLL_MS);
+        let idle = if self.has_background_job() {
+            Duration::from_millis(BACKGROUND_POLL_MS)
+        } else {
+            Duration::from_millis(EVENT_POLL_MS)
+        };
         let wait = Some(self.screen)
             .filter(|&screen| screen == Screen::Home && fits_minimum(area))
             .and_then(|_| home.next_change())

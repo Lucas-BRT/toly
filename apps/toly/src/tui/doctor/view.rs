@@ -4,8 +4,8 @@ use super::{DoctorFocus, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, choice_line, panel, render_footer, render_keys, render_tab_bar, truncate_end,
-    wrapped_line_count,
+    MainTab, choice_line, format_updated_ago, panel, render_footer, render_keys, render_tab_bar,
+    truncate_end, wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -86,7 +86,17 @@ impl DoctorFrame<'_> {
             )
         };
         let findings = self.state.findings.as_deref();
-        let title = findings.map_or_else(|| "Checking...".to_owned(), summary);
+        let title = findings.map_or_else(
+            || "Checking...".to_owned(),
+            |items| match self.state.updated_at {
+                Some(at) => format!(
+                    "{} · {}",
+                    summary(items),
+                    format_updated_ago(at, self.state.refreshing)
+                ),
+                None => summary(items),
+            },
+        );
         frame.render_widget(
             Paragraph::new(Line::styled(title, self.theme.heading())),
             padded(head),

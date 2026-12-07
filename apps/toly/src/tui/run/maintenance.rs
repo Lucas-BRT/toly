@@ -1,6 +1,5 @@
 //! The first run, updates and the check of the installation.
 
-use crate::doctor::{CheckItem, CheckLevel};
 use crate::ops::setup::SetupOperation;
 use crate::tui::launch::flow::take_back;
 use crate::tui::maintenance::MaintenanceStart;
@@ -173,14 +172,14 @@ impl Interface {
     }
 
     pub(in crate::tui::run) fn check(&mut self, host: &mut impl Host) {
-        match host.doctor() {
-            Ok(findings) => self.doctor.show(findings),
-            Err(error) => self.doctor.show(vec![CheckItem {
-                level: CheckLevel::Error,
-                subject: "config".to_owned(),
-                message: format!("The checks could not run: {error:#}"),
-                advice: None,
-            }]),
+        if self.doctor_job.is_some() {
+            return;
         }
+        let job = host.doctor_job();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job().map_err(|error| format!("{error:#}")));
+        });
+        self.doctor_job = Some(rx);
     }
 }

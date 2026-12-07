@@ -12,6 +12,7 @@ use crate::tui::view::{TextInput, TextKeyOutcome, is_ctrl_c};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 pub(in crate::tui) use view::SessionsFrame;
 
@@ -30,13 +31,25 @@ pub(in crate::tui) enum SessionsEffect {
     Launch(Box<(String, RunRequest)>),
 }
 
+/// Background scan lifecycle for the sessions screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScanPhase {
+    /// No cached data yet; showing scanning placeholder.
+    Loading,
+    /// Showing cached data while a fresh background scan runs.
+    Refreshing,
+    /// Up to date with the last completed scan.
+    Ready,
+}
+
 /// Interactive state of the sessions browser screen.
 #[derive(Debug, Clone)]
 pub(in crate::tui) struct SessionsState {
     cwd: PathBuf,
     filter: SessionFilter,
     extra_args: Vec<String>,
-    loading: bool,
+    phase: ScanPhase,
+    updated_at: Option<Instant>,
     report: SessionScanReport,
     cursor: usize,
     searching: bool,
@@ -67,7 +80,8 @@ impl SessionsState {
             cwd,
             filter,
             extra_args,
-            loading: true,
+            phase: ScanPhase::Loading,
+            updated_at: None,
             report: SessionScanReport::default(),
             cursor: 0,
             searching: false,
@@ -86,6 +100,52 @@ impl SessionsState {
         *self = Self::new(cwd, filter, extra_args);
     }
 
+    /// Opens with an in-memory cached report if available, rendering immediately while refreshing.
+    pub(in crate::tui) fn open_cached(
+        &mut self,
+        cwd: PathBuf,
+        filter: SessionFilter,
+        extra_args: Vec<String>,
+        cached: Option<(SessionScanReport, Instant)>,
+    ) {
+        let same_filter = self.filter == filter;
+        let prev_key = same_filter.then(|| self.selected_key()).flatten();
+        *self = Self::new(cwd, filter, extra_args);
+        if let Some((report, at)) = cached {
+            self.phase = ScanPhase::Refreshing;
+            self.updated_at = Some(at);
+            self.report = report;
+            self.restore_selection(prev_key.as_ref());
+        }
+    }
+
+    pub(super) const fn is_loading(&self) -> bool {
+        matches!(self.phase, ScanPhase::Loading)
+    }
+
+    pub(super) const fn is_refreshing(&self) -> bool {
+        matches!(self.phase, ScanPhase::Loading | ScanPhase::Refreshing)
+    }
+
+    fn selected_key(&self) -> Option<(toly_core::AccountId, String)> {
+        self.visible()
+            .get(self.cursor)
+            .map(|item| (item.account_id.clone(), item.session.id.as_str().to_owned()))
+    }
+
+    fn restore_selection(&mut self, prev_key: Option<&(toly_core::AccountId, String)>) {
+        if let Some((acc, sid)) = prev_key
+            && let Some(pos) = self
+                .visible()
+                .iter()
+                .position(|item| &item.account_id == acc && item.session.id.as_str() == sid)
+        {
+            self.cursor = pos;
+            return;
+        }
+        self.clamp_cursor();
+    }
+
     pub(in crate::tui) const fn filter(&self) -> &SessionFilter {
         &self.filter
     }
@@ -95,7 +155,9 @@ impl SessionsState {
     }
 
     pub(in crate::tui) fn set_report(&mut self, report: SessionScanReport) {
-        self.loading = false;
+        let prev_key = self.selected_key();
+        self.phase = ScanPhase::Ready;
+        self.updated_at = Some(Instant::now());
         self.notice = report.warnings.first().map(|first| {
             let extra = report.warnings.len().saturating_sub(1);
             if extra == 0 {
@@ -105,17 +167,21 @@ impl SessionsState {
             }
         });
         self.report = report;
-        self.clamp_cursor();
+        self.restore_selection(prev_key.as_ref());
     }
 
     pub(in crate::tui) fn set_loading(&mut self) {
-        self.loading = true;
+        self.phase = if self.updated_at.is_none() {
+            ScanPhase::Loading
+        } else {
+            ScanPhase::Refreshing
+        };
         self.notice = None;
     }
 
     /// Marks an interrupted scan as finished with a notice instead of hanging in loading state.
     pub(in crate::tui) fn fail_loading(&mut self, message: impl Into<String>) {
-        self.loading = false;
+        self.phase = ScanPhase::Ready;
         self.notice = Some(message.into());
     }
 

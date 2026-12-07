@@ -134,6 +134,12 @@ pub(crate) trait Host {
     /// Returns an error if the configuration cannot be read.
     fn doctor(&mut self) -> Result<Vec<CheckItem>>;
 
+    /// Background check of binaries, profiles, and credential permissions.
+    fn doctor_job(&mut self) -> DoctorJob {
+        let result = self.doctor();
+        Box::new(move || result)
+    }
+
     /// A search for the newest release, to be run away from the interface.
     fn release_check_job(&self) -> ReleaseCheckJob;
 
@@ -231,20 +237,9 @@ pub(crate) trait Host {
     /// Background scan of resumable sessions matching `filter`.
     fn sessions_job(&self, state: &RuntimeState, filter: &SessionFilter) -> SessionsJob;
 
-    /// Collects local telemetry summaries for all accounts, or one named account.
-    fn account_telemetry(&self, account: Option<&AccountId>) -> Vec<AccountTelemetrySummary> {
-        let _ = account;
-        Vec::new()
-    }
-
-    /// Background collection of all accounts' local telemetry summaries.
+    /// Background collection of all accounts' local telemetry summaries and persisted history.
     fn telemetry_job(&self) -> TelemetryJob {
-        Box::new(Vec::new)
-    }
-
-    /// Loads persisted historical telemetry store (`telemetry.json`) for analytics views.
-    fn telemetry_store(&self) -> toly_store::TelemetryStore {
-        toly_store::TelemetryStore::default()
+        Box::new(|| (Vec::new(), toly_store::TelemetryStore::default()))
     }
 }
 
@@ -254,8 +249,12 @@ pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Sen
 /// Background scan of resumable sessions.
 pub(crate) type SessionsJob = Box<dyn FnOnce() -> SessionScanReport + Send>;
 
-/// Background scan of local telemetry summaries.
-pub(crate) type TelemetryJob = Box<dyn FnOnce() -> Vec<AccountTelemetrySummary> + Send>;
+/// Background scan of local telemetry summaries and persisted history store.
+pub(crate) type TelemetryJob =
+    Box<dyn FnOnce() -> (Vec<AccountTelemetrySummary>, toly_store::TelemetryStore) + Send>;
+
+/// Background run of doctor checks.
+pub(crate) type DoctorJob = Box<dyn FnOnce() -> Result<Vec<CheckItem>> + Send>;
 
 /// What the interface shows around its screens. Only a change of routing settings
 /// alters it while it is open.

@@ -838,6 +838,21 @@ pub(super) fn render_footer(
     frame.render_widget(Paragraph::new(Line::from(spans)), footer);
 }
 
+/// Formats how long ago a cached screen result was refreshed, plus a subtle refresh indicator.
+pub(super) fn format_updated_ago(at: std::time::Instant, refreshing: bool) -> String {
+    let secs = at.elapsed().as_secs();
+    let age = if secs < 60 {
+        format!("updated {secs}s ago")
+    } else {
+        format!("updated {}m ago", secs / 60)
+    };
+    if refreshing {
+        format!("{age} · refreshing...")
+    } else {
+        age
+    }
+}
+
 /// Counts how many terminal rows `lines` occupy when word-wrapped at `width` (`Wrap { trim: false }`),
 /// accounting for embedded newline characters inside spans.
 pub(super) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {

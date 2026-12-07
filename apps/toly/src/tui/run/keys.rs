@@ -15,8 +15,8 @@ use crate::tui::maintenance::MaintenanceEffect;
 use crate::tui::options::view::dry_run_rows;
 use crate::tui::options::{DryRunState, OptionsEffect, OptionsState};
 use crate::tui::routing::RoutingEffect;
-use crate::tui::run::Interface;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
+use crate::tui::run::{Interface, sessions_cache_key};
 use crate::tui::sessions::SessionsEffect;
 use crate::tui::settings::SettingsEffect;
 use crate::tui::telemetry::TelemetryEffect;
@@ -257,7 +257,10 @@ impl Interface {
                     directory: Some(self.cwd.clone()),
                     limit_per_account: DEFAULT_SESSION_LIMIT,
                 };
-                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                let key = sessions_cache_key(&filter);
+                let cached = self.sessions_cache.get(&key).cloned();
+                self.sessions
+                    .open_cached(self.cwd.clone(), filter, vec![], cached);
                 self.screen = Screen::Sessions;
                 Step::LoadSessions
             }
@@ -422,7 +425,10 @@ impl Interface {
                     directory: Some(self.cwd.clone()),
                     limit_per_account: DEFAULT_SESSION_LIMIT,
                 };
-                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                let key = sessions_cache_key(&filter);
+                let cached = self.sessions_cache.get(&key).cloned();
+                self.sessions
+                    .open_cached(self.cwd.clone(), filter, vec![], cached);
                 self.screen = Screen::Sessions;
                 Step::LoadSessions
             }

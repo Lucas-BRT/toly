@@ -2,7 +2,7 @@
 
 use super::{TelemetryFocus, TelemetryState, TelemetryViewMode, analytics};
 use crate::tui::theme::Theme;
-use crate::tui::view::{MainTab, panel, render_footer, render_tab_bar};
+use crate::tui::view::{MainTab, format_updated_ago, panel, render_footer, render_tab_bar};
 use chrono::Utc;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -180,14 +180,19 @@ pub(in crate::tui) struct TelemetryFrame<'a> {
 
 impl TelemetryFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
+        let age = match self.state.updated_at {
+            Some(at) => format!(" · {}", format_updated_ago(at, self.state.refreshing)),
+            None if self.state.refreshing => " · loading...".to_owned(),
+            None => String::new(),
+        };
         let (title, count) = match self.state.view {
             TelemetryViewMode::Live => (
                 " Telemetry · live sessions  (v: history) ".to_owned(),
-                format!(" {} accounts ", self.state.summaries.len()),
+                format!(" {} accounts{age} ", self.state.summaries.len()),
             ),
             TelemetryViewMode::Captured => (
                 " Telemetry · history  (v: live sessions) ".to_owned(),
-                format!(" {} sessions ", self.state.store.sessions.len()),
+                format!(" {} sessions{age} ", self.state.store.sessions.len()),
             ),
         };
         let block = panel(title, true, self.theme)

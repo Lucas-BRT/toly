@@ -9,6 +9,7 @@ use crate::ops::sessions::ListedSession;
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::collections::BTreeMap;
+use std::time::Instant;
 use toly_core::{
     AccountId, AccountTelemetrySummary, SessionTelemetrySummary, SessionTurnPoint, TokenUsage,
 };
@@ -54,12 +55,23 @@ pub(in crate::tui) struct TelemetryState {
     pub(in crate::tui::telemetry) store: TelemetryStore,
     pub(in crate::tui::telemetry) autocompact: AutocompactSettings,
     pub(in crate::tui::telemetry) session_states: BTreeMap<AccountId, Vec<(String, SessionState)>>,
+    pub(in crate::tui::telemetry) updated_at: Option<Instant>,
+    pub(in crate::tui::telemetry) refreshing: bool,
     pub(in crate::tui::telemetry) help: bool,
 }
 
 impl TelemetryState {
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
         self.help
+    }
+
+    pub(in crate::tui) fn set_refreshing(&mut self, refreshing: bool) {
+        self.refreshing = refreshing;
+    }
+
+    pub(in crate::tui) fn mark_updated(&mut self, at: Instant) {
+        self.updated_at = Some(at);
+        self.refreshing = false;
     }
 
     /// Updates live session activity states from the background session scanner.

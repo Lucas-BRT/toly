@@ -4,7 +4,8 @@ use super::SessionsState;
 use crate::ops::sessions::ListedSession;
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, padded, panel, render_footer, render_keys, render_tab_bar, scroll_offset, truncate_end,
+    MainTab, format_updated_ago, padded, panel, render_footer, render_keys, render_tab_bar,
+    scroll_offset, truncate_end,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -140,6 +141,12 @@ impl SessionsFrame<'_> {
             format!(" · up to {limit} recent/acct")
         };
         spans.push(Span::styled(cap_label, self.theme.muted()));
+        if let Some(at) = self.state.updated_at {
+            spans.push(Span::styled(
+                format!(" · {}", format_updated_ago(at, self.state.is_refreshing())),
+                self.theme.muted(),
+            ));
+        }
         Line::from(spans)
     }
 
@@ -158,7 +165,7 @@ impl SessionsFrame<'_> {
             ]);
         }
         let recovery = "Session recovery: resumes on the account that owns it";
-        let summary = if self.state.loading {
+        let summary = if self.state.is_loading() {
             recovery.to_owned()
         } else {
             format!("{recovery} · {total} loaded")
@@ -167,7 +174,7 @@ impl SessionsFrame<'_> {
     }
 
     fn render_list(&self, frame: &mut Frame<'_>, area: Rect) {
-        if self.state.loading {
+        if self.state.is_loading() {
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     "Scanning provider profiles for recoverable sessions...",
