@@ -257,7 +257,8 @@ fn a_login_follows_the_recommendation_that_still_has_an_account() {
 }
 
 #[test]
-fn the_fix_is_what_enter_does_when_the_recommended_agent_has_no_account() {
+fn home_picks_ready_account_over_logged_out_and_offers_fix_when_none_ready() {
+    // When another account is ready, Home recommends that ready account.
     let world = World::default()
         .account("claude-work", ProviderKind::Claude)
         .logged_out()
@@ -266,15 +267,35 @@ fn the_fix_is_what_enter_does_when_the_recommended_agent_has_no_account() {
         .route(ProviderKind::Claude, None)
         .route(ProviderKind::Codex, Some("codex-main"));
     let model = world.model();
-    assert_eq!(
-        labels(&model)[..2],
-        ["Log in to claude-work", "Run codex on codex-main"]
-    );
     assert!(model.suggestions.len() <= MAX_SUGGESTIONS);
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
-        HomeEffect::Login("claude-work".parse().expect("id"))
+        HomeEffect::RunOn("codex-main".parse().expect("id"))
     );
+
+    // When NO account is ready, recommendation says "no account ready", Enter logs in,
+    // and the login problem is shown ONCE (problem line only, no duplicate banner/list).
+    let none_ready = World::default()
+        .account("agy-host", ProviderKind::Agy)
+        .logged_out()
+        .account("claude-host", ProviderKind::Claude)
+        .logged_out()
+        .route(ProviderKind::Agy, None)
+        .route(ProviderKind::Claude, None)
+        .model();
+    assert_eq!(
+        press(&mut HomeState::default(), &none_ready, KeyCode::Enter),
+        HomeEffect::Login("agy-host".parse().expect("id"))
+    );
+    let rendered = screen(&HomeState::default(), &none_ready);
+    assert!(rendered.contains("★ RUN no account ready"), "{rendered}");
+    assert!(
+        rendered.contains("! agy-host and 1 more need login  [ > Log in ]"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("logged out."), "{rendered}");
+    assert!(!rendered.contains("Log in to claude-host"), "{rendered}");
+    assert_eq!(rendered.matches("Log in").count(), 1, "{rendered}");
 }
 
 #[test]
@@ -654,22 +675,24 @@ fn urgent_global_alert_beats_ready_to_roll_and_explicit_account_alert_takes_focu
         .route(ProviderKind::Codex, None);
     let model = world.model();
 
-    // Default view on ready recommended account still surfaces the urgent login alert.
+    // Default view on ready recommended account surfaces the single problem line (no Ready to roll
+    // and no duplicate login banner).
     let home = HomeState::default();
     let rendered = screen(&home, &model);
     assert!(
-        rendered.contains("codex-main logged out. One sign-in fixes it."),
-        "urgent login alert must not be shadowed by Ready to roll:\n{rendered}"
+        rendered.contains("! codex-main needs login  [ Log in ]"),
+        "problem line must surface login fix:\n{rendered}"
     );
     assert!(!rendered.contains("Ready to roll."), "{rendered}");
+    assert!(!rendered.contains("codex-main logged out."), "{rendered}");
 
-    // Explicitly moving to cooling agy-lab surfaces agy-lab's own actionable alert.
+    // Explicitly moving to cooling agy-lab keeps its short "cooldown" state under its mascot.
     let mut selected = HomeState::default();
     press_times(&mut selected, &model, KeyCode::Right, 2);
     let rendered_agy = screen(&selected, &model);
     assert!(
-        rendered_agy.contains("Resting — back in 1h00m."),
-        "explicitly selected cooling account should show its own alert:\n{rendered_agy}"
+        rendered_agy.contains("cooldown"),
+        "explicitly selected cooling account should show cooldown state:\n{rendered_agy}"
     );
 }
 
@@ -931,11 +954,10 @@ fn recommended_section_stays_contextual_while_accounts_surfaces_login() {
         .collect();
     assert!(recommended.contains(&"Continue last session"));
     assert!(!recommended.iter().any(|l| l.contains("claude-kauandavi")));
-    assert!(
-        accounts
-            .iter()
-            .any(|l| l.contains("Log in to claude-kauandavi"))
-    );
+    assert!(!accounts.iter().any(|l| l.contains("Log in to")));
+    assert!(entries.iter().any(|e| {
+        e.section == "PROBLEM" && e.action == Action::Login("claude-kauandavi".parse().expect("id"))
+    }));
     assert_eq!(model.herd[0].balloon.as_deref(), Some("Ready to roll."));
     assert_eq!(
         model.herd[1].balloon.as_deref(),

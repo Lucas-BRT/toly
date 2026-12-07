@@ -212,10 +212,22 @@ impl HomeModel {
             .with_aliases(&["metrics", "stats", "cost"]),
         );
         let suggestions = data.suggestions(&readings, &logins);
-        let recommended = suggestions
-            .first()
-            .and_then(|entry| data.account_of(entry))
-            .and_then(|id| herd.iter().position(|member| member.id == id))
+        let recommended = data
+            .routes
+            .iter()
+            .find_map(|route| route.selection.as_ref().ok())
+            .and_then(|sel| herd.iter().position(|member| member.id == sel.account.id))
+            .or_else(|| {
+                herd.iter().position(|member| {
+                    matches!(
+                        readings
+                            .iter()
+                            .find(|r| r.account.id == member.id)
+                            .map(|r| r.health),
+                        Some(AccountHealth::Ready | AccountHealth::Partial)
+                    )
+                })
+            })
             .unwrap_or(0);
         let (alert_level, alert) = data
             .alert_with_level(&readings)
@@ -269,15 +281,20 @@ impl HomeModel {
 }
 
 /// First actionable account problem shown as a single fixable line on Home.
-fn first_problem(readings: &[Reading<'_>]) -> Option<HomeProblem> {
-    if let Some(r) = readings
+pub(in crate::tui::home::model) fn first_problem(readings: &[Reading<'_>]) -> Option<HomeProblem> {
+    let auth: Vec<_> = readings
         .iter()
-        .find(|r| r.health == AccountHealth::AuthRequired)
-    {
+        .filter(|r| r.health == AccountHealth::AuthRequired)
+        .collect();
+    if let Some(first) = auth.first() {
+        let text = match auth.len() {
+            1 => format!("{} needs login", first.account.id),
+            n => format!("{} and {} more need login", first.account.id, n - 1),
+        };
         return Some(HomeProblem {
-            text: format!("{} needs login", r.account.id),
+            text,
             button: "Log in",
-            action: Action::Login(r.account.id.clone()),
+            action: Action::Login(first.account.id.clone()),
         });
     }
     if let Some(r) = readings

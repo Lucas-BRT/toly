@@ -113,10 +113,14 @@ impl HomeFrame<'_> {
         }
     }
 
-    /// The armadillos and the grouped action menu (RECOMMENDED / ACCOUNTS).
+    /// The armadillos and the grouped action menu (RECOMMENDED / PROBLEM / ACCOUNTS).
     fn render_rest(&self, frame: &mut Frame<'_>, area: Rect) {
         let selected = self.state.member(self.model);
-        let banner = self.model.banner(selected, self.state.account.is_some());
+        let raw_banner = self.model.banner(selected, self.state.account.is_some());
+        // Avoid repeating a problem alert in the top banner when the dedicated problem line
+        // already displays it below the mascots.
+        let banner = raw_banner
+            .filter(|(level, _)| !(self.model.problem.is_some() && *level >= AlertLevel::Warn));
         let alert_rows = u16::from(banner.is_some());
         let sprites_rows = if self.model.herd.is_empty() {
             0
@@ -167,14 +171,14 @@ impl HomeFrame<'_> {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut selected_row = 0usize;
 
-        // 1. Highlighted recommendation line (`★ RUN <id> · <quota>`).
-        lines.push(self.recommendation_line(selected, entries.first().copied(), list_width));
-
-        // 2. Inline primary actions (`[ Run ]  [ Continue last ]  [ Options… ]`).
+        // 1. Highlighted recommendation line (`★ RUN <id> · <quota>` or `no account ready`).
         let primary_count = entries
             .iter()
             .take_while(|e| e.section == "RECOMMENDED")
             .count();
+        lines.push(self.recommendation_line(selected, primary_count > 0, list_width));
+
+        // 2. Inline primary actions (`[ Run ]  [ Continue last ]  [ Options… ]`).
         if primary_count > 0 {
             if self.state.selected < primary_count {
                 selected_row = lines.len();
@@ -182,14 +186,13 @@ impl HomeFrame<'_> {
             lines.push(self.inline_primary_buttons(&entries[..primary_count]));
         }
 
-        // 3. Single problem line with inline fix button (when any account needs attention).
+        // 3. Single problem line with inline fix button (shown once here, never duplicated).
         let mut skip_index: Option<usize> = None;
         if let Some(problem) = &self.model.problem {
             let matching_idx = entries
                 .iter()
                 .enumerate()
-                .skip(primary_count)
-                .find(|(_, e)| e.action == problem.action)
+                .find(|(_, e)| e.section == "PROBLEM")
                 .map(|(i, _)| i);
             let is_sel = matching_idx.is_some_and(|i| i == self.state.selected);
             if is_sel {
@@ -202,7 +205,7 @@ impl HomeFrame<'_> {
         // 4. Compact remaining ACCOUNTS actions below.
         let mut printed_accounts_hdr = false;
         for (index, entry) in entries.iter().enumerate().skip(primary_count) {
-            if skip_index == Some(index) {
+            if skip_index == Some(index) || entry.section == "PROBLEM" {
                 continue;
             }
             if !printed_accounts_hdr {
@@ -241,39 +244,39 @@ impl HomeFrame<'_> {
     fn recommendation_line(
         &self,
         selected: usize,
-        primary: Option<&Entry>,
+        has_run_action: bool,
         width: usize,
     ) -> Line<'static> {
         let Some(member) = self.model.herd.get(selected) else {
             return Line::raw("");
         };
-        let is_login = primary.is_some_and(|e| matches!(e.action, Action::Login(_)));
-        let (glyph, verb, badge_style) = if is_login {
-            (
-                "!",
-                "LOG IN",
-                self.theme.warn().add_modifier(Modifier::BOLD),
-            )
-        } else {
-            ("★", "RUN", self.theme.leaf().add_modifier(Modifier::BOLD))
-        };
-        let detail = member
-            .detail_extra
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(member.state);
         let total_pages = herd::pages(self.model.herd.len());
         let page_tag = if total_pages > 1 {
             format!(" [{}/{}]", self.state.scroll.page() + 1, total_pages)
         } else {
             String::new()
         };
-        let prefix = format!("  {glyph} {verb} {} · ", member.id);
+        if !has_run_action {
+            let mut spans = vec![
+                Span::styled("  ★ RUN ", self.theme.muted().add_modifier(Modifier::BOLD)),
+                Span::styled("no account ready", self.theme.muted()),
+            ];
+            if !page_tag.is_empty() {
+                spans.push(Span::styled(page_tag, self.theme.muted()));
+            }
+            return Line::from(spans);
+        }
+        let detail = member
+            .detail_extra
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(member.state);
+        let prefix = format!("  ★ RUN {} · ", member.id);
         let detail_room = width
             .saturating_sub(prefix.chars().count() + page_tag.chars().count())
             .max(8);
         let mut spans = vec![
-            Span::styled(format!("  {glyph} {verb} "), badge_style),
+            Span::styled("  ★ RUN ", self.theme.leaf().add_modifier(Modifier::BOLD)),
             Span::styled(
                 member.id.to_string(),
                 self.theme.ink().add_modifier(Modifier::BOLD),

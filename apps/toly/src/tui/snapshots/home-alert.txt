@@ -1,7 +1,6 @@
 ╭ toly ────────────────────────────────────────── 1 of 2 ready · 1 needs login ╮
 │ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
 │──────────────────────────────────────────────────────────────────────────────│
-│                ! codex-main logged out. One sign-in fixes it.                │
 │                             ▄▄▀▜▛▀▜█▄                                        │
 │                           █▄█▐█▌▐█▌███▄     ▄▀▜▜▀▄                           │
 │                         ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀█▌▌███                          │
@@ -13,6 +12,7 @@
 │        [ > Run ]  [ Continue last ]  [ Options… ]                            │
 │        ! codex-main needs login  [ Log in ]                                  │
 │        ACCOUNTS                                                              │
+│        Account details               quotas, login, profile                  │
 │        Add account                   new isolated profile                    │
 │        Import installed CLIs         copy existing CLI logins                │
 │        Probe quotas                  checked 12m ago                         │

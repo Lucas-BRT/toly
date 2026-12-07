@@ -2,9 +2,9 @@
 
 use crate::run::agents::AgentRoute;
 use crate::tui::QUOTA_LOW_PERCENT;
-use crate::tui::home::model::JUST_CONNECTED;
-use crate::tui::home::model::login_entry;
-use crate::tui::home::model::{Action, AlertLevel, Entry, HomeData, Member, Reading};
+use crate::tui::home::model::{
+    Action, AlertLevel, Entry, HomeData, JUST_CONNECTED, Member, Reading, first_problem,
+};
 use crate::tui::quota::all_buckets_left;
 use toly_core::{
     AccountConfig, AccountHealth, AccountId, AccountStatus, ModelBucket, StatusLookup,
@@ -208,49 +208,79 @@ impl<'a> HomeData<'a> {
         recommended_route: Option<&AgentRoute>,
     ) -> Vec<Entry> {
         let id = reading.account.id.clone();
-        let first = if let Some(route) = recommended_route {
-            self.run_entry(route)
-        } else if reading.health == AccountHealth::AuthRequired {
-            login_entry(id.clone())
-        } else {
-            Entry::new(
-                format!("Run {} on {id}", reading.account.provider),
-                "this account only",
-                Action::RunOn(id.clone()),
-            )
-        }
-        .in_section("RECOMMENDED");
-        let mut actions = vec![
-            first,
-            Entry::new(
-                "Continue last session",
-                "this account in current folder",
-                Action::ResumeLast(id.clone()),
-            )
-            .in_section("RECOMMENDED"),
-            Entry::new(
-                "Run with options…",
-                "model, policy, dry run",
-                Action::Options(id.clone()),
-            )
-            .in_section("RECOMMENDED"),
-        ];
-        let other_login = readings
-            .iter()
-            .find(|other| other.health == AccountHealth::AuthRequired && other.account.id != id);
-        if let Some(other) = other_login {
-            actions.push(login_entry(other.account.id.clone()).in_section("ACCOUNTS"));
-        } else {
+        let runnable = matches!(
+            reading.health,
+            AccountHealth::Ready | AccountHealth::Partial | AccountHealth::Unknown
+        );
+        let mut actions = Vec::new();
+        if let Some(route) = recommended_route {
+            actions.push(self.run_entry(route).in_section("RECOMMENDED"));
             actions.push(
                 Entry::new(
-                    "Account details",
-                    "quotas, login, profile",
-                    Action::Accounts(Some(id)),
+                    "Continue last session",
+                    "this account in current folder",
+                    Action::ResumeLast(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+        } else if runnable {
+            actions.push(
+                Entry::new(
+                    format!("Run {} on {id}", reading.account.provider),
+                    "this account only",
+                    Action::RunOn(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Continue last session",
+                    "this account in current folder",
+                    Action::ResumeLast(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
+                )
+                .in_section("RECOMMENDED"),
+            );
+        }
+
+        // Single problem entry (rendered on the dedicated problem line with its inline button).
+        if let Some(problem) = first_problem(readings) {
+            actions.push(Entry::new("Fix problem", "", problem.action).in_section("PROBLEM"));
+        }
+
+        if !runnable && recommended_route.is_none() {
+            actions.push(
+                Entry::new(
+                    "Run with options…",
+                    "model, policy, dry run",
+                    Action::Options(id.clone()),
                 )
                 .in_section("ACCOUNTS"),
             );
         }
+
         actions.extend([
+            Entry::new(
+                "Account details",
+                "quotas, login, profile",
+                Action::Accounts(Some(id)),
+            )
+            .in_section("ACCOUNTS"),
             Entry::new("Add account", "new isolated profile", Action::Add).in_section("ACCOUNTS"),
             Entry::new(
                 "Import installed CLIs",
