@@ -370,6 +370,7 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
     assert!(dry.status.success());
     let dry_out = String::from_utf8_lossy(&dry.stdout);
     assert!(dry_out.contains("[dry-run] shell:"));
+    assert!(dry_out.contains("[dry-run] systemd:"));
     assert!(dry_out.contains("[dry-run] binary:"));
     assert!(fake_bin.exists());
 

@@ -321,7 +321,8 @@ fn settings_updates_tab_checks_release_and_launches_update() {
         latest: "v9.0.0".to_owned(),
         is_newer: true,
     }));
-    // Right selects [ Install v9.0.0 ] button, Enter triggers Step::Update.
+    // Enter opens inline confirmation starting on Cancel; Right moves to Install v9.0.0.
+    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
     assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),

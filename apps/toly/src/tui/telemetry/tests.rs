@@ -203,6 +203,112 @@ fn side_panel_lines_render_compact_summary() {
     assert!(joined.contains("reported $0.420"), "{joined}");
 }
 
+#[test]
+fn usage_handles_empty_single_day_and_negative_savings() {
+    use toly_core::AutocompactMode;
+    use toly_store::CompactionEventRecord;
+
+    let now = Utc::now();
+    // 1. Empty store across Today and All renders cleanly without panics or NaN.
+    let mut state = TelemetryState::default();
+    for period in UsagePeriod::ALL {
+        state.period = period;
+        let rendered = screen(&state, &[], now);
+        assert!(rendered.contains("SPEND"), "{rendered}");
+        assert!(rendered.contains("$0.00"), "{rendered}");
+        assert!(!rendered.contains("NaN"), "{rendered}");
+        assert!(!rendered.contains("+-"), "{rendered}");
+    }
+
+    // 2. Single day + negative compaction delta renders cleanly without panics or garbage.
+    let mut store = TelemetryStore::default();
+    let acc: AccountId = "claude-work".parse().expect("id");
+    store.record_accounts(&sample_summaries(now), now);
+    store.compaction_events.push(CompactionEventRecord {
+        timestamp: now - Duration::minutes(6),
+        account_id: acc,
+        provider: ProviderKind::Claude,
+        model: Some("claude-sonnet-5-5".to_owned()),
+        session_id: "ses_abc123".to_owned(),
+        mode: AutocompactMode::Adaptive,
+        context_tokens: 60_000,
+        context_window: Some(200_000),
+        decision: "triggered".to_owned(),
+        expected_delta_units: -5_000.0,
+        estimated_savings_usd: Some(-0.25),
+        external_triggered: true,
+        break_even_turns: None,
+        cache_cold: false,
+    });
+    state.period = UsagePeriod::Today;
+    state.set_store(store);
+
+    let rendered = screen(&state, &[], now);
+    assert!(rendered.contains("claude-work"), "{rendered}");
+    assert!(rendered.contains("$0.42"), "{rendered}");
+    assert!(!rendered.contains("NaN"), "{rendered}");
+    assert!(!rendered.contains("+-"), "{rendered}");
+}
+
+#[test]
+fn usage_detail_shows_active_and_recent_session_badges() {
+    use crate::ops::sessions::ListedSession;
+    use toly_providers::ProviderSession;
+
+    let now = Utc::now();
+    let acc: AccountId = "claude-work".parse().expect("id");
+    let mut summaries = sample_summaries(now);
+    let usage = summaries[0].usage;
+    let latest_context = summaries[0].latest_context;
+    summaries[0].recent_sessions.push(SessionTelemetrySummary {
+        session_id: "ses_recent99".to_owned(),
+        model: Some("claude-opus-5-5".to_owned()),
+        last_activity: Some(now - Duration::minutes(3)),
+        turns: 2,
+        usage,
+        latest_context,
+        avg_ttft_ms: Some(900),
+        reported_cost_usd: Some(0.20),
+        native_compactions: Vec::new(),
+        turn_history: Vec::new(),
+        ..SessionTelemetrySummary::default()
+    });
+
+    let mut state = TelemetryState::default();
+    state.set_summaries(summaries, None);
+    state.set_session_states(&[
+        ListedSession {
+            account_id: acc.clone(),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "ses_abc123".parse().expect("sid"),
+                title: None,
+                directory: None,
+                updated_at: now - Duration::minutes(1),
+                state: SessionState::Active,
+            },
+            account_active_pids: 1,
+        },
+        ListedSession {
+            account_id: acc,
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "ses_recent99".parse().expect("sid"),
+                title: None,
+                directory: None,
+                updated_at: now - Duration::minutes(3),
+                state: SessionState::LikelyActive,
+            },
+            account_active_pids: 1,
+        },
+    ]);
+
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    let detail = screen(&state, &[], now);
+    assert!(detail.contains("● claude-sonnet-5-5"), "{detail}");
+    assert!(detail.contains("◐ claude-opus-5-5"), "{detail}");
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 

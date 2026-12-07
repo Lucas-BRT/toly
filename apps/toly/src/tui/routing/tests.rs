@@ -129,6 +129,43 @@ fn routing_shows_tab_bar_project_global_live_queue_and_inline_chains() {
 }
 
 #[test]
+fn the_settings_show_each_value_and_where_the_policy_comes_from() {
+    // 1. Inherited from global (no project policy override): names global policy and .toly.toml.
+    let inherited = screen(&opened());
+    for expected in [
+        "PROJECT (this folder) ~/Projects/demo",
+        "writes .toly.toml: ~/Projects/demo/.toly.toml",
+        "> policy ‹ inherit (most-quota) ›",
+        "chain ‹ coding ›",
+        "GLOBAL (every project · config.toml)",
+        "global policy ‹ most-quota ›",
+        "prefer claude ‹ work ›",
+    ] {
+        assert!(
+            inherited.contains(expected),
+            "no `{expected}` in:\n{inherited}"
+        );
+    }
+
+    // 2. Explicit project override with new .toly.toml: distinguishes project vs global policy.
+    let mut overridden = view();
+    overridden.file_exists = false;
+    overridden.project_policy = Some(SelectionPolicy::Priority);
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(overridden);
+    let shown = screen(&state);
+    for expected in [
+        "creates .toly.toml: ~/Projects/demo/.toly.toml",
+        "> policy ‹ priority ›",
+        "GLOBAL (every project · config.toml)",
+        "global policy ‹ most-quota ›",
+    ] {
+        assert!(shown.contains(expected), "no `{expected}` in:\n{shown}");
+    }
+}
+
+#[test]
 fn lock_to_edit_selector_requires_enter_and_restores_on_esc() {
     let mut state = opened();
     // Unlocked right arrow does NOT mutate the selector.

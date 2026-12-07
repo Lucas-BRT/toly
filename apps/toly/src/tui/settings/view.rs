@@ -99,6 +99,9 @@ impl SettingsFrame<'_> {
                 ("enter", "confirm"),
                 ("esc", "discard"),
             ],
+            SettingsOverlay::UpdateConfirm { .. } => {
+                &[("←→", "choose"), ("enter", "confirm"), ("esc", "cancel")]
+            }
             _ => match self.state.pane {
                 SettingsPane::Categories => &[
                     ("↑↓", "category"),
@@ -127,7 +130,8 @@ impl SettingsFrame<'_> {
             }
             SettingsOverlay::None
             | SettingsOverlay::Locked(_)
-            | SettingsOverlay::CalibrationInline(_) => {}
+            | SettingsOverlay::CalibrationInline(_)
+            | SettingsOverlay::UpdateConfirm { .. } => {}
         }
     }
 
@@ -291,6 +295,28 @@ impl SettingsFrame<'_> {
                 let opt_rows = wrapped_rows(&opts, list_width);
                 rendered.push((opts, opt_rows));
             }
+            if setting == Setting::UpdatesActionsRow
+                && let SettingsOverlay::UpdateConfirm { tag, confirm } = &self.state.overlay
+            {
+                let cancel_span = if *confirm {
+                    Span::styled("[ Cancel ]", self.theme.muted())
+                } else {
+                    Span::styled("[ > Cancel ]", self.theme.selected())
+                };
+                let install_span = if *confirm {
+                    Span::styled(format!("[ > Install {tag} ]"), self.theme.selected())
+                } else {
+                    Span::styled(format!("[ Install {tag} ]"), self.theme.accent())
+                };
+                let confirm_line = Line::from(vec![
+                    Span::styled(format!("  Update to {tag}?  "), self.theme.heading()),
+                    cancel_span,
+                    Span::raw("  "),
+                    install_span,
+                ]);
+                let c_rows = wrapped_rows(&confirm_line, list_width);
+                rendered.push((confirm_line, c_rows));
+            }
             if setting == Setting::ProviderUpdatesRow {
                 let note = Line::styled(
                     "  Uninstall: CLI only — run `toly uninstall` in your shell.",
@@ -344,7 +370,7 @@ impl SettingsFrame<'_> {
                             if target.has_builtin_updater() {
                                 "built-in updater".to_owned()
                             } else {
-                                "external / manual".to_owned()
+                                "package manager / manual".to_owned()
                             }
                         });
                         push(Line::styled(
@@ -354,7 +380,7 @@ impl SettingsFrame<'_> {
                     }
                 }
             }
-            Setting::BackgroundTimerRow => {
+            Setting::BackgroundTimerInterval => {
                 let status = self.state.maintenance.setup.as_ref().map_or_else(
                     || "not inspected yet".to_owned(),
                     crate::ops::setup::SetupStatus::timer_summary,
@@ -424,7 +450,9 @@ impl SettingsFrame<'_> {
                 self.render_button_row(&["Update all"], selected, active)
             }
             Setting::BackgroundTimerRow => {
-                self.render_button_row(&["Install timer (15m)", "Enable timer"], selected, active)
+                let mins = self.state.maintenance.selected_timer_minutes();
+                let install = format!("Install timer ({mins}m)");
+                self.render_button_row(&[&install, "Enable timer"], selected, active)
             }
             Setting::BackgroundShellRow => self.render_button_row(
                 &["Install wrappers", "Install completion"],

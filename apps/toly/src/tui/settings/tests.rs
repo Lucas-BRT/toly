@@ -641,6 +641,7 @@ proptest::proptest! {
         let expected_marker = match &state.overlay {
             SettingsOverlay::Help => "Keys",
             SettingsOverlay::CalibrationInline(_) => "CALIBRATE (",
+            SettingsOverlay::UpdateConfirm { .. } => "Update to",
             SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
             _ => state.tab.name(),
         };
@@ -1172,4 +1173,173 @@ fn update_channel_toggles_between_stable_and_preview() {
     );
     change.apply(&mut config);
     assert_eq!(config.update_channel, toly_store::UpdateChannel::Preview);
+}
+
+#[test]
+fn nothing_is_looked_for_until_asked_and_only_once_at_a_time() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    shows(&state, &["not checked yet", "[ Check now ]"]);
+
+    // First Enter asks to check for releases and switches to Checking...
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::CheckRelease
+    );
+    shows(&state, &["checking releases...", "[ Checking... ]"]);
+
+    // Pressing Enter again while a check is in flight does not start a second check.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+}
+
+#[test]
+fn updating_is_offered_only_for_a_newer_release() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: format!("v{}", env!("CARGO_PKG_VERSION")),
+        is_newer: false,
+    }));
+    let up_to_date = screen(&state);
+    assert!(up_to_date.contains("up to date"), "{up_to_date}");
+    assert!(up_to_date.contains("[ Check now ]"), "{up_to_date}");
+    assert!(!up_to_date.contains("Install v"), "{up_to_date}");
+
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: "v9.0.0".to_owned(),
+        is_newer: true,
+    }));
+    shows(&state, &["v9.0.0 available", "[ Install v9.0.0 ]"]);
+}
+
+#[test]
+fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: "v9.2.0".to_owned(),
+        is_newer: true,
+    }));
+
+    // Enter on [ Install v9.2.0 ] opens inline confirmation starting on Cancel.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(
+        &state,
+        &["Update to v9.2.0?", "[ > Cancel ]", "[ Install v9.2.0 ]"],
+    );
+
+    // Enter immediately cancels without updating.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+
+    // Re-open, move to Install, and confirm: installs the exact tag that was shown.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Right);
+    shows(
+        &state,
+        &["Update to v9.2.0?", "[ Cancel ]", "[ > Install v9.2.0 ]"],
+    );
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::UpdateToly("v9.2.0".to_owned())
+    );
+}
+
+#[test]
+fn provider_cli_updates_lists_updatable_and_package_manager_agents() {
+    use crate::ops::providers::ProviderUpdateTarget;
+    use std::path::PathBuf;
+    use toly_core::ProviderKind;
+
+    let mut state = opened();
+    state.set_provider_targets(vec![
+        ProviderUpdateTarget {
+            provider: ProviderKind::Claude,
+            binary_path: PathBuf::from("/usr/local/bin/claude"),
+            update_args: Some(vec!["update".to_owned()]),
+        },
+        ProviderUpdateTarget {
+            provider: ProviderKind::Codex,
+            binary_path: PathBuf::from("/usr/local/bin/codex"),
+            update_args: None,
+        },
+    ]);
+    go_tab(&mut state, Tab::Updates);
+
+    shows(
+        &state,
+        &[
+            "PROVIDER CLIS",
+            "claude /usr/local/bin/claude update",
+            "codex package manager / manual",
+            "[ Update all ]",
+        ],
+    );
+
+    // Row 3 is ProviderUpdatesRow; Enter triggers UpdateProviders.
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::UpdateProviders
+    );
+}
+
+#[test]
+fn background_tab_configures_timer_interval_and_shell_integrations() {
+    use crate::minutes::Minutes;
+    use crate::ops::setup::{SetupOperation, SetupStatus, TimerState};
+
+    let mut state = opened();
+    state.set_setup_status(SetupStatus {
+        systemd_installed: true,
+        systemd_interval: Some(Minutes::declared(15)),
+        timer_state: TimerState::Active,
+        shell_installed: vec![],
+        completion_installed: vec![],
+    });
+    go_tab(&mut state, Tab::Background);
+    shows(
+        &state,
+        &[
+            "PROBE TIMER",
+            "Timer: active (every 15 min)",
+            "> Timer interval ‹ 15m ›",
+            "[ Install timer (15m) ] [ Enable timer ]",
+            "SHELL INTEGRATION",
+            "[ Install wrappers ] [ Install completion ]",
+        ],
+    );
+
+    // Lock Timer interval, step right from 15m -> 30m, and save.
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["Timer interval ‹ 30m ›", "Install timer (30m)"]);
+
+    // Move to BackgroundTimerRow -> Install timer (30m), then Enable timer.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallTimer(Minutes::declared(30)))
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::EnableTimer)
+    );
+
+    // Move to BackgroundShellRow -> Install wrappers, then Install completion.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallShell)
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
+    );
 }

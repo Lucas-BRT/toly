@@ -454,11 +454,31 @@ pub(super) enum ReleaseStatus {
 }
 
 /// Maintenance status hydrated into Settings (Updates and Background categories).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct MaintenanceInfo {
     pub(super) release: ReleaseStatus,
     pub(super) providers: Vec<ProviderUpdateTarget>,
     pub(super) setup: Option<SetupStatus>,
+    /// Index into [`TIMER_INTERVAL_PRESETS`] for background probe timer installation.
+    pub(super) timer_preset_idx: usize,
+}
+
+impl Default for MaintenanceInfo {
+    fn default() -> Self {
+        Self {
+            release: ReleaseStatus::default(),
+            providers: Vec::new(),
+            setup: None,
+            timer_preset_idx: DEFAULT_TIMER_PRESET_IDX,
+        }
+    }
+}
+
+impl MaintenanceInfo {
+    pub(super) fn selected_timer_minutes(&self) -> crate::minutes::Minutes {
+        let last = TIMER_INTERVAL_PRESETS.len().saturating_sub(1);
+        TIMER_INTERVAL_PRESETS[self.timer_preset_idx.min(last)]
+    }
 }
 
 /// A settings category in the left-hand sidebar.
@@ -541,7 +561,11 @@ impl Tab {
                 Setting::UpdateChannel,
                 Setting::ProviderUpdatesRow,
             ],
-            Self::Background => vec![Setting::BackgroundTimerRow, Setting::BackgroundShellRow],
+            Self::Background => vec![
+                Setting::BackgroundTimerInterval,
+                Setting::BackgroundTimerRow,
+                Setting::BackgroundShellRow,
+            ],
             Self::Advanced => {
                 let mut rows = vec![
                     Setting::StatuslineCompactDiagnostics,
@@ -651,6 +675,7 @@ pub(super) enum Setting {
     UpdateChannel,
     UpdatesActionsRow,
     ProviderUpdatesRow,
+    BackgroundTimerInterval,
     BackgroundTimerRow,
     BackgroundShellRow,
     RoutingOpenRow,
@@ -724,7 +749,7 @@ impl Setting {
             Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
             Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
             Self::ProviderUpdatesRow => "PROVIDER CLIS",
-            Self::BackgroundTimerRow => "PROBE TIMER",
+            Self::BackgroundTimerInterval | Self::BackgroundTimerRow => "PROBE TIMER",
             Self::BackgroundShellRow => "SHELL INTEGRATION",
             Self::StatuslineCompactDiagnostics
             | Self::StatuslineCompactSavings
@@ -822,6 +847,7 @@ impl Setting {
             | Self::BackgroundTimerRow
             | Self::BackgroundShellRow
             | Self::RoutingOpenRow => String::new(),
+            Self::BackgroundTimerInterval => "Timer interval".to_owned(),
             Self::AutocompactHideDefer => "Hide defer advice".to_owned(),
             Self::AutocompactProvider(provider) | Self::Interval(provider) => {
                 format!("{provider}")
@@ -1042,6 +1068,9 @@ impl Setting {
                 "Check for newer toly releases or install an available update."
             }
             Self::ProviderUpdatesRow => "Run built-in self-updaters for installed provider CLIs.",
+            Self::BackgroundTimerInterval => {
+                "How often the systemd user timer probes account quotas in the background."
+            }
             Self::BackgroundTimerRow => {
                 "Install or enable the systemd user timer that probes quotas in the background."
             }
@@ -1088,6 +1117,7 @@ impl Setting {
             | Self::PrivacyActionsRow
             | Self::UpdatesActionsRow
             | Self::ProviderUpdatesRow
+            | Self::BackgroundTimerInterval
             | Self::BackgroundTimerRow
             | Self::BackgroundShellRow
             | Self::RoutingOpenRow
@@ -1767,6 +1797,10 @@ pub(super) enum SettingsOverlay {
     Help,
     PrivacyInfo,
     CalibrationInline(CalibrationPreviewState),
+    UpdateConfirm {
+        tag: String,
+        confirm: bool,
+    },
     Locked(LockedSelector),
 }
 
@@ -1826,6 +1860,11 @@ impl SettingsState {
     }
 
     pub(in crate::tui) fn set_setup_status(&mut self, status: SetupStatus) {
+        if let Some(mins) = status.systemd_interval
+            && let Some(pos) = TIMER_INTERVAL_PRESETS.iter().position(|&p| p == mins)
+        {
+            self.maintenance.timer_preset_idx = pos;
+        }
         self.maintenance.setup = Some(status);
     }
 
@@ -1931,6 +1970,19 @@ impl SettingsState {
     }
 
     fn choices_for(&self, setting: Setting, now: &Preferences) -> Vec<Choice> {
+        if setting == Setting::BackgroundTimerInterval {
+            return TIMER_INTERVAL_PRESETS
+                .iter()
+                .enumerate()
+                .map(|(idx, &mins)| {
+                    (
+                        format!("{mins}m"),
+                        PreferenceChange::Mouse(false),
+                        idx == self.maintenance.timer_preset_idx,
+                    )
+                })
+                .collect();
+        }
         if Self::is_model_setting(setting) {
             let key = self.selected_model_key(now);
             model_choices(setting, now, &key)
@@ -1996,6 +2048,36 @@ impl SettingsState {
         SettingsEffect::None
     }
 
+    fn handle_update_confirm_key(&mut self, code: KeyCode) -> SettingsEffect {
+        let SettingsOverlay::UpdateConfirm { tag, confirm } = &mut self.overlay else {
+            return SettingsEffect::None;
+        };
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.overlay = SettingsOverlay::None;
+            }
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Char('h' | 'l' | 'j' | 'k')
+            | KeyCode::Tab
+            | KeyCode::BackTab => {
+                *confirm = !*confirm;
+            }
+            KeyCode::Enter => {
+                let confirmed = *confirm;
+                let chosen_tag = tag.clone();
+                self.overlay = SettingsOverlay::None;
+                if confirmed {
+                    return SettingsEffect::UpdateToly(chosen_tag);
+                }
+            }
+            _ => {}
+        }
+        SettingsEffect::None
+    }
+
     fn handle_locked_key(&mut self, code: KeyCode) -> SettingsEffect {
         let SettingsOverlay::Locked(locked) = &mut self.overlay else {
             return SettingsEffect::None;
@@ -2014,6 +2096,12 @@ impl SettingsState {
                 let cursor = locked.cursor;
                 if setting == Setting::ModelSelect {
                     self.model_cursor = cursor;
+                    self.overlay = SettingsOverlay::None;
+                    return SettingsEffect::None;
+                }
+                if setting == Setting::BackgroundTimerInterval {
+                    let last = TIMER_INTERVAL_PRESETS.len().saturating_sub(1);
+                    self.maintenance.timer_preset_idx = cursor.min(last);
                     self.overlay = SettingsOverlay::None;
                     return SettingsEffect::None;
                 }
@@ -2057,6 +2145,9 @@ impl SettingsState {
             }
             SettingsOverlay::CalibrationInline(_) => {
                 return self.handle_calibration_preview_key(code);
+            }
+            SettingsOverlay::UpdateConfirm { .. } => {
+                return self.handle_update_confirm_key(code);
             }
             SettingsOverlay::Locked(_) => return self.handle_locked_key(code),
             SettingsOverlay::None => {}
@@ -2196,17 +2287,23 @@ impl SettingsState {
             }
             (Setting::PrivacyActionsRow, _) => SettingsEffect::OpenTelemetry,
             (Setting::RoutingOpenRow, _) => SettingsEffect::OpenRouting,
-            (Setting::UpdatesActionsRow, _) => {
-                if let ReleaseStatus::Available(tag) = &self.maintenance.release {
-                    SettingsEffect::UpdateToly(tag.clone())
-                } else {
+            (Setting::UpdatesActionsRow, _) => match &self.maintenance.release {
+                ReleaseStatus::Checking => SettingsEffect::None,
+                ReleaseStatus::Available(tag) => {
+                    self.overlay = SettingsOverlay::UpdateConfirm {
+                        tag: tag.clone(),
+                        confirm: false,
+                    };
+                    SettingsEffect::None
+                }
+                ReleaseStatus::Idle | ReleaseStatus::UpToDate | ReleaseStatus::Failed(_) => {
                     self.maintenance.release = ReleaseStatus::Checking;
                     SettingsEffect::CheckRelease
                 }
-            }
+            },
             (Setting::ProviderUpdatesRow, _) => SettingsEffect::UpdateProviders,
             (Setting::BackgroundTimerRow, 0) => {
-                let mins = TIMER_INTERVAL_PRESETS[DEFAULT_TIMER_PRESET_IDX];
+                let mins = self.maintenance.selected_timer_minutes();
                 SettingsEffect::ApplySetup(SetupOperation::InstallTimer(mins))
             }
             (Setting::BackgroundTimerRow, _) => {
