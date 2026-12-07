@@ -309,6 +309,44 @@ fn usage_detail_shows_active_and_recent_session_badges() {
     assert!(detail.contains("◐ claude-opus-5-5"), "{detail}");
 }
 
+#[test]
+fn usage_cards_render_four_complete_bordered_boxes_with_all_corners() {
+    let now = Utc::now();
+    let mut state = TelemetryState::default();
+    state.set_summaries(sample_summaries(now), None);
+    let statuses = sample_statuses(now);
+    let theme = Theme::default();
+    let rows = rows_drawn(|frame| {
+        TelemetryFrame {
+            state: &state,
+            statuses: &statuses,
+            now,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    let joined = rows.join("\n");
+    let top_row = rows
+        .iter()
+        .find(|line| line.matches('╭').count() == 4)
+        .unwrap_or_else(|| panic!("expected 4 card top-left corners (╭) in:\n{joined}"));
+    assert_eq!(top_row.matches('╮').count(), 4, "top row:\n{top_row}");
+    assert!(
+        !top_row.contains('┐'),
+        "broken half-border corner:\n{top_row}"
+    );
+
+    let bottom_row = rows
+        .iter()
+        .find(|line| line.matches('╰').count() == 4)
+        .unwrap_or_else(|| panic!("expected 4 card bottom-left corners (╰) in:\n{joined}"));
+    assert_eq!(
+        bottom_row.matches('╯').count(),
+        4,
+        "bottom row:\n{bottom_row}"
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 

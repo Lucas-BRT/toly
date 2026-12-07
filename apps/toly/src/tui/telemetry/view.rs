@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use toly_core::{
     AccountStatus, AccountTelemetrySummary, ContextOccupancy, ModelBucket, StatusLookup, TokenUsage,
 };
@@ -29,7 +29,9 @@ const BAR_CELLS: usize = 5;
 /// Eighths-block glyphs for the daily API-price spend sparkline.
 const SPARK_GLYPHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 /// Minimum height to show the daily spend sparkline row alongside cards and table.
-const MIN_SPARKLINE_HEIGHT: u16 = 13;
+const MIN_SPARKLINE_HEIGHT: u16 = 14;
+/// Height of each bordered summary card (top border + title + value + bottom border).
+const CARD_ROWS: u16 = 4;
 
 /// Key hints shown in the Usage help overlay.
 const KEYS: &[(&str, &str)] = &[
@@ -333,14 +335,14 @@ impl TelemetryFrame<'_> {
         let show_spark = area.height >= MIN_SPARKLINE_HEIGHT;
         let [cards_area, spark_area, table_area] = if show_spark {
             Layout::vertical([
-                Constraint::Length(3),
+                Constraint::Length(CARD_ROWS),
                 Constraint::Length(3),
                 Constraint::Min(4),
             ])
             .areas(area)
         } else {
             Layout::vertical([
-                Constraint::Length(3),
+                Constraint::Length(CARD_ROWS),
                 Constraint::Length(0),
                 Constraint::Min(4),
             ])
@@ -368,6 +370,7 @@ impl TelemetryFrame<'_> {
             Constraint::Ratio(1, 4),
             Constraint::Ratio(1, 4),
         ])
+        .spacing(1)
         .areas(area);
 
         let cur_spend = cur.effective_cost_usd();
@@ -433,14 +436,18 @@ impl TelemetryFrame<'_> {
         value_style: Style,
     ) {
         let block = Block::default()
-            .borders(Borders::TOP | Borders::RIGHT)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(self.theme.line());
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let lines = vec![
-            Line::styled(title.to_owned(), self.theme.muted()),
+            Line::styled(format!(" {title}"), self.theme.muted()),
             Line::from(vec![
-                Span::styled(value.to_owned(), value_style.add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!(" {value}"),
+                    value_style.add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(format!(" {delta}"), self.theme.muted()),
             ]),
         ];
