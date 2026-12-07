@@ -746,7 +746,7 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
 
     let screen = world.screen(&state, None);
 
-    assert!(screen.contains("< opencode >"), "{screen}");
+    assert!(screen.contains("‹ opencode ›"), "{screen}");
     assert!(screen.contains("opencode-2"), "{screen}");
     assert!(screen.contains("limit: system keyring"), "{screen}");
     assert!(

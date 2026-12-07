@@ -1,8 +1,8 @@
 //! Drawing the home inside the 80x24 minimum.
 
 use super::HomeState;
-use super::herd::{self, HERD_ROWS, Herd, state_style};
-use super::model::{AlertLevel, Entry, HomeModel};
+use super::herd::{self, HERD_ROWS, Herd};
+use super::model::{Action, AlertLevel, Entry, HomeModel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{MainTab, render_keys, render_tab_bar, stage, truncate_project_line};
 use ratatui::Frame;
@@ -151,8 +151,191 @@ impl HomeFrame<'_> {
             self.herd().render(sprites, self.theme, frame.buffer_mut());
         }
         let entries = self.state.lines(self.model);
-        let show_sections = !self.model.herd.is_empty();
-        self.render_lines(frame, lines, &entries, show_sections);
+        if self.model.herd.is_empty() {
+            self.render_lines(frame, lines, &entries, false);
+        } else {
+            self.render_home_body(frame, lines, &entries);
+        }
+    }
+
+    /// Highlighted recommendation line with inline actions, one problem line with fix button,
+    /// and compact secondary account actions.
+    fn render_home_body(&self, frame: &mut Frame<'_>, area: Rect, entries: &[&Entry]) {
+        let list_area = indented(area);
+        let list_width = usize::from(list_area.width);
+        let selected = self.state.member(self.model);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut selected_row = 0usize;
+
+        // 1. Highlighted recommendation line (`★ RUN <id> · <quota>`).
+        lines.push(self.recommendation_line(selected, entries.first().copied(), list_width));
+
+        // 2. Inline primary actions (`[ Run ]  [ Continue last ]  [ Options… ]`).
+        let primary_count = entries
+            .iter()
+            .take_while(|e| e.section == "RECOMMENDED")
+            .count();
+        if primary_count > 0 {
+            if self.state.selected < primary_count {
+                selected_row = lines.len();
+            }
+            lines.push(self.inline_primary_buttons(&entries[..primary_count]));
+        }
+
+        // 3. Single problem line with inline fix button (when any account needs attention).
+        let mut skip_index: Option<usize> = None;
+        if let Some(problem) = &self.model.problem {
+            let matching_idx = entries
+                .iter()
+                .enumerate()
+                .skip(primary_count)
+                .find(|(_, e)| e.action == problem.action)
+                .map(|(i, _)| i);
+            let is_sel = matching_idx.is_some_and(|i| i == self.state.selected);
+            if is_sel {
+                selected_row = lines.len();
+            }
+            skip_index = matching_idx;
+            lines.push(self.problem_line(problem, is_sel));
+        }
+
+        // 4. Compact remaining ACCOUNTS actions below.
+        let mut printed_accounts_hdr = false;
+        for (index, entry) in entries.iter().enumerate().skip(primary_count) {
+            if skip_index == Some(index) {
+                continue;
+            }
+            if !printed_accounts_hdr {
+                printed_accounts_hdr = true;
+                lines.push(Line::styled("  ACCOUNTS", self.theme.muted()));
+            }
+            let is_sel = index == self.state.selected;
+            if is_sel {
+                selected_row = lines.len();
+            }
+            let marker = if is_sel { "> " } else { "  " };
+            let label: String = entry.label.chars().take(LABEL_WIDTH).collect();
+            let prefix = format!("{marker}{label:<LABEL_WIDTH$} ");
+            let detail_room = list_width.saturating_sub(prefix.chars().count());
+            let detail = truncate(&entry.detail, detail_room);
+            if is_sel {
+                let text = format!("{prefix}{detail}");
+                let pad = list_width.saturating_sub(text.chars().count());
+                lines.push(Line::styled(
+                    format!("{text}{}", " ".repeat(pad)),
+                    self.theme.selected(),
+                ));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw(prefix),
+                    Span::styled(detail, self.theme.muted()),
+                ]));
+            }
+        }
+
+        let rows = usize::from(list_area.height);
+        let shown = windowed_lines(lines, selected_row, rows, self.theme);
+        frame.render_widget(Paragraph::new(shown), list_area);
+    }
+
+    fn recommendation_line(
+        &self,
+        selected: usize,
+        primary: Option<&Entry>,
+        width: usize,
+    ) -> Line<'static> {
+        let Some(member) = self.model.herd.get(selected) else {
+            return Line::raw("");
+        };
+        let is_login = primary.is_some_and(|e| matches!(e.action, Action::Login(_)));
+        let (glyph, verb, badge_style) = if is_login {
+            (
+                "!",
+                "LOG IN",
+                self.theme.warn().add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("★", "RUN", self.theme.leaf().add_modifier(Modifier::BOLD))
+        };
+        let detail = member
+            .detail_extra
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(member.state);
+        let total_pages = herd::pages(self.model.herd.len());
+        let page_tag = if total_pages > 1 {
+            format!(" [{}/{}]", self.state.scroll.page() + 1, total_pages)
+        } else {
+            String::new()
+        };
+        let prefix = format!("  {glyph} {verb} {} · ", member.id);
+        let detail_room = width
+            .saturating_sub(prefix.chars().count() + page_tag.chars().count())
+            .max(8);
+        let mut spans = vec![
+            Span::styled(format!("  {glyph} {verb} "), badge_style),
+            Span::styled(
+                member.id.to_string(),
+                self.theme.ink().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · ", self.theme.muted()),
+            Span::styled(truncate(detail, detail_room), self.theme.ink()),
+        ];
+        if !page_tag.is_empty() {
+            spans.push(Span::styled(page_tag, self.theme.muted()));
+        }
+        Line::from(spans)
+    }
+
+    fn inline_primary_buttons(&self, primary: &[&Entry]) -> Line<'static> {
+        let mut spans = vec![Span::raw("  ")];
+        for (idx, entry) in primary.iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw("  "));
+            }
+            let short = match &entry.action {
+                Action::Login(_) => "Log in",
+                Action::ResumeLast(_) => "Continue last",
+                Action::Options(_) => "Options…",
+                Action::Run(_) | Action::RunOn(_) => "Run",
+                _ => entry.label.as_str(),
+            };
+            let selected = idx == self.state.selected;
+            let text = if selected {
+                format!("[ > {short} ]")
+            } else {
+                format!("[ {short} ]")
+            };
+            let style = if selected {
+                self.theme.selected()
+            } else if idx == 0 {
+                self.theme.accent()
+            } else {
+                self.theme.ink()
+            };
+            spans.push(Span::styled(text, style));
+        }
+        Line::from(spans)
+    }
+
+    fn problem_line(&self, problem: &super::model::HomeProblem, selected: bool) -> Line<'static> {
+        let btn = if selected {
+            format!("[ > {} ]", problem.button)
+        } else {
+            format!("[ {} ]", problem.button)
+        };
+        let btn_style = if selected {
+            self.theme.selected()
+        } else {
+            self.theme.warn().add_modifier(Modifier::BOLD)
+        };
+        Line::from(vec![
+            Span::styled(
+                format!("  ! {}  ", problem.text),
+                self.theme.warn().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(btn, btn_style),
+        ])
     }
 
     /// The prompt on top and every match under it.
@@ -175,37 +358,9 @@ impl HomeFrame<'_> {
         }
     }
 
-    /// Heading line for the `RECOMMENDED` section, including the selected account's summary.
+    /// Heading line for search results.
     fn recommended_heading(&self) -> Line<'static> {
-        let selected = self.state.member(self.model);
-        let title = if self.state.account.is_some() && selected != self.model.recommended {
-            "SELECTED"
-        } else {
-            "RECOMMENDED"
-        };
-        let mut spans = vec![Span::styled(format!("  {title}"), self.theme.heading())];
-        if let Some(member) = self.model.herd.get(selected) {
-            let total_pages = herd::pages(self.model.herd.len());
-            let page = self.state.scroll.page();
-            spans.push(Span::raw("  "));
-            spans.push(Span::styled(member.id.to_string(), self.theme.ink()));
-            spans.push(Span::styled(" · ", self.theme.muted()));
-            spans.push(Span::styled(
-                member.state,
-                state_style(member.state, self.theme),
-            ));
-            if let Some(extra) = &member.detail_extra {
-                spans.push(Span::styled(" · ", self.theme.muted()));
-                spans.push(Span::styled(extra.clone(), self.theme.ink()));
-            }
-            if total_pages > 1 {
-                spans.push(Span::styled(
-                    format!("  [{}/{}]", page + 1, total_pages),
-                    self.theme.muted(),
-                ));
-            }
-        }
-        Line::from(spans)
+        Line::styled("  RECOMMENDED", self.theme.heading())
     }
 
     fn render_prompt(&self, frame: &mut Frame<'_>, area: Rect) {

@@ -47,6 +47,10 @@ pub(in crate::tui::home) struct Member {
     pub(in crate::tui::home) posture: Posture,
     /// The state in words, so that it does not depend on the drawing or on colour.
     pub(in crate::tui::home) state: &'static str,
+    /// Lowest active remaining quota percentage (`0..=100`) when measured.
+    pub(in crate::tui::home) quota_percent: Option<u8>,
+    /// Short plain-language state shown beneath the mascot (`45%`, `login!`, `ready`, `not used`).
+    pub(in crate::tui::home) compact_state: String,
     /// Severity of `balloon`, so urgent alerts beat passive chatter.
     pub(in crate::tui::home) balloon_level: AlertLevel,
     /// What this armadillo says in the speech balloon while selected.
@@ -80,6 +84,14 @@ pub(in crate::tui) struct HomeData<'a> {
     pub(in crate::tui) now: DateTime<Utc>,
 }
 
+/// Single highlighted problem with an inline fix button on Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) struct HomeProblem {
+    pub(in crate::tui::home) text: String,
+    pub(in crate::tui::home) button: &'static str,
+    pub(in crate::tui::home) action: Action,
+}
+
 /// The content of the home at one instant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::tui) struct HomeModel {
@@ -89,6 +101,8 @@ pub(in crate::tui) struct HomeModel {
     pub(in crate::tui::home) alert_level: AlertLevel,
     /// What the mascot says, one thing at a time.
     pub(in crate::tui::home) alert: Option<String>,
+    /// First actionable problem across accounts with a direct fix button.
+    pub(in crate::tui::home) problem: Option<HomeProblem>,
     /// Enabled accounts from the first connected, which is the main armadillo.
     pub(in crate::tui::home) herd: Vec<Member>,
     /// The armadillo of the account the first suggestion is about, else the main one.
@@ -208,10 +222,12 @@ impl HomeModel {
             .map_or((AlertLevel::Info, None), |(level, text)| {
                 (level, Some(text))
             });
+        let problem = first_problem(&readings);
         Self {
             summary,
             alert_level,
             alert,
+            problem,
             herd,
             recommended,
             suggestions,
@@ -250,6 +266,41 @@ impl HomeModel {
             global_banner.or(member_banner)
         }
     }
+}
+
+/// First actionable account problem shown as a single fixable line on Home.
+fn first_problem(readings: &[Reading<'_>]) -> Option<HomeProblem> {
+    if let Some(r) = readings
+        .iter()
+        .find(|r| r.health == AccountHealth::AuthRequired)
+    {
+        return Some(HomeProblem {
+            text: format!("{} needs login", r.account.id),
+            button: "Log in",
+            action: Action::Login(r.account.id.clone()),
+        });
+    }
+    if let Some(r) = readings
+        .iter()
+        .find(|r| r.health == AccountHealth::ProbeError)
+    {
+        return Some(HomeProblem {
+            text: format!("{} probe failed", r.account.id),
+            button: "Probe",
+            action: Action::Probe,
+        });
+    }
+    if let Some(r) = readings
+        .iter()
+        .find(|r| r.health == AccountHealth::Exhausted)
+    {
+        return Some(HomeProblem {
+            text: format!("{} out of quota", r.account.id),
+            button: "Details",
+            action: Action::Accounts(Some(r.account.id.clone())),
+        });
+    }
+    None
 }
 
 /// Plain-language health label for Home search rows.

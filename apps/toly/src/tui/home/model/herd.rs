@@ -51,6 +51,8 @@ impl<'a> HomeData<'a> {
                     _ => by_position,
                 };
                 let (posture, state) = self.posture(reading);
+                let quota_percent = self.quota_percent(reading);
+                let compact_state = self.compact_state(reading, quota_percent);
                 let recommended_route = self.routes.first().filter(|route| {
                     route
                         .selection
@@ -70,6 +72,8 @@ impl<'a> HomeData<'a> {
                     coat,
                     posture,
                     state,
+                    quota_percent,
+                    compact_state,
                     balloon_level,
                     balloon,
                     detail,
@@ -269,6 +273,47 @@ impl<'a> HomeData<'a> {
                 Some(selection.account.id.clone())
             }
             _ => None,
+        }
+    }
+
+    fn quota_percent(&self, reading: &Reading<'a>) -> Option<u8> {
+        match reading.health {
+            AccountHealth::AuthRequired | AccountHealth::ProbeError | AccountHealth::Disabled => {
+                None
+            }
+            AccountHealth::Exhausted => Some(0),
+            AccountHealth::Cooling(_)
+            | AccountHealth::Unknown
+            | AccountHealth::Partial
+            | AccountHealth::Ready => {
+                let status = reading.status?;
+                let bucket = self
+                    .account_bucket(reading)
+                    .cloned()
+                    .unwrap_or_else(ModelBucket::default_bucket);
+                status
+                    .lowest_remaining_percent(&bucket, self.now)
+                    .map(toly_core::RemainingPercent::value)
+            }
+        }
+    }
+
+    fn compact_state(&self, reading: &Reading<'_>, quota_percent: Option<u8>) -> String {
+        if self
+            .probed
+            .is_some_and(|done| !done.contains(&reading.account.id))
+        {
+            return "checking".to_owned();
+        }
+        match reading.health {
+            AccountHealth::AuthRequired => "login!".to_owned(),
+            AccountHealth::Cooling(_) => "cooldown".to_owned(),
+            AccountHealth::Exhausted => "0%".to_owned(),
+            AccountHealth::ProbeError => "error".to_owned(),
+            AccountHealth::Unknown => "not used".to_owned(),
+            AccountHealth::Disabled | AccountHealth::Partial | AccountHealth::Ready => {
+                quota_percent.map_or_else(|| "ready".to_owned(), |pct| format!("{pct}%"))
+            }
         }
     }
 

@@ -68,7 +68,7 @@ fn field_value(form: &AddForm, row: Row, here: bool, width: usize) -> String {
         format!("[{shown}{cursor}]")
     };
     match row {
-        Row::Provider => format!("< {} >", form.provider),
+        Row::Provider => format!("‹ {} ›", form.provider),
         Row::Name => {
             let default = form
                 .preview

@@ -710,9 +710,12 @@ fn home_shows_all_grouped_actions_without_overflow_hiding() {
     let model = two_accounts().model();
     let home = HomeState::default();
     let initial = screen(&home, &model);
-    assert!(initial.contains("RECOMMENDED"), "{initial}");
+    assert!(initial.contains("★ RUN claude-work"), "{initial}");
+    assert!(initial.contains("[ > Run ]"), "{initial}");
+    assert!(initial.contains("[ Continue last ]"), "{initial}");
+    assert!(initial.contains("[ Options… ]"), "{initial}");
+    assert!(initial.contains("████░ 72%"), "{initial}");
     assert!(initial.contains("ACCOUNTS"), "{initial}");
-    assert!(initial.contains("Run with options…"), "{initial}");
     assert!(initial.contains("Add account"), "{initial}");
     assert!(initial.contains("Import installed CLIs"), "{initial}");
     assert!(initial.contains("Probe quotas"), "{initial}");

@@ -630,7 +630,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 4. Return to Home via tab bar, open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
-    tui.wait_all(&["claude-main", "RECOMMENDED"]);
+    tui.wait_all(&["claude-main", "★ RUN"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
     tui.send(b"jjj\r");
