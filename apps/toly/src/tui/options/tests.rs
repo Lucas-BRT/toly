@@ -603,3 +603,39 @@ fn the_options_of_a_named_account_say_what_does_not_apply_and_why_nothing_runs()
 
     assert_snapshot("run-options-account", &draw_options(&state, &Err(reason)));
 }
+
+#[test]
+fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
+    use crate::tui::view::plain_account_error;
+    use toly_core::ProbeFailure;
+
+    assert_eq!(
+        plain_account_error(
+            "agy-host (agy:default): login required (toly login agy-host); inspect with `toly ls agy` and `toly doctor`: no available agy account",
+            None,
+            false,
+        ),
+        ("agy-host needs login".to_owned(), Some("l log in"))
+    );
+    assert_eq!(
+        plain_account_error(
+            "account 'agy-host' (agy) is not logged in; run `toly login agy-host`",
+            Some("agy-host"),
+            true,
+        ),
+        ("agy-host needs login".to_owned(), Some("l log in"))
+    );
+
+    let mut fixture = Fixture::new();
+    fixture.statuses[0].last_probe_error = Some(ProbeFailure::authentication("login expired"));
+    let mut state = fixture.open();
+    let raw = "claude-work (claude:default): login required (toly login claude-work); inspect with `toly ls claude`".to_owned();
+    let drawn = draw_options(&state, &Err(raw));
+    assert!(drawn.contains("! claude-work needs login"), "{drawn}");
+    assert!(drawn.contains("Fix: l log in"), "{drawn}");
+    assert!(!drawn.contains("inspect with"), "{drawn}");
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char('l')),
+        OptionsEffect::Login("claude-work".parse().expect("id"))
+    );
+}

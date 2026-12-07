@@ -8,14 +8,14 @@ use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
 use crate::tui::quota::{model_scopes, quota_view_lines, span, state_style};
 use crate::tui::telemetry::side_panel_lines;
-use crate::tui::view::{stepped, truncate_middle_path, wrapped_line_count};
+use crate::tui::view::{plain_account_error, stepped, truncate_middle_path, wrapped_line_count};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use toly_core::{AccountConfig, ProviderKind};
+use toly_core::{AccountConfig, ProbeFailureKind, ProviderKind};
 
 /// Inner tabs of the account detail screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -232,10 +232,21 @@ impl AccountsFrame<'_> {
             ));
         }
         if let Some(failure) = status.and_then(|s| s.last_probe_error.as_ref()) {
-            lines.push(Line::styled(
-                format!("Probe error: {}", failure.message),
-                self.theme.danger(),
-            ));
+            let (summary, fix) = plain_account_error(
+                &failure.message,
+                Some(account.id.as_str()),
+                failure.kind == ProbeFailureKind::Authentication,
+            );
+            let line = match fix {
+                Some(hint) => format!("! {summary} ({hint})"),
+                None => format!("! {summary}"),
+            };
+            let style = if failure.kind == ProbeFailureKind::Authentication {
+                self.theme.warn()
+            } else {
+                self.theme.danger()
+            };
+            lines.push(Line::styled(line, style));
         }
         lines
     }

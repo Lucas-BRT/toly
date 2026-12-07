@@ -406,6 +406,48 @@ pub(super) fn locked_options_line(
     Line::from(spans)
 }
 
+/// Turns a raw routing or probe error string into a concise plain-language summary and
+/// optional TUI fix hint (shared by Run options `WILL RUN` and Account details).
+#[must_use]
+pub(super) fn plain_account_error(
+    raw: &str,
+    account_id: Option<&str>,
+    is_auth: bool,
+) -> (String, Option<&'static str>) {
+    let lower = raw.to_ascii_lowercase();
+    let looks_like_auth = is_auth
+        || lower.contains("login required")
+        || lower.contains("not logged in")
+        || lower.contains("toly login")
+        || lower.contains("authentication failed");
+    if looks_like_auth {
+        let id = account_id.or_else(|| extract_login_account_id(raw));
+        let summary = id.map_or_else(
+            || "Login needed".to_owned(),
+            |id| format!("{id} needs login"),
+        );
+        return (summary, Some("l log in"));
+    }
+    // Strip CLI-only remediation tails like `; inspect with \`toly ...\`` or `; run \`toly ...\``.
+    let cleaned = raw
+        .split("; inspect with ")
+        .next()
+        .unwrap_or(raw)
+        .split("; run `")
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    (cleaned.to_owned(), None)
+}
+
+fn extract_login_account_id(raw: &str) -> Option<&str> {
+    let after = raw.split("toly login ").nth(1)?;
+    let token = after
+        .split(|c: char| c.is_whitespace() || matches!(c, ')' | '`' | '\'' | '"' | ';' | ','))
+        .next()?;
+    (!token.is_empty()).then_some(token)
+}
+
 /// Outcome of feeding a key event to a [`TextInput`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextKeyOutcome {

@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use toly_core::{
     AccountConfig, AccountId, AccountStatus, ChainName, ModelBucket, ProviderKind, SelectionPolicy,
+    StatusLookup,
 };
 
 /// What there is to choose from.
@@ -256,14 +257,19 @@ impl OptionsState {
         }
     }
 
-    /// Account to offer quick login for when no ready account can run under the current target.
+    /// Account to offer quick login for when an account under the current target needs login.
     pub(super) fn login_fix_account(&self, data: OptionsData<'_>) -> Option<AccountId> {
+        let needs_login = |id: &AccountId| {
+            data.statuses
+                .status_for(id)
+                .is_some_and(AccountStatus::needs_login)
+        };
         match &self.target {
-            Target::Account(id) => Some(id.clone()),
+            Target::Account(id) => needs_login(id).then(|| id.clone()),
             Target::Automatic => data
                 .accounts
                 .iter()
-                .find(|a| a.enabled && a.provider == self.agent)
+                .find(|a| a.enabled && a.provider == self.agent && needs_login(&a.id))
                 .map(|a| a.id.clone()),
             Target::Chain(_) => None,
         }
@@ -485,7 +491,10 @@ impl OptionsState {
             return OptionsEffect::None;
         }
         if !typing
-            && code == KeyCode::Char('L')
+            && self.locked.is_none()
+            && (code == KeyCode::Char('L')
+                || (code == KeyCode::Char('l')
+                    && !matches!(self.focus, Field::Launch | Field::Cancel)))
             && let Some(id) = self.login_fix_account(data)
         {
             return OptionsEffect::Login(id);

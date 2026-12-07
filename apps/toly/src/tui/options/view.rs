@@ -5,8 +5,8 @@ use crate::run::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, locked_options_line, locked_selector_text, panel, policy_description, render_footer,
-    render_keys, render_tab_bar,
+    MainTab, locked_options_line, locked_selector_text, panel, plain_account_error,
+    policy_description, render_footer, render_keys, render_tab_bar,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -228,18 +228,21 @@ impl OptionsFrame<'_> {
             }
             Err(reason) => {
                 lines.push(Line::styled("WILL RUN", theme.heading()));
+                let login_id = self.state.login_fix_account(self.data);
+                let (summary, fix) = plain_account_error(
+                    reason,
+                    login_id.as_ref().map(toly_core::AccountId::as_str),
+                    login_id.is_some(),
+                );
                 if self.state.require_quota {
                     lines.push(Line::styled(
-                        format!("  Will probe live quota first ({reason})"),
+                        format!("  Will probe live quota first ({summary})"),
                         theme.muted(),
                     ));
                 } else {
-                    lines.push(Line::styled(format!("  ! {reason}"), theme.warn()));
-                    if let Some(id) = self.state.login_fix_account(self.data) {
-                        lines.push(Line::styled(
-                            format!("  Fix: press L to log in to {id}"),
-                            theme.accent(),
-                        ));
+                    lines.push(Line::styled(format!("  ! {summary}"), theme.warn()));
+                    if let Some(hint) = fix {
+                        lines.push(Line::styled(format!("  Fix: {hint}"), theme.accent()));
                     }
                 }
             }

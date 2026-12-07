@@ -4,12 +4,12 @@
 │ OPTIONS                            │ WILL RUN                                │
 │   Agent    ‹ claude ›              │   ! no available account for claude:    │
 │   Account  ‹ claude-work ›         │ claude-work is cooling down for 1h30m,  │
-│   Model    ‹ default ›             │ claude-home needs a login; inspect with │
-│   Policy   n/a (a named account is │ `toly ls claude` and `toly doctor`      │
-│ not ranked)                        │   Fix: press L to log in to claude-work │
-│   Args     [                    ]  │                                         │
-│   Probe    n/a (not available for a│ COMMAND                                 │
-│ named account)                     │   toly run claude --account claude-work │
+│   Model    ‹ default ›             │ claude-home needs a login               │
+│   Policy   n/a (a named account is │                                         │
+│ not ranked)                        │ COMMAND                                 │
+│   Args     [                    ]  │   toly run claude --account claude-work │
+│   Probe    n/a (not available for a│                                         │
+│ named account)                     │                                         │
 │                                    │                                         │
 │   [ Launch ]   [ Cancel ]          │                                         │
 │                                    │                                         │
