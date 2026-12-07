@@ -5,7 +5,6 @@ use crate::run::spawn::AgentExit;
 use crate::tui::accounts::AccountsData;
 use crate::tui::home::{HomeData, HomeModel};
 use crate::tui::launch::{SessionEnd, SessionRecord, SummaryState};
-use crate::tui::maintenance::{MaintenanceStart, MaintenanceState};
 use crate::tui::routing::{ChainSummary, RoutingChange, RoutingView};
 use crate::tui::run::screen::Preview;
 use crate::tui::run::{Surroundings, UiOptions};
@@ -102,7 +101,6 @@ fn control_c_quits_from_every_screen() {
         Screen::Routing,
         Screen::Settings,
         Screen::Doctor,
-        Screen::Maintenance,
         Screen::Sessions,
         Screen::Welcome,
         Screen::Summary,
@@ -162,18 +160,18 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
         ),
         (
             "/setup",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Setup)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
         (
             "/update",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
         (
             "/uninstall",
-            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
-            Screen::Maintenance,
+            Step::Manage(Manage::ReadPreferences),
+            Screen::Settings,
         ),
     ];
 
@@ -199,11 +197,12 @@ fn escape_from_first_pane_focuses_top_tabs_and_arrows_switch_tabs() {
         assert!(interface.tab_focus, "esc focuses top tabs from {screen:?}");
         assert_eq!(interface.screen, screen, "{screen:?}");
     }
-    for sub in [Screen::Routing, Screen::Maintenance] {
-        let mut interface = on(sub);
-        assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
-        assert_eq!(interface.screen, Screen::Home, "{sub:?}");
-    }
+    let mut routing_interface = on(Screen::Routing);
+    assert_eq!(
+        world.press(&mut routing_interface, KeyCode::Esc),
+        Step::Stay
+    );
+    assert_eq!(routing_interface.screen, Screen::Home);
 
     // Level 1 (top tab bar): ←→ / h l switch tabs, ↓ / enter enters the screen.
     let mut interface = on(Screen::Home);
@@ -300,33 +299,32 @@ fn the_doctor_checks_again_when_asked() {
 }
 
 #[test]
-fn maintenance_asks_for_the_search_the_uninstall_list_and_the_update() {
+fn settings_updates_tab_checks_release_and_launches_update() {
     let world = World::new();
-    let mut interface = on(Screen::Maintenance);
+    let mut interface = on(Screen::Settings);
+    interface
+        .settings
+        .open_tab(crate::tui::settings::Tab::Updates);
+    interface
+        .settings
+        .show(Preferences::of(&AppConfig::default()));
+
+    // Enter items pane -> first row is UpdatesActionsRow ([ Check now ]).
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Manage(Manage::SearchRelease)
     );
 
-    interface.maintenance = MaintenanceState::default();
-    interface.maintenance.searched(Ok(ReleaseCheck {
+    interface.settings.set_release_result(Ok(ReleaseCheck {
         latest: "v9.0.0".to_owned(),
         is_newer: true,
     }));
-    for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Down] {
-        assert_eq!(world.press(&mut interface, code), Step::Stay);
-    }
+    // Right selects [ Install v9.0.0 ] button, Enter triggers Step::Update.
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Update("v9.0.0".to_owned())
-    );
-    // Items with newer release: Check (0), Update (1), Providers (2), Setup (3), Uninstall (4).
-    world.press(&mut interface, KeyCode::Down);
-    world.press(&mut interface, KeyCode::Down);
-    world.press(&mut interface, KeyCode::Down);
-    assert_eq!(
-        world.press(&mut interface, KeyCode::Enter),
-        Step::Manage(Manage::ReadUninstallPlan)
     );
 }
 

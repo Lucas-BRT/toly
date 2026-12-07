@@ -4,7 +4,6 @@ use crate::tui::EVENT_POLL_MS;
 use crate::tui::accounts::AccountsFrame;
 use crate::tui::doctor::DoctorFrame;
 use crate::tui::home::HomeFrame;
-use crate::tui::maintenance::MaintenanceFrame;
 use crate::tui::options::view::OptionsFrame;
 use crate::tui::routing::RoutingFrame;
 use crate::tui::run::Interface;
@@ -65,12 +64,6 @@ impl Interface {
                     (Screen::Doctor, _) => DoctorFrame {
                         state: &self.doctor,
                         theme: &self.theme,
-                    }
-                    .render(frame, frame.area()),
-                    (Screen::Maintenance, _) => MaintenanceFrame {
-                        state: &self.maintenance,
-                        theme: &self.theme,
-                        version: env!("CARGO_PKG_VERSION"),
                     }
                     .render(frame, frame.area()),
                     (Screen::Welcome, _) => WelcomeFrame {

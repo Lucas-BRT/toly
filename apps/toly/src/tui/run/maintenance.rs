@@ -2,7 +2,6 @@
 
 use crate::ops::setup::SetupOperation;
 use crate::tui::launch::flow::take_back;
-use crate::tui::maintenance::MaintenanceStart;
 use crate::tui::run::Interface;
 use crate::tui::run::host::Host;
 use crate::tui::run::screen::Screen;
@@ -83,7 +82,7 @@ impl Interface {
             Err(TryRecvError::Disconnected) => Err("the search stopped".to_owned()),
         };
         self.searching = None;
-        self.maintenance.searched(found);
+        self.settings.set_release_result(found);
     }
 
     /// Updates toly on the shell screen. `true` when the interface has to close, because
@@ -106,34 +105,12 @@ impl Interface {
             return Ok(true);
         }
         take_back(guard)?;
-        self.maintenance.set_notice(match outcome.result {
+        let notice = match outcome.result {
             Ok(()) => "Nothing was replaced.".to_owned(),
             Err(error) => format!("Could not update: {error:#}"),
-        });
+        };
+        self.settings.set_notice(notice);
         Ok(false)
-    }
-
-    pub(in crate::tui::run) fn load_maintenance(
-        &mut self,
-        host: &impl Host,
-        start: MaintenanceStart,
-    ) {
-        self.maintenance
-            .set_provider_targets(host.provider_update_targets());
-        match host.setup_status() {
-            Ok(status) => self.maintenance.set_setup_status(status),
-            Err(error) => self
-                .maintenance
-                .set_notice(format!("Could not inspect setup status: {error:#}")),
-        }
-        if start == MaintenanceStart::UninstallPreview {
-            match host.uninstall_plan() {
-                Ok(plan) => self.maintenance.show_plan(plan),
-                Err(error) => self
-                    .maintenance
-                    .set_notice(format!("Could not look: {error:#}")),
-            }
-        }
     }
 
     pub(in crate::tui::run) fn apply_setup(
@@ -141,14 +118,13 @@ impl Interface {
         host: &mut impl Host,
         operation: SetupOperation,
     ) {
-        match host.apply_setup(operation) {
-            Ok(outcome) => self.maintenance.set_notice(outcome.summary),
-            Err(error) => self
-                .maintenance
-                .set_notice(format!("Setup failed: {error:#}")),
-        }
+        let notice = match host.apply_setup(operation) {
+            Ok(outcome) => outcome.summary,
+            Err(error) => format!("Setup failed: {error:#}"),
+        };
+        self.settings.set_notice(notice);
         if let Ok(status) = host.setup_status() {
-            self.maintenance.set_setup_status(status);
+            self.settings.set_setup_status(status);
         }
     }
 
@@ -162,12 +138,13 @@ impl Interface {
         guard.release();
         let result = host.update_providers(provider);
         take_back(guard)?;
-        self.maintenance
-            .set_provider_targets(host.provider_update_targets());
-        self.maintenance.set_notice(match result {
+        let targets = host.provider_update_targets();
+        self.settings.set_provider_targets(targets);
+        let notice = match result {
             Ok(summary) => summary.notice(),
             Err(error) => format!("Could not update provider CLIs: {error:#}"),
-        });
+        };
+        self.settings.set_notice(notice);
         Ok(())
     }
 

@@ -127,7 +127,7 @@ fn each_tab_shows_its_settings_and_their_values() {
             "Preset ‹ balanced ›",
             "MODEL & ACTIONS",
             "Model profile",
-            "[ Auto-calibrate ] [ View preview ]",
+            "[ Calibrate ]",
         ],
     );
 
@@ -148,16 +148,6 @@ fn each_tab_shows_its_settings_and_their_values() {
         ],
     );
 
-    go_tab(&mut state, Tab::Updates);
-    shows(
-        &state,
-        &[
-            "RELEASES",
-            "> Check for updates [x] on",
-            "Release channel ‹ stable ›",
-        ],
-    );
-
     go_tab(&mut state, Tab::Advanced);
     shows(
         &state,
@@ -169,6 +159,34 @@ fn each_tab_shows_its_settings_and_their_values() {
             "METRICS IN STATUS LINE",
             "Cache hits ‹ default (off) › ‹ default ›",
             "Context used ‹ default (off) › ‹ default ›",
+        ],
+    );
+}
+
+#[test]
+fn updates_and_background_tabs_show_maintenance_controls() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Updates);
+    shows(
+        &state,
+        &[
+            "TOLY",
+            "[ Check now ]",
+            "Check for updates [x] on",
+            "Release channel ‹ stable ›",
+            "PROVIDER CLIS",
+            "toly uninstall",
+        ],
+    );
+
+    go_tab(&mut state, Tab::Background);
+    shows(
+        &state,
+        &[
+            "PROBE TIMER",
+            "Install timer (15m)",
+            "SHELL INTEGRATION",
+            "Install wrappers",
         ],
     );
 }
@@ -338,23 +356,17 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
 }
 
 #[test]
-fn autocompact_tab_shows_live_brt_preview_panel() {
+fn autocompact_tab_shows_inline_cost_curve_without_modal() {
     let mut state = opened();
     go_tab(&mut state, Tab::Autocompact);
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    // Second button is [ View preview ].
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
     shows(
         &state,
-        &["Token Economy", "claude-opus-5-5", "1000k window"],
+        &[
+            "COST PER TURN",
+            "claude-opus-5-5",
+            "1000k window",
+            "Need 3 more clean sessions",
+        ],
     );
 }
 
@@ -384,17 +396,10 @@ fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
     state.open();
     state.show(prefs);
     go_tab(&mut state, Tab::Autocompact);
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
-    shows(&state, &["200k window", "from logs"]);
+    shows(
+        &state,
+        &["200k window", "from logs", "Need 3 more clean sessions"],
+    );
 }
 
 #[test]
@@ -571,7 +576,7 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
     for _ in 0..total_lines {
         let setting = state.visible_settings()[state.line];
         let label = if setting == Setting::AutocompactActionsRow {
-            "Auto-calibrate".to_owned()
+            "Calibrate".to_owned()
         } else {
             setting.name(state.preferences.as_ref())
         };
@@ -635,8 +640,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let expected_marker = match &state.overlay {
             SettingsOverlay::Help => "Keys",
-            SettingsOverlay::PreviewModal => "Token Economy",
-            SettingsOverlay::CalibrationPreview(_) => "Calibration Preview",
+            SettingsOverlay::CalibrationInline(_) => "CALIBRATE (",
             SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
             _ => state.tab.name(),
         };
@@ -650,9 +654,14 @@ proptest::proptest! {
         if matches!(state.overlay, SettingsOverlay::None) {
             let current = state.visible_settings()[state.line];
             let label = match current {
-                Setting::AutocompactActionsRow => "Auto-calibrate".to_owned(),
+                Setting::AutocompactActionsRow => "Calibrate".to_owned(),
                 Setting::PrivacyActionsRow => "View what is sent".to_owned(),
                 Setting::StatuslineProvidersRow => "opencode".to_owned(),
+                Setting::UpdatesActionsRow => "toly v".to_owned(),
+                Setting::ProviderUpdatesRow => "Update all".to_owned(),
+                Setting::BackgroundTimerRow => "timer".to_owned(),
+                Setting::BackgroundShellRow => "wrappers".to_owned(),
+                Setting::RoutingOpenRow => "Open Routing".to_owned(),
                 other => other.name(state.preferences.as_ref()),
             };
             proptest::prop_assert!(
@@ -687,7 +696,7 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         toly_core::AutocompactPreset::Focus
     );
 
-    // Move to actions button row (index 5) and open [ Auto-calibrate ] preview.
+    // Move to actions button row (index 5) and open inline [ Calibrate ] diff.
     state.show(Preferences::of(&config));
     for _ in 0..4 {
         press(&mut state, KeyCode::Down);
@@ -695,24 +704,16 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     assert!(matches!(
         state.overlay,
-        SettingsOverlay::CalibrationPreview(_)
+        SettingsOverlay::CalibrationInline(_)
     ));
-    shows(
-        &state,
-        &[
-            "Calibration Preview (unsaved)",
-            "Preset: focus",
-            "> Cancel",
-            "Save calibration",
-        ],
-    );
-    // Enter on Cancel saves nothing.
+    shows(&state, &["CALIBRATE (focus)", "[ Save ]", "[ Discard ]"]);
+    // Default focus is Discard (index 1); Enter on Discard saves nothing.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     assert!(matches!(state.overlay, SettingsOverlay::None));
 
-    // Re-open, switch to Save calibration, and confirm.
+    // Re-open, switch to Save, and confirm.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Left);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
@@ -851,24 +852,16 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     state.show(Preferences::of(&config).with_calibration_reports(vec![report]));
     go_tab(&mut state, Tab::Autocompact);
 
-    shows(&state, &["92k/64k", "+15%", "HI", "22k/4.2k"]);
-
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Enter);
-
     let theme = Theme::default();
     crate::tui::testing::assert_frame_invariants(
         120,
-        36,
-        &["Token Economy", "from logs", "█ context"],
+        32,
+        &[
+            "COST PER TURN VS CONTEXT",
+            "floor 22k, growth 4.2k/turn",
+            "compact here ~92k",
+            "saves ~15%",
+        ],
         |frame| {
             SettingsFrame {
                 state: &state,
@@ -877,60 +870,11 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
             .render(frame, frame.area());
         },
     );
-}
-
-#[test]
-fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
-    let mut state = opened();
-    go_tab(&mut state, Tab::Autocompact);
-
-    let actions_idx = state
-        .visible_settings()
-        .iter()
-        .position(|s| *s == Setting::AutocompactActionsRow)
-        .expect("AutocompactActionsRow");
-    for _ in 0..actions_idx {
-        press(&mut state, KeyCode::Down);
-    }
-    press(&mut state, KeyCode::Right);
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert!(matches!(state.overlay, SettingsOverlay::PreviewModal));
-
-    let theme = Theme::default();
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        36,
-        &["Token Economy", "█ context", "█ net savings (+)"],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        },
-    );
-
-    press(&mut state, KeyCode::Right);
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        36,
-        &["Token Economy", "█ net savings (+)"],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        },
-    );
-
-    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    assert!(matches!(state.overlay, SettingsOverlay::None));
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn calibration_preview_modal_explains_consequences_and_preserves_manual_overrides() {
+fn calibration_inline_diff_explains_consequences_and_preserves_manual_overrides() {
     use toly_core::{
         AutocompactMode, AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
         CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport,
@@ -1041,10 +985,10 @@ fn calibration_preview_modal_explains_consequences_and_preserves_manual_override
         110,
         30,
         &[
-            "Calibration Preview (unsaved)",
-            "1 calibrated, 0 native, 0 stale cleared, 1 manual kept",
+            "CALIBRATE (balanced)",
+            "1 adaptive, 0 native, 0 cleared, 1 manual kept",
             "claude/claude-opus-5-5",
-            "inherit -> adaptive (warm 90k / cold 60k)",
+            "inherit → adaptive (warm 90k / cold 60k)",
             "codex/gpt-5.3-codex",
             "manual override preserved",
         ],
@@ -1212,6 +1156,7 @@ fn update_channel_toggles_between_stable_and_preview() {
     let mut config = AppConfig::default();
     let mut state = opened();
     go_tab(&mut state, Tab::Updates);
+    press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
     shows(
         &state,

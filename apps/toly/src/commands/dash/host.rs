@@ -15,8 +15,7 @@ use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
 use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
-use crate::ops::uninstall::UninstallPlan;
-use crate::ops::{account, import, providers, release, setup, uninstall};
+use crate::ops::{account, import, providers, release, setup};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -156,14 +155,6 @@ impl tui::Host for DashHost<'_> {
 
     fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
         setup::apply_setup(self.app, operation)
-    }
-
-    fn uninstall_plan(&self) -> Result<UninstallPlan> {
-        let mut plan = uninstall::plan(self.app)?;
-        for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
-            *item = shorten_home(item, &self.app.paths.home_dir);
-        }
-        Ok(plan)
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {

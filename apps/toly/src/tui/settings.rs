@@ -7,6 +7,9 @@ mod view;
 use crate::ops::autocompact::{
     CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration_to_config,
 };
+use crate::ops::providers::ProviderUpdateTarget;
+use crate::ops::release::ReleaseCheck;
+use crate::ops::setup::{SetupOperation, SetupStatus, TIMER_INTERVAL_PRESETS};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -436,9 +439,31 @@ const fn on_or_off(value: bool) -> &'static str {
     if value { "on" } else { "off" }
 }
 
+/// Default timer preset index (`15 min`) used by Background timer installation.
+const DEFAULT_TIMER_PRESET_IDX: usize = 2;
+
+/// Release check status displayed inside Settings -> Updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum ReleaseStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(String),
+    Failed(String),
+}
+
+/// Maintenance status hydrated into Settings (Updates and Background categories).
+#[derive(Debug, Clone, Default)]
+pub(super) struct MaintenanceInfo {
+    pub(super) release: ReleaseStatus,
+    pub(super) providers: Vec<ProviderUpdateTarget>,
+    pub(super) setup: Option<SetupStatus>,
+}
+
 /// A settings category in the left-hand sidebar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
+pub(in crate::tui) enum Tab {
     #[default]
     Interface,
     Statusline,
@@ -447,11 +472,12 @@ enum Tab {
     Routing,
     Privacy,
     Updates,
+    Background,
     Advanced,
 }
 
 impl Tab {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Interface,
         Self::Statusline,
         Self::Quota,
@@ -459,6 +485,7 @@ impl Tab {
         Self::Routing,
         Self::Privacy,
         Self::Updates,
+        Self::Background,
         Self::Advanced,
     ];
 
@@ -471,6 +498,7 @@ impl Tab {
             Self::Routing => "Routing",
             Self::Privacy => "Privacy",
             Self::Updates => "Updates",
+            Self::Background => "Background",
             Self::Advanced => "Advanced",
         }
     }
@@ -505,9 +533,15 @@ impl Tab {
                 Setting::ModelSelect,
                 Setting::AutocompactActionsRow,
             ],
-            Self::Routing => vec![Setting::DefaultPolicy],
+            Self::Routing => vec![Setting::DefaultPolicy, Setting::RoutingOpenRow],
             Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
-            Self::Updates => vec![Setting::UpdateCheck, Setting::UpdateChannel],
+            Self::Updates => vec![
+                Setting::UpdatesActionsRow,
+                Setting::UpdateCheck,
+                Setting::UpdateChannel,
+                Setting::ProviderUpdatesRow,
+            ],
+            Self::Background => vec![Setting::BackgroundTimerRow, Setting::BackgroundShellRow],
             Self::Advanced => {
                 let mut rows = vec![
                     Setting::StatuslineCompactDiagnostics,
@@ -615,6 +649,11 @@ pub(super) enum Setting {
     StatuslineMetricRow(TelemetryMetric),
     UpdateCheck,
     UpdateChannel,
+    UpdatesActionsRow,
+    ProviderUpdatesRow,
+    BackgroundTimerRow,
+    BackgroundShellRow,
+    RoutingOpenRow,
     TelemetryShare,
     PrivacyActionsRow,
 }
@@ -681,9 +720,12 @@ impl Setting {
             | Self::AutocompactCalibrationType
             | Self::AutocompactCalibrationInterval => "POLICY",
             Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
-            Self::DefaultPolicy => "DEFAULT POLICY",
+            Self::DefaultPolicy | Self::RoutingOpenRow => "DEFAULT POLICY",
             Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
-            Self::UpdateCheck | Self::UpdateChannel => "RELEASES",
+            Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
+            Self::ProviderUpdatesRow => "PROVIDER CLIS",
+            Self::BackgroundTimerRow => "PROBE TIMER",
+            Self::BackgroundShellRow => "SHELL INTEGRATION",
             Self::StatuslineCompactDiagnostics
             | Self::StatuslineCompactSavings
             | Self::StatuslineCompactBreakEven => "COMPACTION HINTS",
@@ -773,7 +815,13 @@ impl Setting {
             Self::AutocompactPreset => "Preset".to_owned(),
             Self::AutocompactCalibrationType => "Calibration".to_owned(),
             Self::AutocompactCalibrationInterval => "Calibration interval".to_owned(),
-            Self::AutocompactActionsRow | Self::PrivacyActionsRow => String::new(),
+            Self::AutocompactActionsRow
+            | Self::PrivacyActionsRow
+            | Self::UpdatesActionsRow
+            | Self::ProviderUpdatesRow
+            | Self::BackgroundTimerRow
+            | Self::BackgroundShellRow
+            | Self::RoutingOpenRow => String::new(),
             Self::AutocompactHideDefer => "Hide defer advice".to_owned(),
             Self::AutocompactProvider(provider) | Self::Interval(provider) => {
                 format!("{provider}")
@@ -867,7 +915,7 @@ impl Setting {
                 "Minimum elapsed time between periodic automatic calibrations."
             }
             Self::AutocompactActionsRow => {
-                "Auto-calibrate previews per-model triggers before saving; View preview opens the 40-turn forecast."
+                "Calibrate previews per-model triggers inline before saving; the cost curve updates live below."
             }
             Self::AutocompactHideDefer => {
                 "Hide 'keep going' tips in Usage; show advice only when compacting saves estimated cost."
@@ -990,6 +1038,19 @@ impl Setting {
             Self::UpdateChannel => {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
+            Self::UpdatesActionsRow => {
+                "Check for newer toly releases or install an available update."
+            }
+            Self::ProviderUpdatesRow => "Run built-in self-updaters for installed provider CLIs.",
+            Self::BackgroundTimerRow => {
+                "Install or enable the systemd user timer that probes quotas in the background."
+            }
+            Self::BackgroundShellRow => {
+                "Install shell wrappers and tab completion into your shell configuration."
+            }
+            Self::RoutingOpenRow => {
+                "Open the full Routing screen to inspect provider queues, project overrides, and chains."
+            }
             Self::TelemetryShare => {
                 "Opt-in: share anonymous numeric quota drops so community quota weights stay accurate."
             }
@@ -1025,6 +1086,11 @@ impl Setting {
             | Self::TelemetryPanel => autocompact_choices(self, now),
             Self::AutocompactActionsRow
             | Self::PrivacyActionsRow
+            | Self::UpdatesActionsRow
+            | Self::ProviderUpdatesRow
+            | Self::BackgroundTimerRow
+            | Self::BackgroundShellRow
+            | Self::RoutingOpenRow
             | Self::StatuslineProvidersRow
             | Self::StatuslineMetricRow(_)
             | Self::ModelSelect
@@ -1472,7 +1538,7 @@ fn u64_model_choices(
     choices
 }
 
-fn parse_model_key(key: &str) -> (ProviderKind, Option<&str>) {
+pub(super) fn parse_model_key(key: &str) -> (ProviderKind, Option<&str>) {
     match key.split_once('/') {
         Some((prov, model)) if let Ok(kind) = prov.parse::<ProviderKind>() => {
             let model_opt = (!model.is_empty() && model != "*").then_some(model);
@@ -1667,31 +1733,40 @@ pub(super) struct LockedSelector {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum SettingsEffect {
     None,
-    /// Return to the home.
+    /// Return focus to the top tab bar.
     Back,
     Quit,
     Save(PreferenceChange),
     CalibrateAutocompact(AutocompactPreset),
     /// Open the Usage (telemetry) screen to inspect the local ledger.
     OpenTelemetry,
+    /// Open the full Routing screen.
+    OpenRouting,
+    /// Check GitHub for a newer toly release.
+    CheckRelease,
+    /// Install an available toly release tag.
+    UpdateToly(String),
+    /// Run built-in updaters for all discovered provider CLIs.
+    UpdateProviders,
+    /// Apply a background probe timer or shell integration setup step.
+    ApplySetup(SetupOperation),
 }
 
-/// Unsaved calibration consequences modal state.
+/// Inline calibration diff confirmation state (no modal).
 #[derive(Debug, Clone, Default)]
 pub(super) struct CalibrationPreviewState {
     pub(super) scroll: usize,
     pub(super) confirm: bool,
 }
 
-/// Active modal or overlay on top of the Settings screen.
+/// Active overlay or inline confirmation on the Settings screen.
 #[derive(Debug, Clone, Default)]
 pub(super) enum SettingsOverlay {
     #[default]
     None,
     Help,
-    PreviewModal,
     PrivacyInfo,
-    CalibrationPreview(CalibrationPreviewState),
+    CalibrationInline(CalibrationPreviewState),
     Locked(LockedSelector),
 }
 
@@ -1710,6 +1785,7 @@ pub(super) struct SettingsState {
     sub_cursor: usize,
     model_cursor: usize,
     calibration_max_scroll: Cell<Option<usize>>,
+    maintenance: MaintenanceInfo,
     overlay: SettingsOverlay,
     notice: Option<String>,
 }
@@ -1725,7 +1801,32 @@ fn stepped(at: usize, count: usize, forward: bool) -> usize {
 impl SettingsState {
     /// Starts the screen over, before the settings are read.
     pub(super) fn open(&mut self) {
+        let maintenance = std::mem::take(&mut self.maintenance);
         *self = Self::default();
+        self.maintenance = maintenance;
+    }
+
+    /// Opens Settings directly on a specific category (e.g., `/setup` -> `Background`, `/update` -> `Updates`).
+    pub(in crate::tui) fn open_tab(&mut self, tab: Tab) {
+        self.open();
+        self.tab = tab;
+        self.pane = SettingsPane::Items;
+    }
+
+    pub(in crate::tui) fn set_release_result(&mut self, result: Result<ReleaseCheck, String>) {
+        self.maintenance.release = match result {
+            Ok(check) if check.is_newer => ReleaseStatus::Available(check.latest),
+            Ok(_) => ReleaseStatus::UpToDate,
+            Err(err) => ReleaseStatus::Failed(err),
+        };
+    }
+
+    pub(in crate::tui) fn set_provider_targets(&mut self, targets: Vec<ProviderUpdateTarget>) {
+        self.maintenance.providers = targets;
+    }
+
+    pub(in crate::tui) fn set_setup_status(&mut self, status: SetupStatus) {
+        self.maintenance.setup = Some(status);
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
@@ -1847,14 +1948,18 @@ impl SettingsState {
 
     fn handle_calibration_preview_key(&mut self, code: KeyCode) -> SettingsEffect {
         let max_scroll = self.calibration_max_scroll.get();
-        let SettingsOverlay::CalibrationPreview(modal) = &mut self.overlay else {
+        let SettingsOverlay::CalibrationInline(modal) = &mut self.overlay else {
             return SettingsEffect::None;
         };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.overlay = SettingsOverlay::None;
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char('h' | 'l')
+            | KeyCode::Tab
+            | KeyCode::BackTab => {
                 modal.confirm = !modal.confirm;
             }
             KeyCode::Down | KeyCode::Char('j') => {
@@ -1927,33 +2032,6 @@ impl SettingsState {
         SettingsEffect::None
     }
 
-    fn handle_preview_modal_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
-                self.overlay = SettingsOverlay::None;
-            }
-            KeyCode::Right | KeyCode::Char('l') => {
-                let count = self
-                    .preferences
-                    .as_ref()
-                    .map_or(0, |prefs| known_models(prefs).len());
-                if count > 0 {
-                    self.model_cursor = stepped(self.model_cursor, count, true);
-                }
-            }
-            KeyCode::Left | KeyCode::Char('h') => {
-                let count = self
-                    .preferences
-                    .as_ref()
-                    .map_or(0, |prefs| known_models(prefs).len());
-                if count > 0 {
-                    self.model_cursor = stepped(self.model_cursor, count, false);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Handles one key.
     pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> SettingsEffect {
         if modifiers.contains(KeyModifiers::CONTROL) {
@@ -1977,11 +2055,7 @@ impl SettingsState {
                 }
                 return SettingsEffect::None;
             }
-            SettingsOverlay::PreviewModal => {
-                self.handle_preview_modal_key(code);
-                return SettingsEffect::None;
-            }
-            SettingsOverlay::CalibrationPreview(_) => {
+            SettingsOverlay::CalibrationInline(_) => {
                 return self.handle_calibration_preview_key(code);
             }
             SettingsOverlay::Locked(_) => return self.handle_locked_key(code),
@@ -2076,7 +2150,9 @@ impl SettingsState {
                     self.pane = SettingsPane::Categories;
                 }
             }
-            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
+            Setting::PrivacyActionsRow
+            | Setting::BackgroundTimerRow
+            | Setting::BackgroundShellRow => {
                 if forward {
                     self.sub_cursor = (self.sub_cursor + 1).min(1);
                 } else if self.sub_cursor > 0 {
@@ -2106,14 +2182,12 @@ impl SettingsState {
     fn activate_button(&mut self, setting: Setting) -> SettingsEffect {
         self.notice = None;
         match (setting, self.sub_cursor % 2) {
-            (Setting::AutocompactActionsRow, 0) => {
-                self.calibration_max_scroll.set(None);
-                self.overlay =
-                    SettingsOverlay::CalibrationPreview(CalibrationPreviewState::default());
-                SettingsEffect::None
-            }
             (Setting::AutocompactActionsRow, _) => {
-                self.overlay = SettingsOverlay::PreviewModal;
+                self.calibration_max_scroll.set(None);
+                self.overlay = SettingsOverlay::CalibrationInline(CalibrationPreviewState {
+                    scroll: 0,
+                    confirm: false,
+                });
                 SettingsEffect::None
             }
             (Setting::PrivacyActionsRow, 0) => {
@@ -2121,6 +2195,29 @@ impl SettingsState {
                 SettingsEffect::None
             }
             (Setting::PrivacyActionsRow, _) => SettingsEffect::OpenTelemetry,
+            (Setting::RoutingOpenRow, _) => SettingsEffect::OpenRouting,
+            (Setting::UpdatesActionsRow, _) => {
+                if let ReleaseStatus::Available(tag) = &self.maintenance.release {
+                    SettingsEffect::UpdateToly(tag.clone())
+                } else {
+                    self.maintenance.release = ReleaseStatus::Checking;
+                    SettingsEffect::CheckRelease
+                }
+            }
+            (Setting::ProviderUpdatesRow, _) => SettingsEffect::UpdateProviders,
+            (Setting::BackgroundTimerRow, 0) => {
+                let mins = TIMER_INTERVAL_PRESETS[DEFAULT_TIMER_PRESET_IDX];
+                SettingsEffect::ApplySetup(SetupOperation::InstallTimer(mins))
+            }
+            (Setting::BackgroundTimerRow, _) => {
+                SettingsEffect::ApplySetup(SetupOperation::EnableTimer)
+            }
+            (Setting::BackgroundShellRow, 0) => {
+                SettingsEffect::ApplySetup(SetupOperation::InstallShell)
+            }
+            (Setting::BackgroundShellRow, _) => {
+                SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
+            }
             _ => SettingsEffect::None,
         }
     }
@@ -2135,7 +2232,13 @@ impl SettingsState {
         };
         self.notice = None;
         match setting {
-            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
+            Setting::AutocompactActionsRow
+            | Setting::PrivacyActionsRow
+            | Setting::RoutingOpenRow
+            | Setting::UpdatesActionsRow
+            | Setting::ProviderUpdatesRow
+            | Setting::BackgroundTimerRow
+            | Setting::BackgroundShellRow => {
                 return self.activate_button(setting);
             }
             Setting::StatuslineProvidersRow => {

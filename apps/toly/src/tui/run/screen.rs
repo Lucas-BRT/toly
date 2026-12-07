@@ -8,7 +8,6 @@ use crate::run::routing::RunRequest;
 use crate::tui::accounts::{AccountChange, AccountsData, Addition, Removal};
 use crate::tui::home::HomeModel;
 use crate::tui::launch::{SessionEnd, SummaryState};
-use crate::tui::maintenance::MaintenanceStart;
 use crate::tui::options::{OptionsData, OptionsState};
 use crate::tui::routing::RoutingChange;
 use crate::tui::run::host::{Host, Surroundings};
@@ -49,7 +48,6 @@ pub(in crate::tui::run) enum Screen {
     Routing,
     Settings,
     Doctor,
-    Maintenance,
     Sessions,
     Telemetry,
     Welcome,
@@ -112,10 +110,8 @@ pub(in crate::tui::run) enum Manage {
     Prefer(PreferenceChange),
     CalibrateAutocompact(AutocompactPreset),
     Check,
-    LoadMaintenance(MaintenanceStart),
     ApplySetup(SetupOperation),
     SearchRelease,
-    ReadUninstallPlan,
     Welcome(WelcomeEffect),
 }
 

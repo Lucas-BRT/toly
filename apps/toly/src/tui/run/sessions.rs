@@ -109,7 +109,6 @@ impl Interface {
             | Screen::Routing
             | Screen::Settings
             | Screen::Doctor
-            | Screen::Maintenance
             | Screen::Sessions
             | Screen::Telemetry
             | Screen::Welcome => {

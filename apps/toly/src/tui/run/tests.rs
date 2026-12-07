@@ -3,7 +3,6 @@ use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
 use crate::ops::autocompact::CalibrationApplyOutcome;
 use crate::ops::import::{ImportCandidate, Imported};
-use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
@@ -113,9 +112,6 @@ impl Host for Probing {
         unimplemented!()
     }
     fn update(&mut self, _: &str) -> UpdateOutcome {
-        unimplemented!()
-    }
-    fn uninstall_plan(&self) -> Result<UninstallPlan> {
         unimplemented!()
     }
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {

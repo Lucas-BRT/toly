@@ -23,7 +23,6 @@ use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
 use crate::tui::launch::flow::Handoff;
-use crate::tui::maintenance::MaintenanceState;
 use crate::tui::options::OptionsState;
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
@@ -86,7 +85,6 @@ struct Interface {
     settings: SettingsState,
     doctor: DoctorState,
     doctor_job: Option<Receiver<Result<Vec<CheckItem>, String>>>,
-    maintenance: MaintenanceState,
     sessions: SessionsState,
     sessions_cache: BTreeMap<SessionsCacheKey, (SessionScanReport, Instant)>,
     sessions_job: Option<(SessionsCacheKey, Receiver<SessionScanReport>)>,
@@ -131,7 +129,6 @@ impl Interface {
             restyled: None,
             doctor: DoctorState::default(),
             doctor_job: None,
-            maintenance: MaintenanceState::default(),
             sessions: SessionsState::default(),
             sessions_cache: BTreeMap::new(),
             sessions_job: None,

@@ -11,13 +11,13 @@ use crate::tui::doctor::DoctorEffect;
 use crate::tui::home::{HomeEffect, OptionsStart};
 use crate::tui::launch::SummaryAction;
 use crate::tui::launch::view::SummaryFrame;
-use crate::tui::maintenance::MaintenanceEffect;
+use crate::tui::maintenance::MaintenanceStart;
 use crate::tui::options::{OptionsEffect, OptionsState};
 use crate::tui::routing::RoutingEffect;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
 use crate::tui::run::{Interface, sessions_cache_key};
 use crate::tui::sessions::SessionsEffect;
-use crate::tui::settings::SettingsEffect;
+use crate::tui::settings::{SettingsEffect, Tab as SettingsTab};
 use crate::tui::telemetry::TelemetryEffect;
 use crate::tui::view::MainTab;
 use crate::tui::welcome::WelcomeEffect;
@@ -184,11 +184,7 @@ impl Interface {
                 let effect = self.accounts.start_add();
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
-            HomeEffect::Maintenance(start) => {
-                self.screen = Screen::Maintenance;
-                self.maintenance.open_at(start);
-                Step::Manage(Manage::LoadMaintenance(start))
-            }
+            HomeEffect::Maintenance(start) => self.open_maintenance_in_settings(start),
             HomeEffect::Doctor => {
                 self.screen = Screen::Doctor;
                 self.doctor.open();
@@ -262,6 +258,16 @@ impl Interface {
         }
     }
 
+    fn open_maintenance_in_settings(&mut self, start: MaintenanceStart) -> Step {
+        self.tab_focus = false;
+        self.screen = Screen::Settings;
+        match start {
+            MaintenanceStart::Setup => self.settings.open_tab(SettingsTab::Background),
+            MaintenanceStart::Menu => self.settings.open_tab(SettingsTab::Updates),
+        }
+        Step::Manage(Manage::ReadPreferences)
+    }
+
     /// Leaves the open screen for the home.
     fn go_home(&mut self) -> Step {
         self.tab_focus = false;
@@ -282,7 +288,7 @@ impl Interface {
             Screen::Accounts => MainTab::Accounts,
             Screen::Sessions => MainTab::Sessions,
             Screen::Telemetry => MainTab::Usage,
-            Screen::Settings | Screen::Routing | Screen::Maintenance => MainTab::Settings,
+            Screen::Settings | Screen::Routing => MainTab::Settings,
             Screen::Doctor => MainTab::Doctor,
         }
     }
@@ -326,6 +332,16 @@ impl Interface {
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(None)
             }
+            SettingsEffect::OpenRouting => {
+                self.tab_focus = false;
+                self.screen = Screen::Routing;
+                self.routing.open();
+                Step::Manage(Manage::ReadRouting)
+            }
+            SettingsEffect::CheckRelease => Step::Manage(Manage::SearchRelease),
+            SettingsEffect::UpdateToly(tag) => Step::Update(tag),
+            SettingsEffect::UpdateProviders => Step::UpdateProviders(None),
+            SettingsEffect::ApplySetup(op) => Step::Manage(Manage::ApplySetup(op)),
         }
     }
 
@@ -336,20 +352,6 @@ impl Interface {
             DoctorEffect::Back => self.focus_tabs(),
             DoctorEffect::Quit => Step::Quit,
             DoctorEffect::Check => Step::Manage(Manage::Check),
-        }
-    }
-
-    /// What the event loop is asked for by the maintenance screen.
-    fn on_maintenance_effect(&mut self, effect: MaintenanceEffect) -> Step {
-        match effect {
-            MaintenanceEffect::None => Step::Stay,
-            MaintenanceEffect::Back => self.go_home(),
-            MaintenanceEffect::Quit => Step::Quit,
-            MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
-            MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
-            MaintenanceEffect::Update(tag) => Step::Update(tag),
-            MaintenanceEffect::UpdateProviders(provider) => Step::UpdateProviders(provider),
-            MaintenanceEffect::ApplySetup(operation) => Step::Manage(Manage::ApplySetup(operation)),
         }
     }
 
@@ -377,7 +379,6 @@ impl Interface {
             Screen::Settings => !self.settings.captures_digits(),
             Screen::Doctor => !self.doctor.captures_digits(),
             Screen::Routing => !self.routing.captures_digits(),
-            Screen::Maintenance => !self.maintenance.captures_digits(),
             Screen::Options => !self
                 .options
                 .as_ref()
@@ -530,10 +531,6 @@ impl Interface {
             Screen::Doctor => {
                 let effect = self.doctor.handle_key(code, modifiers);
                 self.on_doctor_effect(effect)
-            }
-            Screen::Maintenance => {
-                let effect = self.maintenance.handle_key(code, modifiers);
-                self.on_maintenance_effect(effect)
             }
             Screen::Sessions => match self.sessions.handle_key(code, modifiers) {
                 SessionsEffect::None => Step::Stay,

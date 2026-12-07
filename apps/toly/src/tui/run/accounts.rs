@@ -17,15 +17,8 @@ impl Interface {
         match change {
             Manage::Welcome(effect) => self.set_up(host, effect),
             Manage::Check => self.check(host),
-            Manage::LoadMaintenance(start) => self.load_maintenance(host, start),
             Manage::ApplySetup(operation) => self.apply_setup(host, operation),
             Manage::SearchRelease => self.search_release(host),
-            Manage::ReadUninstallPlan => match host.uninstall_plan() {
-                Ok(plan) => self.maintenance.show_plan(plan),
-                Err(error) => self
-                    .maintenance
-                    .set_notice(format!("Could not look: {error:#}")),
-            },
             Manage::ReadPreferences => self.read_preferences(host),
             Manage::Prefer(change) => self.prefer(host, change),
             Manage::CalibrateAutocompact(preset) => self.calibrate_autocompact(host, preset),

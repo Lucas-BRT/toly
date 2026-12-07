@@ -8,7 +8,6 @@ use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
-use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
@@ -185,13 +184,6 @@ pub(crate) trait Host {
             summary: String::new(),
         })
     }
-
-    /// What uninstalling would remove, changing nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if what is installed cannot be inspected.
-    fn uninstall_plan(&self) -> Result<UninstallPlan>;
 
     /// Records that the setup of the first run is over.
     ///
