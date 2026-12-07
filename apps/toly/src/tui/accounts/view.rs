@@ -35,16 +35,20 @@ const LIST_KEYS: &[(&str, &str)] = &[
 /// Every key of the detail.
 const DETAIL_KEYS: &[(&str, &str)] = &[
     ("1-6", "jump to a top tab"),
-    ("↑↓ / j k", "choose an action"),
-    ("enter", "do the chosen action"),
+    (
+        "←→ / tab",
+        "switch inner tab (Quota, Sessions, Profile, Stats)",
+    ),
     ("← / esc", "back to accounts list"),
-    ("e", "edit label and priority"),
+    ("enter", "run on this account"),
     ("l", "log in, leaving toly"),
+    ("e", "edit label and priority"),
+    ("d / space", "enable or disable in routing"),
+    ("x", "remove account"),
     ("r", "probe every account"),
-    ("m", "switch between quota windows and models"),
-    ("g", "next model scope"),
-    ("t / T", "toggle telemetry panel / open Usage"),
+    ("m / g", "switch quota vs models / next model scope"),
     ("PgUp / PgDn", "page quota or model lines"),
+    ("T", "open 4 Usage focused on this account"),
     ("? / esc", "close this help"),
     ("q / ctrl+c", "quit"),
 ];
@@ -83,19 +87,8 @@ impl AccountsFrame<'_> {
         let block = panel(title, true, self.theme)
             .title(Line::raw(count).alignment(Alignment::Right))
             .border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Accounts, self.theme);
         frame.render_widget(block, area);
-        let main_view = detail.is_none()
-            && self.state.add.is_none()
-            && self.state.import.is_none()
-            && self.state.edit.is_none()
-            && self.state.removal.is_none()
-            && !self.state.progress;
-        let inner = if main_view {
-            render_tab_bar(frame, inner, MainTab::Accounts, self.theme)
-        } else {
-            inner
-        };
         let [body, notice, bottom] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(NOTICE_ROWS),
@@ -134,37 +127,17 @@ impl AccountsFrame<'_> {
             }
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);
-            let needs_login = matches!(
-                self.data.state_of(account),
-                super::AccountState::AuthRequired | super::AccountState::Unknown
-            );
-            let enter_verb = super::DetailAction::ALL
-                .get(self.state.action)
-                .map_or("select", |act| {
-                    act.enter_label(account.enabled, needs_login)
-                });
-            if self.state.show_models {
-                vec![
-                    ("↑↓", "choose"),
-                    ("enter", enter_verb),
-                    ("r", "probe"),
-                    ("m", "quota"),
-                    ("g", "scope"),
-                    ("t", "stats"),
-                    ("?", "help"),
-                    ("esc", "back"),
-                ]
-            } else {
-                vec![
-                    ("↑↓", "choose"),
-                    ("enter", enter_verb),
-                    ("r", "probe"),
-                    ("m", "models"),
-                    ("t", "stats"),
-                    ("?", "help"),
-                    ("esc", "back"),
-                ]
-            }
+            let toggle_verb = if account.enabled { "disable" } else { "enable" };
+            vec![
+                ("l", "log in"),
+                ("enter", "run here"),
+                ("e", "edit"),
+                ("d", toggle_verb),
+                ("x", "remove"),
+                ("←→", "tab"),
+                ("?", "help"),
+                ("esc", "list"),
+            ]
         } else {
             self.render_list(frame, body);
             vec![
@@ -174,7 +147,7 @@ impl AccountsFrame<'_> {
                 ("l", "login"),
                 ("r", "probe"),
                 ("?", "help"),
-                ("esc", "home"),
+                ("esc", "tabs"),
             ]
         };
 

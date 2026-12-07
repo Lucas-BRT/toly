@@ -30,7 +30,7 @@ use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKi
 
 pub(crate) use add::AddPreview;
 pub(in crate::tui) use add::Addition;
-pub(in crate::tui) use detail::DetailAction;
+pub(in crate::tui) use detail::DetailTab;
 pub(in crate::tui) use edit::AccountChange;
 pub(in crate::tui) use modes::{AccountState, FilterMode, SortMode};
 pub(crate) use remove::FolderSize;
@@ -105,7 +105,7 @@ pub(in crate::tui) struct AccountsState {
     sort: SortMode,
     filter: FilterMode,
     provider_filter: Option<ProviderKind>,
-    action: usize,
+    detail_tab: DetailTab,
     quota_page: usize,
     /// The last page of the quota as last drawn, which depends on the rows left for it.
     last_quota_page: Cell<usize>,
@@ -155,7 +155,7 @@ impl AccountsState {
     fn open_detail(&mut self, account: AccountId) {
         self.selected = Some(account.clone());
         self.detail = Some(account);
-        self.action = 0;
+        self.detail_tab = DetailTab::Quota;
         self.quota_page = 0;
         self.show_models = false;
         self.scope_index = 0;
@@ -222,6 +222,9 @@ impl AccountsState {
             return AccountsEffect::Quit;
         }
         let current = self.current(data);
+        if self.detail.is_some() {
+            return self.handle_open_detail_key(code, current, data);
+        }
         match code {
             KeyCode::Down | KeyCode::Char('j') => self.step(true, data),
             KeyCode::Up | KeyCode::Char('k') => self.step(false, data),
@@ -234,45 +237,109 @@ impl AccountsState {
             }
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 self.notice = None;
-                if self.detail.take().is_none() {
-                    return AccountsEffect::Back;
-                }
+                return AccountsEffect::Back;
             }
-            KeyCode::Right if self.detail.is_none() => {
+            KeyCode::Right | KeyCode::Enter => {
                 if let Some(account) = current {
                     self.notice = None;
                     self.open_detail(account.id.clone());
                 }
             }
+            _ => return self.handle_list_key(code, current, data),
+        }
+        AccountsEffect::None
+    }
+
+    fn handle_open_detail_key(
+        &mut self,
+        code: KeyCode,
+        current: Option<&AccountConfig>,
+        data: AccountsData<'_>,
+    ) -> AccountsEffect {
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => self.step(true, data),
+            KeyCode::Up | KeyCode::Char('k') => self.step(false, data),
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('r') => return AccountsEffect::Probe,
+            KeyCode::Char('l') => {
+                if let Some(account) = current {
+                    return AccountsEffect::Login(account.id.clone());
+                }
+            }
+            KeyCode::Esc => {
+                self.notice = None;
+                self.detail = None;
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.notice = None;
+                if self.detail_tab == DetailTab::Quota {
+                    self.detail = None;
+                } else {
+                    self.detail_tab = self.detail_tab.step(false);
+                }
+            }
+            KeyCode::Right | KeyCode::Tab => return self.step_detail_tab(true, current),
+            KeyCode::BackTab => return self.step_detail_tab(false, current),
             KeyCode::Enter => {
                 if let Some(account) = current {
-                    if self.detail.is_some() {
-                        return self.activate(account);
-                    }
-                    self.notice = None;
-                    self.open_detail(account.id.clone());
+                    return if account.enabled {
+                        AccountsEffect::Run(account.id.clone())
+                    } else {
+                        self.notice = Some("Enable the account before running on it.".to_owned());
+                        AccountsEffect::None
+                    };
                 }
             }
-            KeyCode::Char('e') if self.detail.is_some() => {
+            KeyCode::Char('e') => {
                 if let Some(account) = current {
                     self.start_edit(account);
                 }
             }
-            KeyCode::Char('t') if self.detail.is_some() => {
-                self.show_telemetry = !self.show_telemetry;
-                if self.show_telemetry
+            KeyCode::Char('d' | ' ') => {
+                if let Some(account) = current {
+                    return Self::toggle(account);
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(account) = current {
+                    self.notice = None;
+                    self.removal = Some(remove::RemoveForm::new(account.id.clone()));
+                    return AccountsEffect::MeasureProfile(account.id.clone());
+                }
+            }
+            KeyCode::Char('t') => {
+                self.detail_tab = if self.detail_tab == DetailTab::Stats {
+                    DetailTab::Quota
+                } else {
+                    DetailTab::Stats
+                };
+                self.show_telemetry = self.detail_tab == DetailTab::Stats;
+                if self.detail_tab == DetailTab::Stats
                     && let Some(account) = current
                 {
                     return AccountsEffect::LoadTelemetry(account.id.clone());
                 }
             }
-            KeyCode::Char('T') if self.detail.is_some() => {
+            KeyCode::Char('T') => {
                 if let Some(account) = current {
                     return AccountsEffect::OpenTelemetry(account.id.clone());
                 }
             }
-            _ if self.detail.is_some() => self.handle_detail_key(code),
-            _ => return self.handle_list_key(code, current, data),
+            _ => self.handle_detail_key(code),
+        }
+        AccountsEffect::None
+    }
+
+    fn step_detail_tab(
+        &mut self,
+        forward: bool,
+        current: Option<&AccountConfig>,
+    ) -> AccountsEffect {
+        self.detail_tab = self.detail_tab.step(forward);
+        if matches!(self.detail_tab, DetailTab::Sessions | DetailTab::Stats)
+            && let Some(account) = current
+        {
+            return AccountsEffect::LoadTelemetry(account.id.clone());
         }
         AccountsEffect::None
     }

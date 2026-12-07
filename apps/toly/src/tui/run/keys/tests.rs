@@ -99,7 +99,6 @@ fn control_c_quits_from_every_screen() {
         Screen::Home,
         Screen::Accounts,
         Screen::Options,
-        Screen::DryRun,
         Screen::Routing,
         Screen::Settings,
         Screen::Doctor,
@@ -111,10 +110,6 @@ fn control_c_quits_from_every_screen() {
         let mut interface = on(screen);
         if matches!(screen, Screen::Options) {
             world.open_options(&mut interface);
-        }
-        if matches!(screen, Screen::DryRun) {
-            world.open_options(&mut interface);
-            interface.screen = Screen::DryRun;
         }
         assert_eq!(world.interrupt(&mut interface), Step::Quit, "{screen:?}");
     }
@@ -356,15 +351,12 @@ fn the_setup_hands_its_answers_to_the_loop() {
 }
 
 #[test]
-fn escape_leaves_the_dry_run_for_the_options_and_those_for_the_home() {
+fn escape_leaves_options_for_home() {
     let world = World::new();
     let mut interface = on(Screen::Home);
     world.open_options(&mut interface);
     assert_eq!(interface.screen, Screen::Options);
 
-    interface.screen = Screen::DryRun;
-    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
-    assert_eq!(interface.screen, Screen::Options);
     assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
     assert_eq!(interface.screen, Screen::Home);
 }

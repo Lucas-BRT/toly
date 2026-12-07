@@ -198,7 +198,7 @@ fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
     let mut state = AccountsState::default();
     state.show_progress();
     let profile = |_: &AccountConfig| String::new();
-    assert_centred(1..19, |frame, theme| {
+    assert_centred(3..19, |frame, theme| {
         AccountsFrame {
             state: &state,
             data: AccountsData {

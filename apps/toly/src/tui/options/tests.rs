@@ -1,10 +1,10 @@
-use super::view::{DRY_RUN_ROWS, DryRunFrame, OptionsFrame, dry_run_rows};
+use super::view::OptionsFrame;
 use super::*;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::commands::Command;
 use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
-use crate::tui::snapshots::{assert_centred, assert_snapshot};
+use crate::tui::snapshots::assert_snapshot;
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, Utc};
@@ -333,7 +333,6 @@ fn footer_enter_hints_match_each_focused_field() {
         (Field::Arguments, "next"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
-        (Field::DryRun, "dry run"),
         (Field::Cancel, "cancel"),
     ];
     for (field, want) in expected {
@@ -354,12 +353,7 @@ fn presentation_clarifies_quota_group_cached_choice_and_policy() {
     let mut state = fixture.open();
     fixture.choose(&mut state, Field::Policy, 1);
     let drawn = draw_options(&state, &Ok(plan()));
-    for expected in [
-        "Quota group",
-        "model quota group",
-        "highest remaining quota first",
-        "CACHED CHOICE",
-    ] {
+    for expected in ["WILL RUN", "WHY", "most-quota", "COMMAND"] {
         assert!(
             drawn.contains(expected),
             "missing `{expected}` in:\n{drawn}"
@@ -437,29 +431,10 @@ fn enter_launches_only_from_its_button() {
         }
     }
     assert!(effects.iter().all(|effect| *effect == OptionsEffect::None));
-    for expected in [
-        OptionsEffect::Launch,
-        OptionsEffect::DryRun,
-        OptionsEffect::Back,
-    ] {
+    for expected in [OptionsEffect::Launch, OptionsEffect::Back] {
         assert_eq!(fixture.press(&mut state, KeyCode::Enter), expected);
         fixture.press(&mut state, KeyCode::Right);
     }
-}
-
-#[test]
-fn the_dry_run_scrolls_within_its_rows_and_launches_or_goes_back() {
-    let rows = vec![(String::new(), "row".to_owned()); DRY_RUN_ROWS + 2];
-    let mut state = DryRunState::new(rows);
-    let press = |state: &mut DryRunState, code| state.handle_key(code, KeyModifiers::NONE);
-    for _ in 0..5 {
-        press(&mut state, KeyCode::Down);
-    }
-    assert_eq!(state.scroll, 2);
-    assert_eq!(press(&mut state, KeyCode::Enter), OptionsEffect::Launch);
-    press(&mut state, KeyCode::Right);
-    assert_eq!(press(&mut state, KeyCode::Enter), OptionsEffect::Back);
-    assert_eq!(press(&mut state, KeyCode::Esc), OptionsEffect::Back);
 }
 
 fn plan() -> RunPlan {
@@ -592,7 +567,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let plan = Ok(plan());
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["toly > Run"], |frame| {
+        assert_frame_invariants(w, h, &["Run options"], |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),
@@ -627,49 +602,4 @@ fn the_options_of_a_named_account_say_what_does_not_apply_and_why_nothing_runs()
     state.set_notice("Nothing would be launched.");
 
     assert_snapshot("run-options-account", &draw_options(&state, &Err(reason)));
-}
-
-#[test]
-fn the_dry_run_explains_the_choice_and_what_would_be_launched() {
-    let rows = dry_run_rows(&plan(), false);
-    assert_snapshot(
-        "run-dry",
-        &draw(|frame, theme| {
-            DryRunFrame {
-                theme,
-                rows: &rows,
-                scroll: 0,
-                back: false,
-            }
-            .render(frame);
-        }),
-    );
-}
-
-#[test]
-fn the_options_and_the_dry_run_stay_in_the_middle_of_a_large_terminal() {
-    let fixture = Fixture::new();
-    let state = fixture.open();
-    let planned = Ok(plan());
-    assert_centred(1..21, |frame, theme| {
-        OptionsFrame {
-            state: &state,
-            data: fixture.data(),
-            theme,
-            plan: &planned,
-            default_policy: "most-quota (project)",
-            now: now(),
-        }
-        .render(frame);
-    });
-    let rows = dry_run_rows(&plan(), false);
-    assert_centred(1..21, |frame, theme| {
-        DryRunFrame {
-            theme,
-            rows: &rows,
-            scroll: 0,
-            back: false,
-        }
-        .render(frame);
-    });
 }

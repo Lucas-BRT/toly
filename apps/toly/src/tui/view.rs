@@ -715,12 +715,6 @@ pub(super) fn framed(
     body
 }
 
-/// Writes `line` `row` rows below the top of `area`, if that row is inside it.
-pub(super) fn put_line(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>) {
-    let at = Rect::new(area.x, area.y.saturating_add(row), area.width, 1).intersection(area);
-    frame.render_widget(Paragraph::new(line), at);
-}
-
 /// Word-wraps `text` into lines of at most `max_width` characters.
 fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
     let limit = max_width.max(1);

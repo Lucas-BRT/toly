@@ -6,15 +6,35 @@ use super::remove::{Choice, FolderSize, RemoveForm};
 use super::view::AccountsFrame;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
-use crate::tui::quota::{model_scopes, quota_view_lines, span};
+use crate::tui::quota::{model_scopes, quota_view_lines, span, state_style};
 use crate::tui::telemetry::side_panel_lines;
-use crate::tui::view::wrapped_line_count;
+use crate::tui::view::{stepped, truncate_middle_path, wrapped_line_count};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use toly_core::{AccountConfig, ProviderKind};
+
+/// Inner tabs of the account detail screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::tui) enum DetailTab {
+    #[default]
+    Quota,
+    Sessions,
+    Profile,
+    Stats,
+}
+
+impl DetailTab {
+    pub(super) const ALL: [Self; 4] = [Self::Quota, Self::Sessions, Self::Profile, Self::Stats];
+
+    pub(super) fn step(self, forward: bool) -> Self {
+        let at = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[stepped(at, Self::ALL.len(), forward)]
+    }
+}
 
 /// Columns of an edit field line that its value cannot use.
 const FIELD_MARGIN: usize = 16;
@@ -75,23 +95,111 @@ pub(super) const fn provider_limit(provider: ProviderKind) -> Option<&'static st
 }
 
 impl AccountsFrame<'_> {
-    /// Who the account is, where its profile is and what it shares.
-    fn heading_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
-        let status = self.data.status(account);
-        let sessions = status.map_or(0, |s| s.sessions.count());
-        let badge = self.data.state_of(account).label();
-        let mut lines = vec![
-            Line::styled(
-                format!(
-                    "{}, {badge}, priority {}, \"{}\", {sessions} sessions",
-                    account.provider, account.priority, account.label
-                ),
-                self.theme.heading(),
+    /// Card header: account id, provider, colored ● state, priority, and label.
+    fn card_header(&self, account: &AccountConfig) -> Line<'static> {
+        let state = self.data.state_of(account);
+        let badge = state.label();
+        let mut spans = vec![
+            Span::styled(
+                account.id.to_string(),
+                self.theme.heading().add_modifier(Modifier::BOLD),
             ),
-            Line::raw(format!("profile  {}", (self.profile)(account))),
+            Span::styled(format!("   {}   ", account.provider), self.theme.muted()),
+            Span::styled(format!("● {badge}"), state_style(state, self.theme)),
+            Span::styled(
+                format!("   priority {}", account.priority),
+                self.theme.muted(),
+            ),
         ];
+        if !account.label.as_str().is_empty() && account.label.as_str() != account.id.as_str() {
+            spans.push(Span::styled(
+                format!("   \"{}\"", account.label),
+                self.theme.muted(),
+            ));
+        }
+        Line::from(spans)
+    }
+
+    fn inner_tabs_line(&self, account: &AccountConfig) -> Line<'static> {
+        let active_sessions =
+            usize::try_from(self.data.status(account).map_or(0, |s| s.sessions.count()))
+                .unwrap_or(0);
+        let logged_sessions = self
+            .telemetry
+            .and_then(|map| map.get(&account.id))
+            .map_or(0, |s| s.recent_sessions.len());
+        let session_count = active_sessions.max(logged_sessions);
+        let mut spans = Vec::new();
+        for (idx, tab) in DetailTab::ALL.into_iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw("   "));
+            }
+            let text = match tab {
+                DetailTab::Quota => "Quota".to_owned(),
+                DetailTab::Sessions => format!("Sessions ({session_count})"),
+                DetailTab::Profile => "Profile".to_owned(),
+                DetailTab::Stats => "Stats".to_owned(),
+            };
+            if tab == self.state.detail_tab {
+                spans.push(Span::styled(
+                    format!("[{text}]"),
+                    self.theme.selected().add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(text, self.theme.muted()));
+            }
+        }
+        Line::from(spans)
+    }
+
+    fn render_sessions_tab(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
+        let active = self.data.status(account).map_or(0, |s| s.sessions.count());
+        let mut lines = vec![Line::styled(
+            format!("Active tracked sessions: {active}"),
+            self.theme.heading(),
+        )];
+        if let Some(summary) = self.telemetry.and_then(|map| map.get(&account.id))
+            && !summary.recent_sessions.is_empty()
+        {
+            lines.push(Line::raw(""));
+            for session in summary.recent_sessions.iter().take(10) {
+                let model = session.model.as_deref().unwrap_or("-");
+                let hit = session
+                    .usage
+                    .cache_hit_percent()
+                    .map_or_else(|| "-".to_owned(), |p| format!("{p:.0}%"));
+                lines.push(Line::raw(format!(
+                    "  {}  {model}  {} turns  hit {hit}",
+                    session.session_id, session.turns
+                )));
+            }
+        } else {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "No recent session logs loaded yet. Open 3 Sessions to browse or resume.",
+                self.theme.muted(),
+            ));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+    }
+
+    fn render_profile_tab(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
+        let profile = truncate_middle_path(
+            &(self.profile)(account),
+            usize::from(area.width).saturating_sub(10),
+        );
+        let mut lines = vec![
+            Line::raw(format!("profile  {profile}")),
+            Line::raw(format!("provider {}", account.provider)),
+            Line::raw(format!("priority {}", account.priority)),
+            Line::raw(format!("label    \"{}\"", account.label)),
+        ];
+        if let Some(bin) = &account.binary_override {
+            lines.push(Line::raw(format!("binary   {bin}")));
+        }
+        lines.push(Line::raw(""));
         lines.extend(sharing_lines(account).into_iter().map(Line::raw));
-        lines
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
     }
 
     /// Active cooldowns and the last failure.
@@ -184,30 +292,6 @@ impl AccountsFrame<'_> {
         );
         let shown: Vec<_> = entries.into_iter().skip(offset).take(page).collect();
         frame.render_widget(Paragraph::new(shown), quota);
-    }
-
-    fn menu_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
-        let needs_login = matches!(
-            self.data.state_of(account),
-            super::AccountState::AuthRequired | super::AccountState::Unknown
-        );
-        DetailAction::ALL
-            .iter()
-            .enumerate()
-            .map(|(index, action)| {
-                let selected = index == self.state.action;
-                let marker = if selected { "> " } else { "  " };
-                let line = Line::raw(format!(
-                    "{marker}{}",
-                    action.label(account.enabled, needs_login)
-                ));
-                if selected {
-                    line.style(self.theme.selected())
-                } else {
-                    line
-                }
-            })
-            .collect()
     }
 
     /// The open edit, in place of the detail.
@@ -311,7 +395,6 @@ impl AccountsFrame<'_> {
     }
 
     pub(super) fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        let head = self.heading_lines(account);
         let tail = self.trouble_lines(account);
         let rows = |count: usize| u16::try_from(count).unwrap_or_default();
         let padded = Rect::new(
@@ -325,31 +408,54 @@ impl AccountsFrame<'_> {
         } else {
             rows(wrapped_line_count(&tail, padded.width))
         };
-        let [head_area, _, quota_title, quota, tail_area, _, actions] = Layout::vertical([
-            Constraint::Length(rows(head.len())),
+        let [card_area, tail_area, tabs_area, rule_area, tab_body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(tail_rows),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(tail_rows),
-            Constraint::Length(1),
-            Constraint::Length(rows(DetailAction::ALL.len())),
         ])
         .areas(padded);
-        frame.render_widget(Paragraph::new(head), head_area);
-        if self.state.show_telemetry && quota.width >= TELEMETRY_SPLIT_MIN_WIDTH {
-            let [left_title, right_title] =
-                Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
-                    .areas(quota_title);
-            let [left_quota, right_telemetry] =
-                Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
-                    .areas(quota);
-            self.render_quota(frame, left_title, left_quota, account);
-            self.render_telemetry_panel(frame, right_title, right_telemetry, account);
-        } else {
-            self.render_quota(frame, quota_title, quota, account);
+        frame.render_widget(Paragraph::new(self.card_header(account)), card_area);
+        if tail_rows > 0 {
+            frame.render_widget(Paragraph::new(tail).wrap(Wrap { trim: false }), tail_area);
         }
-        frame.render_widget(Paragraph::new(tail).wrap(Wrap { trim: false }), tail_area);
-        frame.render_widget(Paragraph::new(self.menu_lines(account)), actions);
+        frame.render_widget(Paragraph::new(self.inner_tabs_line(account)), tabs_area);
+        frame.render_widget(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(self.theme.line()),
+            rule_area,
+        );
+        match self.state.detail_tab {
+            DetailTab::Quota => {
+                let [quota_title, quota] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(tab_body);
+                if self.state.show_telemetry && quota.width >= TELEMETRY_SPLIT_MIN_WIDTH {
+                    let [left_title, right_title] = Layout::horizontal([
+                        Constraint::Percentage(55),
+                        Constraint::Percentage(45),
+                    ])
+                    .areas(quota_title);
+                    let [left_quota, right_telemetry] = Layout::horizontal([
+                        Constraint::Percentage(55),
+                        Constraint::Percentage(45),
+                    ])
+                    .areas(quota);
+                    self.render_quota(frame, left_title, left_quota, account);
+                    self.render_telemetry_panel(frame, right_title, right_telemetry, account);
+                } else {
+                    self.render_quota(frame, quota_title, quota, account);
+                }
+            }
+            DetailTab::Sessions => self.render_sessions_tab(frame, tab_body, account),
+            DetailTab::Profile => self.render_profile_tab(frame, tab_body, account),
+            DetailTab::Stats => {
+                let [title, body] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(tab_body);
+                self.render_telemetry_panel(frame, title, body, account);
+            }
+        }
     }
 
     fn render_telemetry_panel(
@@ -369,75 +475,9 @@ impl AccountsFrame<'_> {
     }
 }
 
-/// A line of the detail's menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::tui) enum DetailAction {
-    Run,
-    Login,
-    Toggle,
-    Edit,
-    Remove,
-}
-
-impl DetailAction {
-    pub(in crate::tui::accounts) const ALL: [Self; 5] = [
-        Self::Run,
-        Self::Login,
-        Self::Toggle,
-        Self::Edit,
-        Self::Remove,
-    ];
-
-    const fn label(self, enabled: bool, needs_login: bool) -> &'static str {
-        match self {
-            Self::Run => "Run on this account",
-            Self::Login if needs_login => "Log in (leaves toly to authenticate)",
-            Self::Login => "Re-authenticate (leaves toly)",
-            Self::Toggle if enabled => "Disable (skip in routing)",
-            Self::Toggle => "Enable (include in routing)",
-            Self::Edit => "Edit label and priority",
-            Self::Remove => "Remove account...",
-        }
-    }
-
-    pub(super) const fn enter_label(self, enabled: bool, needs_login: bool) -> &'static str {
-        match self {
-            Self::Run => "run",
-            Self::Login if needs_login => "log in",
-            Self::Login => "re-auth",
-            Self::Toggle if enabled => "disable",
-            Self::Toggle => "enable",
-            Self::Edit => "edit",
-            Self::Remove => "remove",
-        }
-    }
-}
-
 impl AccountsState {
     pub(in crate::tui::accounts) fn toggle(account: &AccountConfig) -> AccountsEffect {
         AccountsEffect::SetEnabled(account.id.clone(), !account.enabled)
-    }
-
-    pub(in crate::tui::accounts) fn activate(&mut self, account: &AccountConfig) -> AccountsEffect {
-        match DetailAction::ALL.get(self.action) {
-            Some(DetailAction::Run) if account.enabled => AccountsEffect::Run(account.id.clone()),
-            Some(DetailAction::Run) => {
-                self.notice = Some("Enable the account before running on it.".to_owned());
-                AccountsEffect::None
-            }
-            Some(DetailAction::Login) => AccountsEffect::Login(account.id.clone()),
-            Some(DetailAction::Toggle) => Self::toggle(account),
-            Some(DetailAction::Edit) => {
-                self.start_edit(account);
-                AccountsEffect::None
-            }
-            Some(DetailAction::Remove) => {
-                self.notice = None;
-                self.removal = Some(RemoveForm::new(account.id.clone()));
-                AccountsEffect::MeasureProfile(account.id.clone())
-            }
-            None => AccountsEffect::None,
-        }
     }
 
     /// The keys that only page and switch what the detail lists.

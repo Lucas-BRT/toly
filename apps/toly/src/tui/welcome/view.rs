@@ -7,7 +7,8 @@ use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::text::Line;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use std::time::Duration;
 use toly_mascot::{Armadillo, Coat, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
@@ -33,7 +34,7 @@ impl WelcomeFrame<'_> {
             Step::Import(_) => 1,
             Step::Share { .. } => 2,
             Step::Armadillo { .. } => 3,
-            Step::Summary(_) | Step::Done => STEPS,
+            Step::Summary { .. } | Step::Done => STEPS,
         };
         let title = format!(" Welcome to toly, step {number} of {STEPS} ");
         let block = panel(title, true, self.theme).border_style(self.theme.line());
@@ -93,13 +94,18 @@ impl WelcomeFrame<'_> {
                     ]
                 }
             }
-            Step::Summary(imported) => {
-                let lines = self.summary_lines(imported);
+            Step::Summary { imported, button } => {
+                let lines = self.summary_lines(imported, *button);
                 frame.render_widget(
                     Paragraph::new(lines).wrap(Wrap { trim: false }),
                     padded(body),
                 );
-                &[("enter", "go to home"), ("esc", "home")]
+                let has_login = imported.iter().any(|a| a.needs_login);
+                if has_login {
+                    &[("←→", "choose"), ("enter", "continue"), ("esc", "home")]
+                } else {
+                    &[("enter", "go to home"), ("esc", "home")]
+                }
             }
             Step::Done => &[],
         };
@@ -137,7 +143,7 @@ impl WelcomeFrame<'_> {
             choice_line(self.theme, !share, "no, keep everything on this computer"),
             Line::raw(""),
             Line::styled(
-                "Your own usage is always recorded locally. /settings changes this later.",
+                "Your own usage is always recorded locally. 5 Settings changes this later.",
                 self.theme.muted(),
             ),
         ];
@@ -167,31 +173,63 @@ impl WelcomeFrame<'_> {
             choice_line(self.theme, !text_only, "yes, keep it"),
             choice_line(self.theme, text_only, "no, use text only"),
             Line::raw(""),
-            Line::styled("/settings changes it later.", self.theme.muted()),
+            Line::styled("5 Settings changes it later.", self.theme.muted()),
         ];
         frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), question);
     }
 
-    fn summary_lines(&self, imported: &[Imported]) -> Vec<Line<'static>> {
+    fn summary_lines(&self, imported: &[Imported], button: usize) -> Vec<Line<'static>> {
         let mut lines = vec![Line::styled("Ready", self.theme.heading()), Line::raw("")];
         if imported.is_empty() {
-            lines.push(Line::raw("Nothing was imported."));
+            lines.push(Line::raw(
+                "Nothing was imported yet. You can add or import accounts on Home.",
+            ));
         } else {
-            lines.extend(imported.iter().map(|account| {
-                let state = if account.needs_login {
-                    "registered — sign in before running"
+            for account in imported {
+                if account.needs_login {
+                    lines.push(Line::styled(
+                        format!("  ! {} — needs login before running", account.id),
+                        self.theme.warn(),
+                    ));
                 } else {
-                    "imported into isolated profile"
-                };
-                Line::raw(format!("  {}: {state}", account.id))
-            }));
+                    lines.push(Line::styled(
+                        format!("  ✓ {} — imported into isolated profile", account.id),
+                        self.theme.leaf(),
+                    ));
+                }
+            }
         }
+        lines.push(Line::raw(""));
+        let first_unauthed = imported.iter().find(|a| a.needs_login);
+        let mut btn_spans = vec![Span::raw("  ")];
+        if let Some(account) = first_unauthed {
+            let primary_style = if button == 0 {
+                self.theme.selected().add_modifier(Modifier::BOLD)
+            } else {
+                self.theme.heading()
+            };
+            let home_style = if button == 1 {
+                self.theme.selected().add_modifier(Modifier::BOLD)
+            } else {
+                self.theme.ink()
+            };
+            btn_spans.push(Span::styled(
+                format!("[ Log in to {} now ]", account.id),
+                primary_style,
+            ));
+            btn_spans.push(Span::raw("   "));
+            btn_spans.push(Span::styled("[ Go to Home ]", home_style));
+        } else {
+            btn_spans.push(Span::styled(
+                "[ Go to Home ]",
+                self.theme.selected().add_modifier(Modifier::BOLD),
+            ));
+        }
+        lines.push(Line::from(btn_spans));
         lines.extend([
             Line::raw(""),
-            Line::raw("On the home screen:"),
-            Line::raw("  a or /add       create a new isolated account"),
-            Line::raw("  i or /import    copy logins from installed CLIs"),
-            Line::raw("  /accounts       sign in, manage profiles and quotas"),
+            Line::styled("Top tabs (press 1-6 anytime):", self.theme.muted()),
+            Line::raw("  1 Home · 2 Accounts · 3 Sessions · 4 Usage · 5 Settings · 6 Doctor"),
         ]);
         lines
     }

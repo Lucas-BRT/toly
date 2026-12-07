@@ -58,7 +58,7 @@ impl Interface {
                         .set_notice(format!("The setup will open again: {error:#}"));
                 }
             }
-            WelcomeEffect::None | WelcomeEffect::Quit => {}
+            WelcomeEffect::Login(_) | WelcomeEffect::None | WelcomeEffect::Quit => {}
         }
     }
 

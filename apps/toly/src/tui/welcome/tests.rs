@@ -126,10 +126,22 @@ fn each_step_can_be_skipped_down_to_the_summary_which_lists_the_import() {
     }]);
     state.go_to_armadillo();
     state.go_to_summary();
+    let summary = screen(&state, Appearance::Armadillo);
     assert!(
-        screen(&state, Appearance::Armadillo)
-            .contains("claude-host: registered — sign in before running")
+        summary.contains("! claude-host — needs login before running"),
+        "{summary}"
     );
+    assert!(
+        summary.contains("[ Log in to claude-host now ]"),
+        "{summary}"
+    );
+    assert!(summary.contains("[ Go to Home ]"), "{summary}");
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        WelcomeEffect::Login("claude-host".parse().expect("id"))
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Enter), WelcomeEffect::Finish);
 }
 
 #[test]
@@ -209,7 +221,7 @@ proptest::proptest! {
                         .collect();
                     state.imported(imported);
                 }
-                WelcomeEffect::Finish => break,
+                WelcomeEffect::Finish | WelcomeEffect::Login(_) => break,
                 WelcomeEffect::None | WelcomeEffect::Quit => {}
             }
         }

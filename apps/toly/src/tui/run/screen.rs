@@ -45,7 +45,6 @@ pub(in crate::tui::run) enum Screen {
     Home,
     Accounts,
     Options,
-    DryRun,
     Summary,
     Routing,
     Settings,

@@ -379,7 +379,7 @@ fn keys_enable_disable_log_in_and_probe() {
     );
     world.accounts[1].enabled = false;
     state.open(Some(alpha.clone()));
-    assert!(world.screen(&state, None).contains("Enable"));
+    assert!(world.screen(&state, None).contains("enable"));
     // A disabled account cannot be run on.
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
@@ -389,15 +389,12 @@ fn keys_enable_disable_log_in_and_probe() {
         state.notice.as_deref(),
         Some("Enable the account before running on it.")
     );
-    world.press(&mut state, KeyCode::Char('j'));
-    world.press(&mut state, KeyCode::Char('j'));
     assert_eq!(
-        world.press(&mut state, KeyCode::Enter),
+        world.press(&mut state, KeyCode::Char('d')),
         AccountsEffect::SetEnabled(alpha.clone(), true)
     );
-    world.press(&mut state, KeyCode::Char('k'));
     assert_eq!(
-        world.press(&mut state, KeyCode::Enter),
+        world.press(&mut state, KeyCode::Char('l')),
         AccountsEffect::Login(alpha.clone())
     );
     world.accounts[1].enabled = true;
@@ -597,9 +594,8 @@ fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view()
 fn removing(world: &World) -> AccountsState {
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
-    world.press(&mut state, KeyCode::Up);
     assert_eq!(
-        world.press(&mut state, KeyCode::Enter),
+        world.press(&mut state, KeyCode::Char('x')),
         AccountsEffect::MeasureProfile("alpha".parse().expect("id"))
     );
     state

@@ -5,7 +5,7 @@ use crate::tui::accounts::AccountsFrame;
 use crate::tui::doctor::DoctorFrame;
 use crate::tui::home::HomeFrame;
 use crate::tui::maintenance::MaintenanceFrame;
-use crate::tui::options::view::{DryRunFrame, OptionsFrame};
+use crate::tui::options::view::OptionsFrame;
 use crate::tui::routing::RoutingFrame;
 use crate::tui::run::Interface;
 use crate::tui::run::screen::{Screen, Shown};
@@ -98,7 +98,7 @@ impl Interface {
                     (Screen::Summary, Some(ended)) => {
                         self.summary(ended, shown, elapsed).render(frame);
                     }
-                    (Screen::Options | Screen::DryRun, _) => self.render_options(frame, shown),
+                    (Screen::Options, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
                 }
                 if self.tab_focus && self.screen != Screen::Welcome {
@@ -120,15 +120,7 @@ impl Interface {
     }
 
     fn render_options(&self, frame: &mut ratatui::Frame<'_>, shown: Shown<'_>) {
-        if self.screen == Screen::DryRun {
-            DryRunFrame {
-                theme: &self.theme,
-                rows: &self.dry_run.rows,
-                scroll: self.dry_run.scroll,
-                back: self.dry_run.back,
-            }
-            .render(frame);
-        } else if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
+        if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
             OptionsFrame {
                 state,
                 data: shown.options_data(),

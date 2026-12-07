@@ -24,7 +24,7 @@ use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
 use crate::tui::launch::flow::Handoff;
 use crate::tui::maintenance::MaintenanceState;
-use crate::tui::options::{DryRunState, OptionsState};
+use crate::tui::options::OptionsState;
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
 use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
@@ -103,9 +103,8 @@ struct Interface {
     /// The settings behind [`Surroundings`] changed.
     redescribe: bool,
     accounts: AccountsState,
-    /// The choices of the options screen, while it or the dry run is open.
+    /// The choices of the options screen, while it is open.
     options: Option<OptionsState>,
-    dry_run: DryRunState,
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
@@ -144,7 +143,6 @@ impl Interface {
             searching: None,
             redescribe: false,
             options: None,
-            dry_run: DryRunState::default(),
             mascot: options.mascot(),
             ended: None,
         }
@@ -394,7 +392,7 @@ pub(crate) fn run_with_sessions(
         let preview = interface
             .options
             .as_ref()
-            .filter(|_| matches!(interface.screen, Screen::Options | Screen::DryRun))
+            .filter(|_| interface.screen == Screen::Options)
             .map(|options| Preview::new(options, host, runtime_state));
         let shown = Shown {
             surroundings: &surroundings,

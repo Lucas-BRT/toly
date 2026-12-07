@@ -1,24 +1,24 @@
-╭ toly > Run ──────────────────────────────────────────────────────────────────╮
-│                                                                              │
-│   Agent         ‹ claude ›  codex                                            │
-│   Target        ‹ automatic ›                                                │
-│   Quota group   ‹ default ›  model quota group                               │
-│   Policy        ‹ default ›  most-quota (project)                            │
-│ > Arguments     [--resume_                                                ]  │
-│   Probe quota   [ ] probe live quota before choosing account                 │
-│                                                                              │
-│   CACHED CHOICE claude-work, 5h 72% left                                     │
-│                                                                              │
-│   SHELL         toly run claude -- --resume                                  │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│   Launch      Dry run      Cancel                                            │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
+╭ Run options ─────────────────────────────────────────────────────────────────╮
+│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
+│──────────────────────────────────────────────────────────────────────────────│
+│ OPTIONS                            │ WILL RUN                                │
+│   Agent    ‹ claude ›              │   claude-work (claude, group default)   │
+│   Account  ‹ automatic ›           │   5h 72% left                           │
+│   Model    ‹ default ›             │                                         │
+│   Policy   ‹ default ›             │ WHY                                     │
+│ > Args     [--resume_           ]  │   highest-ranked available account      │
+│   Probe    [ ] probe live quota    │   policy most-quota — highest remaining │
+│ first                              │ quota first                             │
+│   default policy: most-quota       │                                         │
+│ (project)                          │ SKIPPED                                 │
+│                                    │   · claude-home: outside routing        │
+│   [ Launch ]   [ Cancel ]          │ targets                                 │
+│                                    │   · codex-main: outside routing targets │
+│                                    │                                         │
+│                                    │ COMMAND                                 │
+│                                    │   toly run claude -- --resume           │
+│                                    │                                         │
+│                                    │                                         │
 │──────────────────────────────────────────────────────────────────────────────│
 │ type edit  ←→ cursor  ctrl+u clear  enter next  esc back                     │
 ╰──────────────────────────────────────────────────────────────────────────────╯

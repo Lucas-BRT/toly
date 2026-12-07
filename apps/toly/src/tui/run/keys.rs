@@ -12,8 +12,7 @@ use crate::tui::home::{HomeEffect, OptionsStart};
 use crate::tui::launch::SummaryAction;
 use crate::tui::launch::view::SummaryFrame;
 use crate::tui::maintenance::MaintenanceEffect;
-use crate::tui::options::view::dry_run_rows;
-use crate::tui::options::{DryRunState, OptionsEffect, OptionsState};
+use crate::tui::options::{OptionsEffect, OptionsState};
 use crate::tui::routing::RoutingEffect;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
 use crate::tui::run::{Interface, sessions_cache_key};
@@ -69,35 +68,15 @@ impl Interface {
             self.screen = Screen::Home;
             return Step::Stay;
         };
-        let on_dry_run = self.screen == Screen::DryRun;
-        let effect = if on_dry_run {
-            self.dry_run.handle_key(code, modifiers)
-        } else {
-            options.handle_key(code, modifiers, shown.options_data())
-        };
-        match effect {
+        match options.handle_key(code, modifiers, shown.options_data()) {
             OptionsEffect::None => Step::Stay,
             OptionsEffect::Quit => Step::Quit,
             OptionsEffect::Back => {
-                self.screen = if on_dry_run {
-                    Screen::Options
-                } else {
-                    Screen::Home
-                };
+                self.screen = Screen::Home;
                 Step::Stay
             }
             OptionsEffect::Launch => self.launch_options(preview),
-            OptionsEffect::DryRun => {
-                match (&preview.request, &preview.plan) {
-                    (Ok(request), Ok(plan)) => {
-                        let rows = dry_run_rows(plan, request.require_quota);
-                        self.dry_run = DryRunState::new(rows);
-                        self.screen = Screen::DryRun;
-                    }
-                    (Err(reason), _) | (_, Err(reason)) => options.set_notice(reason.clone()),
-                }
-                Step::Stay
-            }
+            OptionsEffect::Login(id) => Step::Login(id),
         }
     }
 
@@ -299,9 +278,7 @@ impl Interface {
     /// Active or parent top-level tab for the current screen.
     pub(in crate::tui::run) const fn active_tab(&self) -> MainTab {
         match self.screen {
-            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary | Screen::Welcome => {
-                MainTab::Home
-            }
+            Screen::Home | Screen::Options | Screen::Summary | Screen::Welcome => MainTab::Home,
             Screen::Accounts => MainTab::Accounts,
             Screen::Sessions => MainTab::Sessions,
             Screen::Telemetry => MainTab::Usage,
@@ -377,10 +354,14 @@ impl Interface {
     }
 
     /// What the event loop is asked for by the setup.
-    fn on_welcome_effect(effect: WelcomeEffect) -> Step {
+    fn on_welcome_effect(&mut self, effect: WelcomeEffect) -> Step {
         match effect {
             WelcomeEffect::None => Step::Stay,
             WelcomeEffect::Quit => Step::Quit,
+            WelcomeEffect::Login(id) => {
+                self.screen = Screen::Home;
+                Step::Login(id)
+            }
             effect => Step::Manage(Manage::Welcome(effect)),
         }
     }
@@ -401,7 +382,7 @@ impl Interface {
                 .options
                 .as_ref()
                 .is_some_and(OptionsState::captures_digits),
-            Screen::DryRun | Screen::Summary => true,
+            Screen::Summary => true,
         }
     }
 
@@ -537,7 +518,7 @@ impl Interface {
                 let effect = self.accounts.handle_key(code, modifiers, shown.data);
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
-            Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
+            Screen::Options => self.on_options_key(code, modifiers, shown),
             Screen::Routing => {
                 let effect = self.routing.handle_key(code, modifiers);
                 self.on_routing_effect(effect)
@@ -567,7 +548,10 @@ impl Interface {
                 TelemetryEffect::Quit => Step::Quit,
                 TelemetryEffect::Refresh => Step::LoadTelemetry(None),
             },
-            Screen::Welcome => Self::on_welcome_effect(self.welcome.handle_key(code, modifiers)),
+            Screen::Welcome => {
+                let effect = self.welcome.handle_key(code, modifiers);
+                self.on_welcome_effect(effect)
+            }
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
