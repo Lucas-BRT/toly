@@ -85,6 +85,8 @@ impl Interface {
                     .render(frame, frame.area()),
                     (Screen::Telemetry, _) => TelemetryFrame {
                         state: &self.telemetry,
+                        statuses: shown.data.statuses,
+                        now: shown.data.now,
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),

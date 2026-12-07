@@ -42,6 +42,25 @@ pub(super) enum ScanPhase {
     Ready,
 }
 
+/// Selection identity preserved across background refreshes and folder toggles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SelectedRowKey {
+    Folder(Option<PathBuf>),
+    Session(toly_core::AccountId, String),
+}
+
+/// One visible row in the folder-grouped sessions list.
+#[derive(Debug, Clone)]
+pub(super) enum DisplayRow<'a> {
+    Folder {
+        key: Option<PathBuf>,
+        count: usize,
+        expanded: bool,
+        is_current: bool,
+    },
+    Session(&'a ListedSession),
+}
+
 /// Interactive state of the sessions browser screen.
 #[derive(Debug, Clone)]
 pub(in crate::tui) struct SessionsState {
@@ -51,6 +70,8 @@ pub(in crate::tui) struct SessionsState {
     phase: ScanPhase,
     updated_at: Option<Instant>,
     report: SessionScanReport,
+    /// Explicit per-folder expand/collapse overrides preserved across refreshes.
+    folder_toggles: BTreeMap<Option<PathBuf>, bool>,
     cursor: usize,
     searching: bool,
     query: TextInput,
@@ -83,6 +104,7 @@ impl SessionsState {
             phase: ScanPhase::Loading,
             updated_at: None,
             report: SessionScanReport::default(),
+            folder_toggles: BTreeMap::new(),
             cursor: 0,
             searching: false,
             query: TextInput::default(),
@@ -110,7 +132,13 @@ impl SessionsState {
     ) {
         let same_filter = self.filter == filter;
         let prev_key = same_filter.then(|| self.selected_key()).flatten();
+        let prev_toggles = if same_filter {
+            std::mem::take(&mut self.folder_toggles)
+        } else {
+            BTreeMap::new()
+        };
         *self = Self::new(cwd, filter, extra_args);
+        self.folder_toggles = prev_toggles;
         if let Some((report, at)) = cached {
             self.phase = ScanPhase::Refreshing;
             self.updated_at = Some(at);
@@ -127,20 +155,37 @@ impl SessionsState {
         matches!(self.phase, ScanPhase::Loading | ScanPhase::Refreshing)
     }
 
-    fn selected_key(&self) -> Option<(toly_core::AccountId, String)> {
-        self.visible()
-            .get(self.cursor)
-            .map(|item| (item.account_id.clone(), item.session.id.as_str().to_owned()))
+    fn selected_key(&self) -> Option<SelectedRowKey> {
+        match self.display_rows().get(self.cursor) {
+            Some(DisplayRow::Folder { key, .. }) => Some(SelectedRowKey::Folder(key.clone())),
+            Some(DisplayRow::Session(item)) => Some(SelectedRowKey::Session(
+                item.account_id.clone(),
+                item.session.id.as_str().to_owned(),
+            )),
+            None => None,
+        }
     }
 
-    fn restore_selection(&mut self, prev_key: Option<&(toly_core::AccountId, String)>) {
-        if let Some((acc, sid)) = prev_key
-            && let Some(pos) = self
-                .visible()
-                .iter()
-                .position(|item| &item.account_id == acc && item.session.id.as_str() == sid)
+    fn restore_selection(&mut self, prev_key: Option<&SelectedRowKey>) {
+        let rows = self.display_rows();
+        if let Some(target) = prev_key
+            && let Some(pos) = rows.iter().position(|row| match (row, target) {
+                (DisplayRow::Folder { key, .. }, SelectedRowKey::Folder(want)) => key == want,
+                (DisplayRow::Session(item), SelectedRowKey::Session(acc, sid)) => {
+                    &item.account_id == acc && item.session.id.as_str() == sid
+                }
+                _ => false,
+            })
         {
             self.cursor = pos;
+            return;
+        }
+        if prev_key.is_none()
+            && let Some(first_session) = rows
+                .iter()
+                .position(|r| matches!(r, DisplayRow::Session(_)))
+        {
+            self.cursor = first_session;
             return;
         }
         self.clamp_cursor();
@@ -242,8 +287,61 @@ impl SessionsState {
             .collect()
     }
 
+    /// Visible sessions grouped by project folder, current folder first and expanded.
+    pub(super) fn display_rows(&self) -> Vec<DisplayRow<'_>> {
+        let visible = self.visible();
+        if visible.is_empty() {
+            return Vec::new();
+        }
+        let mut groups: BTreeMap<Option<PathBuf>, Vec<&ListedSession>> = BTreeMap::new();
+        for item in visible {
+            groups
+                .entry(item.session.directory.clone())
+                .or_default()
+                .push(item);
+        }
+        let mut ordered: Vec<(Option<PathBuf>, Vec<&ListedSession>)> = groups.into_iter().collect();
+        ordered.sort_by(|(ka, sa), (kb, sb)| {
+            let a_cur = ka.as_deref() == Some(self.cwd.as_path());
+            let b_cur = kb.as_deref() == Some(self.cwd.as_path());
+            let a_max = sa.iter().map(|s| s.session.updated_at).max();
+            let b_max = sb.iter().map(|s| s.session.updated_at).max();
+            b_cur
+                .cmp(&a_cur)
+                .then_with(|| b_max.cmp(&a_max))
+                .then_with(|| ka.cmp(kb))
+        });
+
+        let group_count = ordered.len();
+        let searching = !self.query.is_empty();
+        let mut rows = Vec::new();
+        for (key, items) in ordered {
+            let is_current = key.as_deref() == Some(self.cwd.as_path());
+            let expanded = if searching {
+                true
+            } else if let Some(&override_val) = self.folder_toggles.get(&key) {
+                override_val
+            } else {
+                is_current || group_count == 1
+            };
+            let count = items.len();
+            rows.push(DisplayRow::Folder {
+                key,
+                count,
+                expanded,
+                is_current,
+            });
+            if expanded {
+                for item in items {
+                    rows.push(DisplayRow::Session(item));
+                }
+            }
+        }
+        rows
+    }
+
     fn clamp_cursor(&mut self) {
-        let len = self.visible().len();
+        let len = self.display_rows().len();
         if len == 0 {
             self.cursor = 0;
         } else if self.cursor >= len {
@@ -350,11 +448,11 @@ impl SessionsState {
                 SessionsEffect::None
             }
             KeyCode::End => {
-                self.cursor = self.visible().len().saturating_sub(1);
+                self.cursor = self.display_rows().len().saturating_sub(1);
                 SessionsEffect::None
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                let len = self.visible().len();
+                let len = self.display_rows().len();
                 if len > 0 && self.cursor + 1 < len {
                     self.cursor += 1;
                 }
@@ -364,14 +462,23 @@ impl SessionsState {
                 self.cursor = self.cursor.saturating_sub(1);
                 SessionsEffect::None
             }
-            KeyCode::Enter => {
-                let visible = self.visible();
-                let Some(selected) = visible.get(self.cursor) else {
-                    return SessionsEffect::None;
-                };
-                let asked = format!("{} ({})", selected.provider, selected.account_id);
-                let request = resume_request_for(selected, self.extra_args.clone());
-                SessionsEffect::Launch(Box::new((asked, request)))
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let rows = self.display_rows();
+                match rows.get(self.cursor) {
+                    Some(DisplayRow::Folder { key, expanded, .. }) => {
+                        let key = key.clone();
+                        let next = !expanded;
+                        self.folder_toggles.insert(key, next);
+                        self.clamp_cursor();
+                        SessionsEffect::None
+                    }
+                    Some(DisplayRow::Session(selected)) if code == KeyCode::Enter => {
+                        let asked = format!("{} ({})", selected.provider, selected.account_id);
+                        let request = resume_request_for(selected, self.extra_args.clone());
+                        SessionsEffect::Launch(Box::new((asked, request)))
+                    }
+                    _ => SessionsEffect::None,
+                }
             }
             _ => SessionsEffect::None,
         }
@@ -387,7 +494,15 @@ impl SessionsState {
             }
             KeyCode::Enter => {
                 self.searching = false;
-                self.clamp_cursor();
+                let rows = self.display_rows();
+                if let Some(first_session) = rows
+                    .iter()
+                    .position(|r| matches!(r, DisplayRow::Session(_)))
+                {
+                    self.cursor = first_session;
+                } else {
+                    self.clamp_cursor();
+                }
                 return SessionsEffect::None;
             }
             _ => {}

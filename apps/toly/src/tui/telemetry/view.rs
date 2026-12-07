@@ -1,91 +1,71 @@
-//! Rendering the telemetry observer and compact side-by-side telemetry summary.
+//! Rendering the Usage screen (tab 4) and the compact telemetry side panel for Accounts.
 
-use super::{TelemetryFocus, TelemetryState, TelemetryViewMode, analytics};
+use super::{LockedControl, TelemetryState, UsageFocus, UsagePeriod};
 use crate::tui::theme::Theme;
-use crate::tui::view::{MainTab, format_updated_ago, panel, render_footer, render_tab_bar};
-use chrono::Utc;
+use crate::tui::view::{
+    MainTab, format_updated_ago, locked_selector_text, padded, panel, render_footer, render_keys,
+    render_tab_bar, scroll_offset, truncate_end,
+};
+use chrono::{DateTime, Utc};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::Style;
-use ratatui::symbols::Marker;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Padding, Paragraph, Wrap,
-};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use toly_core::{
-    AccountTelemetrySummary, CompactionDecision, ContextOccupancy, SessionTurnPoint, TokenUsage,
+    AccountStatus, AccountTelemetrySummary, ContextOccupancy, ModelBucket, StatusLookup, TokenUsage,
 };
+use toly_providers::SessionState;
+use toly_store::{TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats};
 
 /// Rows of the footer rule and key hint bar.
 const BOTTOM_ROWS: u16 = 2;
-/// Minimum terminal width to show the side-by-side chart next to accounts/sessions.
-const SPLIT_MIN_WIDTH: u16 = 88;
-/// Minimum content width to show expanded top summary labels on a single row.
-const WIDE_TOTALS_WIDTH: u16 = 96;
-/// Minimum timeline pane width to keep compaction advice on the same row as the scope header.
-const SINGLE_ROW_TIMELINE_HEADER_WIDTH: u16 = 110;
 /// Thousands threshold for compact `k` token formatting.
 const KILO: u64 = 1_000;
 /// Millions threshold for compact `M` token formatting.
 const MEGA: u64 = 1_000_000;
-/// Percentage scale for chart Y-axis.
-const PERCENT_MAX: f64 = 100.0;
+/// Width of the inline quota/share bar inside the breakdown table.
+const BAR_CELLS: usize = 5;
+/// Eighths-block glyphs for the daily API-price spend sparkline.
+const SPARK_GLYPHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+/// Minimum height to show the daily spend sparkline row alongside cards and table.
+const MIN_SPARKLINE_HEIGHT: u16 = 13;
 
-/// Key hints shown in the telemetry observer help overlay.
+/// Key hints shown in the Usage help overlay.
 const KEYS: &[(&str, &str)] = &[
     ("1-6", "jump to a top tab"),
-    ("v", "switch Live logs vs Captured history"),
-    ("↑↓ / j k", "select account, session, or group"),
+    ("p", "cycle period (Today, 7d, 30d, All)"),
+    ("g", "cycle grouping (account, provider, model, day…)"),
+    ("↑↓ / j k", "move between table rows or controls"),
     (
-        "→ / enter",
-        "focus sessions pane (Live) or next group (Captured)",
+        "enter / space",
+        "lock period/group selector, or open row details",
     ),
-    ("← / esc", "back one pane, or focus top tabs"),
-    ("tab / g", "switch panes (Live) or grouping (Captured)"),
-    ("Home / End", "first or last row"),
+    (
+        "←→ / h l",
+        "cycle locked selector; ← backs out of details or focuses top tabs",
+    ),
+    (
+        "tab",
+        "switch between period bar, group selector, and table",
+    ),
     ("r", "refresh local telemetry"),
     ("/", "command palette"),
-    ("? / esc", "close help"),
+    ("? / esc", "close help or go back"),
     ("q / ctrl+c", "quit"),
 ];
 
-/// Concise terminology explanations shown in the telemetry help overlay.
-const GLOSSARY: &[(&str, &str)] = &[
-    (
-        "Reported vs Est.",
-        "Reported = USD from CLI logs; Est. = calculated from tokens & model rates.",
-    ),
-    (
-        "Cache hit %",
-        "Cached prompt tokens reused divided by total input tokens.",
-    ),
-    (
-        "Weighted (wt)",
-        "Input-equivalent token cost (read/write/output scaled by model weights).",
-    ),
-    (
-        "Payback (t)",
-        "Turns needed for compaction savings to recover cache rebuild cost.",
-    ),
-    (
-        "Compacts (auto/adv)",
-        "auto = triggered automatically; adv = advised by status bar; kept = deferred.",
-    ),
-];
-
-/// Maximum width of the telemetry help & glossary popup.
-const HELP_MODAL_MAX_WIDTH: u16 = 74;
-/// Maximum height of the telemetry help & glossary popup.
-const HELP_MODAL_MAX_HEIGHT: u16 = 22;
-
-/// Formats a token count concisely (`950`, `14.2k`, `1.8M`).
+/// Formats a token count concisely (`950`, `14.2k`, `1.8M`) using integer math.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
 pub(in crate::tui) fn compact_tokens(tokens: u64) -> String {
     if tokens >= MEGA {
-        format!("{:.1}M", tokens as f64 / MEGA as f64)
+        let whole = tokens / MEGA;
+        let tenth = (tokens % MEGA) / (MEGA / 10);
+        format!("{whole}.{tenth}M")
     } else if tokens >= KILO {
-        format!("{:.1}k", tokens as f64 / KILO as f64)
+        let whole = tokens / KILO;
+        let tenth = (tokens % KILO) / (KILO / 10);
+        format!("{whole}.{tenth}k")
     } else {
         tokens.to_string()
     }
@@ -113,7 +93,7 @@ pub(in crate::tui) fn format_context(ctx: Option<ContextOccupancy>) -> String {
     }
 }
 
-/// Builds compact lines for the optional side-by-side telemetry panel next to quota.
+/// Builds compact lines for the optional side-by-side telemetry panel inside Account details.
 #[must_use]
 pub(in crate::tui) fn side_panel_lines(
     summary: Option<&AccountTelemetrySummary>,
@@ -121,14 +101,14 @@ pub(in crate::tui) fn side_panel_lines(
 ) -> Vec<Line<'static>> {
     let Some(summary) = summary else {
         return vec![Line::styled(
-            "No local telemetry (press t to hide)",
+            "No local telemetry recorded yet.",
             theme.muted(),
         )];
     };
     if summary.turns == 0 {
         return vec![
             Line::styled("No recorded turns in local logs", theme.muted()),
-            Line::styled("Press T for full telemetry view", theme.muted()),
+            Line::styled("Open 4 Usage for full history", theme.muted()),
         ];
     }
     let hit = format_hit(&summary.usage);
@@ -165,843 +145,572 @@ pub(in crate::tui) fn side_panel_lines(
 
 fn hit_style(usage: &TokenUsage, theme: &Theme) -> Style {
     match usage.cache_hit_percent() {
-        Some(pct) if pct >= 60.0 => theme.leaf(),
-        Some(pct) if pct >= 25.0 => theme.warn(),
-        Some(_) => theme.danger(),
+        Some(pct) if pct >= 70.0 => theme.leaf(),
+        Some(pct) if pct >= 40.0 => theme.accent(),
+        Some(_) => theme.warn(),
         None => theme.muted(),
     }
 }
 
-/// Frame for rendering the full telemetry observer screen.
+fn total_tokens_of(usage: &TokenUsage) -> u64 {
+    usage.cache_read + usage.cache_write_total() + usage.uncached_input + usage.output
+}
+
+fn format_pct_delta(current: f64, previous: f64) -> String {
+    if previous <= 0.0 {
+        return "—".to_owned();
+    }
+    let pct = ((current - previous) / previous) * 100.0;
+    if pct.abs() < 0.5 {
+        "0%".to_owned()
+    } else if pct > 0.0 {
+        format!("+{pct:.0}%")
+    } else {
+        format!("{pct:.0}%")
+    }
+}
+
+fn format_pp_delta(current: Option<f64>, previous: Option<f64>) -> String {
+    match (current, previous) {
+        (Some(c), Some(p)) => {
+            let diff = c - p;
+            if diff.abs() < 0.5 {
+                "0pp".to_owned()
+            } else if diff > 0.0 {
+                format!("+{diff:.0}pp")
+            } else {
+                format!("{diff:.0}pp")
+            }
+        }
+        _ => "—".to_owned(),
+    }
+}
+
+fn format_u64_delta(current: u64, previous: u64) -> String {
+    if previous == 0 {
+        return "—".to_owned();
+    }
+    if current >= previous {
+        let delta = u128::from(current - previous) * 100 / u128::from(previous);
+        if delta == 0 {
+            "0%".to_owned()
+        } else {
+            format!("+{delta}%")
+        }
+    } else {
+        let delta = u128::from(previous - current) * 100 / u128::from(previous);
+        if delta == 0 {
+            "0%".to_owned()
+        } else {
+            format!("-{delta}%")
+        }
+    }
+}
+
+fn sparkline_spans(values: &[f64], peak: f64, style: Style) -> Vec<Span<'static>> {
+    values
+        .iter()
+        .map(|&val| {
+            let ratio = if peak > 0.0 {
+                (val / peak).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let level = (0u8..7)
+                .take_while(|&step| ratio >= (f64::from(step) + 0.5) / 7.0)
+                .count();
+            Span::styled(SPARK_GLYPHS[level.min(7)], style)
+        })
+        .collect()
+}
+
+/// Everything one frame of the Usage screen is drawn from.
 pub(in crate::tui) struct TelemetryFrame<'a> {
     pub(in crate::tui) state: &'a TelemetryState,
+    pub(in crate::tui) statuses: &'a [AccountStatus],
+    pub(in crate::tui) now: DateTime<Utc>,
     pub(in crate::tui) theme: &'a Theme,
 }
 
 impl TelemetryFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let age = match self.state.updated_at {
-            Some(at) => format!(" · {}", format_updated_ago(at, self.state.refreshing)),
-            None if self.state.refreshing => " · loading...".to_owned(),
-            None => String::new(),
-        };
-        let (title, count) = match self.state.view {
-            TelemetryViewMode::Live => (
-                " Telemetry · live sessions  (v: history) ".to_owned(),
-                format!(" {} accounts{age} ", self.state.summaries.len()),
-            ),
-            TelemetryViewMode::Captured => (
-                " Telemetry · history  (v: live sessions) ".to_owned(),
-                format!(" {} sessions{age} ", self.state.store.sessions.len()),
-            ),
-        };
-        let block = panel(title, true, self.theme)
-            .title(Line::raw(count).alignment(Alignment::Right))
-            .border_style(self.theme.line());
+        let block = panel(" Usage ".to_owned(), true, self.theme).border_style(self.theme.line());
         let inner = render_tab_bar(frame, block.inner(area), MainTab::Usage, self.theme);
         frame.render_widget(block, area);
 
-        let [body, bottom] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
-        let padded = Rect::new(
-            body.x + 1,
-            body.y,
-            body.width.saturating_sub(2),
-            body.height,
-        );
-
-        let footer: &[(&str, &str)] = match self.state.view {
-            TelemetryViewMode::Live => {
-                let [summary_area, _, main_area] = Layout::vertical([
-                    Constraint::Length(2),
-                    Constraint::Length(1),
-                    Constraint::Min(8),
-                ])
-                .areas(padded);
-
-                self.render_totals(frame, summary_area);
-
-                if main_area.width >= SPLIT_MIN_WIDTH {
-                    let [left_area, _, right_area] = Layout::horizontal([
-                        Constraint::Percentage(48),
-                        Constraint::Length(1),
-                        Constraint::Min(30),
-                    ])
-                    .areas(main_area);
-                    self.render_left_pane(frame, left_area);
-                    let divider = Block::default()
-                        .borders(Borders::LEFT)
-                        .border_style(self.theme.line())
-                        .padding(Padding::left(1));
-                    let chart_inner = divider.inner(right_area);
-                    frame.render_widget(divider, right_area);
-                    self.render_timeline_pane(frame, chart_inner);
-                } else {
-                    let [top_area, bottom_area] =
-                        Layout::vertical([Constraint::Percentage(45), Constraint::Min(6)])
-                            .areas(main_area);
-                    self.render_left_pane(frame, top_area);
-                    self.render_timeline_pane(frame, bottom_area);
-                }
-                &[
-                    ("v", "history"),
-                    ("tab", "pane"),
-                    ("↑↓", "select"),
-                    ("r", "refresh"),
-                    ("?", "help"),
-                    ("esc", "back"),
-                ]
-            }
-            TelemetryViewMode::Captured => {
-                analytics::render_captured_body(frame, padded, self.state, self.theme);
-                &[
-                    ("v", "live"),
-                    ("←→/g", "group"),
-                    ("↑↓", "select"),
-                    ("r", "refresh"),
-                    ("?", "help"),
-                    ("esc", "tabs"),
-                    ("q", "quit"),
-                ]
-            }
-        };
-
-        render_footer(frame, bottom, footer, self.theme);
-        if self.state.help {
-            self.render_help_overlay(frame, area);
-        }
-    }
-
-    fn render_help_overlay(&self, frame: &mut Frame<'_>, area: Rect) {
-        let popup_w = area.width.saturating_sub(4).min(HELP_MODAL_MAX_WIDTH);
-        let popup_h = area.height.saturating_sub(2).min(HELP_MODAL_MAX_HEIGHT);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(popup_w) / 2,
-            area.y + area.height.saturating_sub(popup_h) / 2,
-            popup_w,
-            popup_h,
-        );
-        frame.render_widget(Clear, popup);
-        let block =
-            panel(" Telemetry help & terms ".to_owned(), true, self.theme).style(self.theme.base());
-        let inner = block.inner(popup);
-        frame.render_widget(block, popup);
-
-        let mut lines = vec![Line::styled("Keys", self.theme.heading())];
-        for (key, desc) in KEYS {
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {key:<14}"), self.theme.accent()),
-                Span::raw((*desc).to_owned()),
-            ]));
-        }
-        lines.push(Line::raw(""));
-        lines.push(Line::styled("Terms", self.theme.heading()));
-        for (term, desc) in GLOSSARY {
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {term}: "), self.theme.accent()),
-                Span::raw((*desc).to_owned()),
-            ]));
-        }
-        let padded = Rect::new(
-            inner.x + 1,
-            inner.y,
-            inner.width.saturating_sub(2),
-            inner.height,
-        );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
-    }
-
-    fn render_left_pane(&self, frame: &mut Frame<'_>, area: Rect) {
-        let accounts_rows = u16::try_from(self.state.summaries.len())
-            .unwrap_or(8)
-            .saturating_add(1)
-            .clamp(3, 9);
-        let [accounts_area, _, sessions_area] = Layout::vertical([
-            Constraint::Length(accounts_rows),
+        let [controls_area, body_area, bottom_area] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Min(4),
+            Constraint::Min(0),
+            Constraint::Length(BOTTOM_ROWS),
         ])
-        .areas(area);
-        self.render_accounts(frame, accounts_area);
-        self.render_sessions(frame, sessions_area);
+        .areas(inner);
+
+        self.render_controls(frame, padded(controls_area));
+        let report = self.state.report_for(self.now);
+        let prev_report = self.state.previous_report_for(self.now);
+
+        if self.state.focus == UsageFocus::Detail
+            && let Some(row) = report.groups.get(self.state.selected_row)
+        {
+            self.render_detail(frame, padded(body_area), row);
+        } else {
+            self.render_overview(frame, padded(body_area), &report, prev_report.as_ref());
+        }
+
+        self.render_footer(frame, bottom_area);
+        if self.state.help {
+            render_keys(frame, area, KEYS, self.theme);
+        }
     }
 
-    fn render_totals(&self, frame: &mut Frame<'_>, area: Rect) {
-        let (turns, usage, cost) = self.state.totals();
-        let wide = area.width >= WIDE_TOTALS_WIDTH;
-        let cost_text = match (cost, wide) {
-            (Some(c), _) => format!("  reported ${c:.3}"),
-            (None, true) => "  cost not logged".to_owned(),
-            (None, false) => String::new(),
-        };
-        let summary_row = if wide {
-            format!(
-                "turns {turns}  cache hit {}  read {}  write {}  new {}  out {}{cost_text}",
-                format_hit(&usage),
-                compact_tokens(usage.cache_read),
-                compact_tokens(usage.cache_write_total()),
-                compact_tokens(usage.uncached_input),
-                compact_tokens(usage.output),
-            )
+    fn render_controls(&self, frame: &mut Frame<'_>, area: Rect) {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let period_locked = matches!(self.state.locked, Some(LockedControl::Period { .. }));
+        let group_locked = matches!(self.state.locked, Some(LockedControl::Group { .. }));
+
+        if period_locked {
+            spans.push(Span::styled(
+                locked_selector_text(self.state.period.label()),
+                self.theme.accent().add_modifier(Modifier::BOLD),
+            ));
         } else {
-            format!(
-                "t {turns}  hit {}  rd {}  wr {}  new {}  out {}{cost_text}",
-                format_hit(&usage),
-                compact_tokens(usage.cache_read),
-                compact_tokens(usage.cache_write_total()),
-                compact_tokens(usage.uncached_input),
-                compact_tokens(usage.output),
-            )
+            for (idx, period) in UsagePeriod::ALL.into_iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::raw(" "));
+                }
+                let active = period == self.state.period;
+                let style = if active && self.state.focus == UsageFocus::Period {
+                    self.theme.selected()
+                } else if active {
+                    self.theme.heading()
+                } else {
+                    self.theme.muted()
+                };
+                let label = if active {
+                    format!("[{}]", period.label())
+                } else {
+                    format!(" {} ", period.label())
+                };
+                spans.push(Span::styled(label, style));
+            }
+        }
+
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled("group ", self.theme.muted()));
+        let group_text = if group_locked {
+            locked_selector_text(self.state.group_by.as_str())
+        } else {
+            format!("‹ {} ›", self.state.group_by.as_str())
         };
-        let tier_row = format!(
-            "cache writes: 5-min {}  1-hour {}  unlabeled {}   reasoning {}   ? explains",
-            compact_tokens(usage.cache_write_5m),
-            compact_tokens(usage.cache_write_1h),
-            compact_tokens(usage.cache_write_unknown),
-            compact_tokens(usage.reasoning_output),
+        let group_style = if group_locked {
+            self.theme.accent().add_modifier(Modifier::BOLD)
+        } else if self.state.focus == UsageFocus::Group {
+            self.theme.selected()
+        } else {
+            self.theme.ink()
+        };
+        spans.push(Span::styled(group_text, group_style));
+
+        if let Some(at) = self.state.updated_at {
+            spans.push(Span::styled(
+                format!("   {}", format_updated_ago(at, self.state.refreshing)),
+                self.theme.muted(),
+            ));
+        } else if self.state.refreshing {
+            spans.push(Span::styled("   loading…", self.theme.muted()));
+        }
+
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    fn render_overview(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        report: &TelemetryAggregateReport,
+        prev: Option<&TelemetryAggregateReport>,
+    ) {
+        let show_spark = area.height >= MIN_SPARKLINE_HEIGHT;
+        let [cards_area, spark_area, table_area] = if show_spark {
+            Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Min(4),
+            ])
+            .areas(area)
+        } else {
+            Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Length(0),
+                Constraint::Min(4),
+            ])
+            .areas(area)
+        };
+
+        self.render_cards(frame, cards_area, &report.totals, prev.map(|p| &p.totals));
+        if show_spark {
+            let daily = self.state.daily_series_for(self.now, None);
+            self.render_sparkline(frame, spark_area, &daily, &report.totals);
+        }
+        self.render_table(frame, table_area, report);
+    }
+
+    fn render_cards(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        cur: &TelemetryGroupStats,
+        prev: Option<&TelemetryGroupStats>,
+    ) {
+        let [c1, c2, c3, c4] = Layout::horizontal([
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+        ])
+        .areas(area);
+
+        let cur_spend = cur.effective_cost_usd();
+        let spend_delta = prev.map_or_else(
+            || "API prices".to_owned(),
+            |p| format_pct_delta(cur_spend, p.effective_cost_usd()),
         );
+        let cur_tokens = total_tokens_of(&cur.usage);
+        let tok_delta = prev.map_or_else(
+            || "—".to_owned(),
+            |p| format_u64_delta(cur_tokens, total_tokens_of(&p.usage)),
+        );
+        let hit_delta = prev.map_or_else(
+            || "—".to_owned(),
+            |p| format_pp_delta(cur.cache_hit_percent(), p.cache_hit_percent()),
+        );
+        let ses_delta = prev.map_or_else(
+            || "—".to_owned(),
+            |p| format_u64_delta(cur.sessions, p.sessions),
+        );
+
+        self.render_card(
+            frame,
+            c1,
+            "SPEND",
+            &format!("${cur_spend:.2}"),
+            &spend_delta,
+            self.theme.leaf(),
+        );
+        self.render_card(
+            frame,
+            c2,
+            "TOKENS",
+            &compact_tokens(cur_tokens),
+            &tok_delta,
+            self.theme.ink(),
+        );
+        self.render_card(
+            frame,
+            c3,
+            "CACHE HIT",
+            &format_hit(&cur.usage),
+            &hit_delta,
+            hit_style(&cur.usage, self.theme),
+        );
+        self.render_card(
+            frame,
+            c4,
+            "SESSIONS",
+            &cur.sessions.to_string(),
+            &ses_delta,
+            self.theme.accent(),
+        );
+    }
+
+    fn render_card(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        title: &str,
+        value: &str,
+        delta: &str,
+        value_style: Style,
+    ) {
+        let block = Block::default()
+            .borders(Borders::TOP | Borders::RIGHT)
+            .border_style(self.theme.line());
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
         let lines = vec![
+            Line::styled(title.to_owned(), self.theme.muted()),
             Line::from(vec![
-                Span::styled("TOTAL  ", self.theme.accent()),
-                Span::raw(summary_row),
+                Span::styled(value.to_owned(), value_style.add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {delta}"), self.theme.muted()),
             ]),
-            Line::styled(tier_row, self.theme.muted()),
         ];
-        frame.render_widget(Paragraph::new(lines), area);
+        frame.render_widget(Paragraph::new(lines), inner);
     }
 
-    fn render_accounts(&self, frame: &mut Frame<'_>, area: Rect) {
-        let focused = self.state.focus == TelemetryFocus::Accounts;
-        let header_style = if focused {
-            self.theme.heading()
-        } else {
-            self.theme.muted()
-        };
-        let total_width = usize::from(area.width);
-        let show_io = total_width >= 74;
-        let fixed_cols = if show_io { 57 } else { 42 };
-        let acct_w = total_width.saturating_sub(fixed_cols).clamp(12, 22);
-        let header = if show_io {
-            format!(
-                "  {:<acct_w$} {:<8} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6} {:>6}",
-                "Account", "Prov", "Turn", "Hit%", "Read", "Write", "New", "Out", "Ctx"
-            )
-        } else {
-            format!(
-                "  {:<acct_w$} {:<8} {:>4} {:>4} {:>6} {:>6} {:>6}",
-                "Account", "Prov", "Turn", "Hit%", "Read", "Write", "Ctx"
-            )
-        };
-        let mut lines = vec![Line::styled(header, header_style)];
-        if self.state.summaries.is_empty() {
-            lines.push(Line::styled(
-                "  No accounts configured.",
-                self.theme.muted(),
-            ));
-        } else {
-            let max_rows = usize::from(area.height).saturating_sub(1).max(1);
-            let start = self
-                .state
-                .selected
-                .saturating_sub(max_rows.saturating_sub(1));
-            for (idx, item) in self
-                .state
-                .summaries
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(max_rows)
-            {
-                let selected = idx == self.state.selected;
-                let marker = if selected && focused {
-                    "> "
-                } else if selected {
-                    "· "
-                } else {
-                    "  "
-                };
-                let ctx_short = item
-                    .latest_context
-                    .map_or_else(|| "-".to_owned(), |c| compact_tokens(c.context_tokens));
-                let idle = item.turns == 0;
-                let mut row = if idle {
-                    // A row of dashes reads like broken data; say what it means instead.
-                    format!(
-                        "{marker}{:<acct_w$} {:<8} no sessions found",
-                        truncate(item.account_id.as_str(), acct_w),
-                        item.provider.as_str(),
-                    )
-                } else if show_io {
-                    format!(
-                        "{marker}{:<acct_w$} {:<8} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6} {:>6}",
-                        truncate(item.account_id.as_str(), acct_w),
-                        item.provider.as_str(),
-                        item.turns,
-                        format_hit(&item.usage),
-                        compact_tokens(item.usage.cache_read),
-                        compact_tokens(item.usage.cache_write_total()),
-                        compact_tokens(item.usage.uncached_input),
-                        compact_tokens(item.usage.output),
-                        ctx_short,
-                    )
-                } else {
-                    format!(
-                        "{marker}{:<acct_w$} {:<8} {:>4} {:>4} {:>6} {:>6} {:>6}",
-                        truncate(item.account_id.as_str(), acct_w),
-                        item.provider.as_str(),
-                        item.turns,
-                        format_hit(&item.usage),
-                        compact_tokens(item.usage.cache_read),
-                        compact_tokens(item.usage.cache_write_total()),
-                        ctx_short,
-                    )
-                };
-                if row.len() < total_width {
-                    row.push_str(&" ".repeat(total_width - row.len()));
-                }
-                let line = Line::raw(row);
-                lines.push(if selected && focused {
-                    line.style(self.theme.selected())
-                } else if selected {
-                    line.style(self.theme.ink())
-                } else if idle {
-                    line.style(self.theme.muted())
-                } else {
-                    line
-                });
-            }
-        }
-        frame.render_widget(Paragraph::new(lines), area);
-    }
-
-    fn render_sessions(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(item) = self.state.selected_account() else {
-            return;
-        };
-        let focused = self.state.focus == TelemetryFocus::Sessions;
-        let header_style = if focused {
-            self.theme.heading()
-        } else {
-            self.theme.muted()
-        };
-        let total_width = usize::from(area.width);
-        let show_write_out = total_width >= 72;
-        let fixed_cols = if show_write_out { 43 } else { 29 };
-        let flex = total_width.saturating_sub(fixed_cols);
-        let id_w = (flex / 2).clamp(12, 20);
-        let model_w = flex.saturating_sub(id_w).clamp(14, 24);
-        let col_header = if show_write_out {
-            format!(
-                "    {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}",
-                "Session", "Model", "Turn", "Hit%", "Read", "Write", "Out", "Ctx"
-            )
-        } else {
-            format!(
-                "    {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6}",
-                "Session", "Model", "Turn", "Hit%", "Read", "Ctx"
-            )
-        };
-        let mut lines = vec![
-            Line::styled(
-                format!(
-                    "  Sessions ({}) [{}]",
-                    item.account_id,
-                    item.recent_sessions.len()
-                ),
-                header_style,
-            ),
-            Line::styled(col_header, self.theme.muted()),
-        ];
-        if item.recent_sessions.is_empty() {
-            lines.push(Line::styled(
-                "  No local turn logs found for this account.",
-                self.theme.muted(),
-            ));
-        } else {
-            let max_rows = usize::from(area.height).saturating_sub(2).max(1);
-            let start = self
-                .state
-                .selected_session
-                .saturating_sub(max_rows.saturating_sub(1));
-            for (idx, session) in item
-                .recent_sessions
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(max_rows)
-            {
-                let selected = idx == self.state.selected_session;
-                let marker = if selected && focused {
-                    "> "
-                } else if selected {
-                    "· "
-                } else {
-                    "  "
-                };
-                let activity = self
-                    .state
-                    .session_state_for(&item.account_id, &session.session_id);
-                let (badge, badge_style) = match activity {
-                    toly_providers::SessionState::Active => ("● ", self.theme.leaf()),
-                    toly_providers::SessionState::LikelyActive => ("◐ ", self.theme.warn()),
-                    toly_providers::SessionState::Saved => ("  ", self.theme.muted()),
-                };
-                let rest = format_session_row(
-                    session,
-                    id_w,
-                    model_w,
-                    show_write_out,
-                    total_width.saturating_sub(4),
-                );
-                let line = if selected && focused {
-                    Line::styled(format!("{marker}{badge}{rest}"), self.theme.selected())
-                } else {
-                    let row_style = if selected {
-                        self.theme.ink()
-                    } else {
-                        ratatui::style::Style::default()
-                    };
-                    Line::from(vec![
-                        Span::styled(marker, row_style),
-                        Span::styled(badge, badge_style),
-                        Span::styled(rest, row_style),
-                    ])
-                };
-                lines.push(line);
-            }
-        }
-        frame.render_widget(Paragraph::new(lines), area);
-    }
-
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn render_timeline_pane(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(account) = self.state.selected_account() else {
-            return;
-        };
-        let (scope_label, summary_usage, summary_ctx, avg_ttft, cost_usd) = match self.state.focus {
-            TelemetryFocus::Sessions => {
-                if let Some(session) = self.state.selected_session_summary() {
-                    (
-                        format!("SESSION {}", truncate(&session.session_id, 18)),
-                        session.usage,
-                        session.latest_context,
-                        session.avg_ttft_ms,
-                        session.reported_cost_usd,
-                    )
-                } else {
-                    (
-                        format!("ACCOUNT {}", account.account_id),
-                        account.usage,
-                        account.latest_context,
-                        account.avg_ttft_ms,
-                        account.reported_cost_usd,
-                    )
-                }
-            }
-            TelemetryFocus::Accounts => (
-                format!("ACCOUNT {}", account.account_id),
-                account.usage,
-                account.latest_context,
-                account.avg_ttft_ms,
-                account.reported_cost_usd,
-            ),
-        };
-
-        let timelines = self.state.active_timelines();
-        let brt_span = self.brt_header_span(account);
-        let two_row_header = brt_span.is_some() && area.width < SINGLE_ROW_TIMELINE_HEADER_WIDTH;
-        let header_rows = if two_row_header { 2 } else { 1 };
-        let [header_area, charts_area, breakdown_area] = Layout::vertical([
-            Constraint::Length(header_rows),
-            Constraint::Min(6),
-            Constraint::Length(2),
-        ])
-        .areas(area);
-
-        let compactions: usize = timelines
+    fn render_sparkline(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        daily: &TelemetryAggregateReport,
+        totals: &TelemetryGroupStats,
+    ) {
+        let peak = daily
+            .groups
             .iter()
-            .flat_map(|seg| seg.iter())
-            .filter(|p| p.compacted)
-            .count();
-        let eq_cost = summary_usage.equivalent_cost_units();
-        let mut header_spans = vec![
-            Span::styled(format!("[{scope_label}]  "), self.theme.accent()),
-            Span::raw(format!(
-                "hit {}  ctx {}  compacts {compactions}  wt {}",
-                format_hit(&summary_usage),
-                format_context(summary_ctx),
-                compact_tokens(eq_cost as u64),
-            )),
-        ];
-        let header_lines = if two_row_header {
-            let mut lines = vec![Line::from(header_spans)];
-            if let Some(span) = brt_span {
-                lines.push(Line::from(vec![span]));
-            }
-            lines
+            .map(TelemetryGroupStats::effective_cost_usd)
+            .fold(0.0f64, f64::max);
+        let saved = totals.total_saved_usd();
+        let header = Line::from(vec![
+            Span::styled("DAILY SPEND (API PRICES)  ", self.theme.heading()),
+            Span::styled(
+                format!("peak ${peak:.2} · cache saved +${saved:.2}"),
+                self.theme.muted(),
+            ),
+        ]);
+        let max_cols = usize::from(area.width).saturating_sub(2).max(4);
+        let values: Vec<f64> = daily
+            .groups
+            .iter()
+            .rev()
+            .take(max_cols)
+            .rev()
+            .map(TelemetryGroupStats::effective_cost_usd)
+            .collect();
+        let spark = if values.is_empty() || peak <= 0.0 {
+            Line::styled("  (no daily spend in selected period)", self.theme.muted())
         } else {
-            if let Some(span) = brt_span {
-                header_spans.push(span);
-            }
-            vec![Line::from(header_spans)]
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(sparkline_spans(&values, peak, self.theme.accent()));
+            Line::from(spans)
         };
-        frame.render_widget(Paragraph::new(header_lines), header_area);
+        frame.render_widget(Paragraph::new(vec![header, spark]), area);
+    }
 
-        if timelines.is_empty() {
-            let empty_lines = vec![
-                Line::raw(""),
-                Line::styled(
+    fn render_table(&self, frame: &mut Frame<'_>, area: Rect, report: &TelemetryAggregateReport) {
+        let width = usize::from(area.width);
+        let key_col = width.saturating_sub(42).clamp(12, 24);
+        let group_hdr = self.state.group_by.as_str().to_ascii_uppercase();
+        let header = Line::styled(
+            format!(
+                "  {:<key_col$} {:>4} {:>7} {:>5} {:>7}  {}",
+                group_hdr, "SES", "TOKENS", "HIT", "SPEND", "QUOTA USED",
+            ),
+            self.theme.heading(),
+        );
+
+        let mut lines = vec![header];
+        if report.groups.is_empty() {
+            let msg = if self.state.store.sessions.is_empty() && self.state.summaries.is_empty() {
+                "  No telemetry recorded yet. Run a session or press r to refresh.".to_owned()
+            } else {
+                format!(
+                    "  No sessions in {}. Press p for 7d, 30d, or All.",
+                    self.state.period.label()
+                )
+            };
+            lines.push(Line::styled(msg, self.theme.muted()));
+            frame.render_widget(Paragraph::new(lines), area);
+            return;
+        }
+
+        let rows_room = usize::from(area.height).saturating_sub(1).max(1);
+        let offset = scroll_offset(self.state.selected_row, rows_room);
+        let max_spend = report
+            .groups
+            .iter()
+            .map(TelemetryGroupStats::effective_cost_usd)
+            .fold(0.0f64, f64::max);
+
+        for (idx, row) in report
+            .groups
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(rows_room)
+        {
+            let selected = idx == self.state.selected_row && self.state.focus == UsageFocus::Table;
+            let marker = if selected { "> " } else { "  " };
+            let name = truncate_end(&row.key, key_col);
+            let tokens = compact_tokens(total_tokens_of(&row.usage));
+            let hit = format_hit(&row.usage);
+            let spend = format!("${:.2}", row.effective_cost_usd());
+            let (bar_text, bar_style) = self.quota_or_share_cell(row, max_spend);
+            let row_style = if selected {
+                self.theme.selected()
+            } else {
+                self.theme.ink()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
                     format!(
-                        "No local turn logs indexed for {} ({}) yet.",
-                        account.account_id, account.provider
+                        "{marker}{name:<key_col$} {:>4} {:>7} {:>5} {:>7}  ",
+                        row.sessions, tokens, hit, spend,
                     ),
-                    self.theme.ink(),
+                    row_style,
                 ),
-                Line::styled(
-                    "Sessions from Claude, Codex, agy, Copilot, and OpenCode appear after recorded turns.",
+                Span::styled(bar_text, if selected { row_style } else { bar_style }),
+            ]));
+        }
+
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    fn quota_or_share_cell(&self, row: &TelemetryGroupStats, max_spend: f64) -> (String, Style) {
+        if self.state.group_by == TelemetryGroupBy::Account
+            && let Ok(account_id) = row.key.parse::<toly_core::AccountId>()
+            && let Some(status) = self.statuses.status_for(&account_id)
+        {
+            if status.needs_login() {
+                return ("login!".to_owned(), self.theme.warn());
+            }
+            let bucket = ModelBucket::default_bucket();
+            if let Some(remaining) = status.lowest_remaining_percent(&bucket, self.now) {
+                let used = 100u8.saturating_sub(remaining.value());
+                let bar = compact_bar(used);
+                let style = if used >= 85 {
+                    self.theme.danger()
+                } else if used >= 60 {
+                    self.theme.warn()
+                } else {
+                    self.theme.leaf()
+                };
+                return (format!("{bar} {used:>3}%"), style);
+            }
+            return ("—".to_owned(), self.theme.muted());
+        }
+        let share = if max_spend > 0.0 {
+            let ratio = (row.effective_cost_usd() / max_spend).clamp(0.0, 1.0);
+            (0u8..=100)
+                .take_while(|&p| f64::from(p) <= ratio * 100.0 + 0.5)
+                .last()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        (compact_bar(share), self.theme.accent())
+    }
+
+    fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, row: &TelemetryGroupStats) {
+        let mut lines = vec![
+            Line::from(vec![
+                Span::styled(
+                    format!("{} · {} ", self.state.group_by.as_str(), row.key),
+                    self.theme.heading(),
+                ),
+                Span::styled(
+                    format!("({})", self.state.period.label()),
                     self.theme.muted(),
                 ),
-            ];
-            frame.render_widget(
-                Paragraph::new(empty_lines).wrap(Wrap { trim: true }),
-                charts_area,
-            );
-        } else {
-            self.render_timeline_charts(frame, charts_area, &timelines);
-        }
-
-        self.render_timeline_breakdown(frame, breakdown_area, &summary_usage, avg_ttft, cost_usd);
-    }
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn brt_header_span(&self, account: &AccountTelemetrySummary) -> Option<Span<'static>> {
-        let mode = self
-            .state
-            .autocompact
-            .mode_for(account.provider, &account.account_id);
-        if !mode.collects_telemetry() {
-            return None;
-        }
-        let session = match self.state.focus {
-            TelemetryFocus::Sessions => self.state.selected_session_summary(),
-            TelemetryFocus::Accounts => account.recent_sessions.first(),
-        }?;
-        let profile = self
-            .state
-            .autocompact
-            .resolve_model_profile(account.provider, session.model.as_deref());
-        let decision = session.evaluate_brt_with_profile(Utc::now(), &profile)?;
-        match decision {
-            CompactionDecision::Compact {
-                expected_delta_units,
-                break_even_turns,
-                cache_cold,
-            } => {
-                let save = decision.estimated_savings_usd(&profile).map_or_else(
-                    || format!("+{}", compact_tokens(expected_delta_units.max(0.0) as u64)),
-                    |usd| format!("+${usd:.2}"),
-                );
-                let tag = if cache_cold { "cold" } else { "warm" };
-                Some(Span::styled(
-                    format!(
-                        "  ! compact now: saves ~{save}, pays back in {break_even_turns:.0} turns ({tag} cache)"
-                    ),
-                    self.theme.warn(),
-                ))
-            }
-            CompactionDecision::Defer {
-                break_even_turns, ..
-            } => {
-                if self.state.autocompact.hide_defer_advice {
-                    return None;
-                }
-                let be = break_even_turns.map_or_else(
-                    || "no need to compact yet".to_owned(),
-                    |n| format!("no need to compact yet (it would pay back after {n:.0} turns)"),
-                );
-                Some(Span::styled(format!("  {be}"), self.theme.muted()))
-            }
-        }
-    }
-
-    fn render_timeline_charts(
-        &self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        timelines: &[Vec<SessionTurnPoint>],
-    ) {
-        let [
-            ctx_label_area,
-            ctx_chart_area,
-            hit_label_area,
-            hit_chart_area,
-        ] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Percentage(52),
-            Constraint::Length(1),
-            Constraint::Min(4),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("Context size per turn  ", self.theme.ink()),
-                Span::styled("━ context  ", self.theme.accent()),
-                Span::styled("• compacted", self.theme.danger()),
-            ])),
-            ctx_label_area,
-        );
-        self.render_context_chart(frame, ctx_chart_area, timelines);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("Cache hit per turn  ", self.theme.ink()),
-                Span::styled("━ share of input read from cache", self.theme.leaf()),
-            ])),
-            hit_label_area,
-        );
-        self.render_hit_chart(frame, hit_chart_area, timelines);
-    }
-
-    fn render_timeline_breakdown(
-        &self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        summary_usage: &TokenUsage,
-        avg_ttft: Option<u64>,
-        cost_usd: Option<f64>,
-    ) {
-        let ttft_text = avg_ttft.map_or_else(|| "-".to_owned(), |ms| format!("{ms}ms"));
-        let cost_text = cost_usd.map_or_else(
-            || "  cost not logged".to_owned(),
-            |c| format!("  reported ${c:.3}"),
-        );
-        let breakdown = vec![
+            ]),
+            Line::from(vec![
+                Span::styled("Spend (API prices): ", self.theme.muted()),
+                Span::styled(
+                    format!("${:.2}  ", row.effective_cost_usd()),
+                    self.theme.leaf(),
+                ),
+                Span::styled("Cache saved: ", self.theme.muted()),
+                Span::styled(
+                    format!("+${:.2}  ", row.total_saved_usd()),
+                    self.theme.accent(),
+                ),
+                Span::styled("Cache hit: ", self.theme.muted()),
+                Span::styled(format_hit(&row.usage), hit_style(&row.usage, self.theme)),
+            ]),
             Line::styled(
                 format!(
-                    "read {}  write {}  new {}  out {}",
-                    compact_tokens(summary_usage.cache_read),
-                    compact_tokens(summary_usage.cache_write_total()),
-                    compact_tokens(summary_usage.uncached_input),
-                    compact_tokens(summary_usage.output),
+                    "Tokens: {} total (read {}, new {}, write {}, out {}) · {} sessions, {} turns, {} compacts",
+                    compact_tokens(total_tokens_of(&row.usage)),
+                    compact_tokens(row.usage.cache_read),
+                    compact_tokens(row.usage.uncached_input),
+                    compact_tokens(row.usage.cache_write_total()),
+                    compact_tokens(row.usage.output),
+                    row.sessions,
+                    row.turns,
+                    row.compactions,
                 ),
-                self.theme.muted(),
+                self.theme.ink(),
             ),
-            Line::styled(
-                format!(
-                    "TTL 5m {}  1h {}  other {}  ttft {ttft_text}{cost_text}",
-                    compact_tokens(summary_usage.cache_write_5m),
-                    compact_tokens(summary_usage.cache_write_1h),
-                    compact_tokens(summary_usage.cache_write_unknown),
-                ),
-                self.theme.muted(),
-            ),
+            Line::raw(""),
         ];
-        frame.render_widget(Paragraph::new(breakdown), area);
+
+        let daily = self
+            .state
+            .daily_series_for(self.now, Some((self.state.group_by, &row.key)));
+        if !daily.groups.is_empty() {
+            let vals: Vec<f64> = daily
+                .groups
+                .iter()
+                .map(TelemetryGroupStats::effective_cost_usd)
+                .collect();
+            let peak = vals.iter().copied().fold(0.0f64, f64::max);
+            let mut spans = vec![Span::styled("Daily trend: ", self.theme.muted())];
+            spans.extend(sparkline_spans(&vals, peak, self.theme.accent()));
+            lines.push(Line::from(spans));
+            lines.push(Line::raw(""));
+        }
+
+        let sessions = self.state.detail_sessions(&row.key);
+        if !sessions.is_empty() {
+            lines.push(Line::styled("RECENT SESSIONS", self.theme.heading()));
+            let room = usize::from(area.height).saturating_sub(lines.len()).max(1);
+            let offset = scroll_offset(self.state.selected_session, room);
+            let acc_id = row.key.parse::<toly_core::AccountId>().ok();
+            for (idx, ses) in sessions.iter().enumerate().skip(offset).take(room) {
+                let selected = idx == self.state.selected_session;
+                let marker = if selected { "> " } else { "  " };
+                let live = acc_id.as_ref().map_or("", |id| {
+                    match self.state.session_state_for(id, &ses.session_id) {
+                        SessionState::Active => "● ",
+                        SessionState::LikelyActive => "◐ ",
+                        SessionState::Saved => "",
+                    }
+                });
+                let model = ses.model.as_deref().unwrap_or("unknown");
+                let text = format!(
+                    "{marker}{live}{:<20} {:>3}t  hit {:>4}  ctx {}",
+                    truncate_end(model, 20),
+                    ses.turns,
+                    format_hit(&ses.usage),
+                    format_context(ses.latest_context),
+                );
+                let style = if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.ink()
+                };
+                lines.push(Line::styled(text, style));
+            }
+        }
+
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    fn render_context_chart(
-        &self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        timelines: &[Vec<SessionTurnPoint>],
-    ) {
-        let mut segment_series: Vec<Vec<(f64, f64)>> = Vec::with_capacity(timelines.len());
-        let mut compact_points = Vec::new();
-        let mut max_k = 10.0_f64;
-        let mut total_turns = 0u64;
-
-        for seg in timelines {
-            let mut pts = Vec::with_capacity(seg.len().max(2));
-            for point in seg {
-                let x = point.turn as f64;
-                total_turns = total_turns.max(point.turn);
-                let k = point
-                    .context
-                    .map_or_else(|| point.usage.total_input(), |c| c.context_tokens)
-                    as f64
-                    / KILO as f64;
-                if k > max_k {
-                    max_k = k;
-                }
-                pts.push((x, k));
-                if point.compacted {
-                    compact_points.push((x, k));
-                }
-            }
-            if pts.len() == 1 && timelines.len() == 1 {
-                pts.push((2.0, pts[0].1));
-            }
-            segment_series.push(pts);
-        }
-
-        let max_y = (max_k * 1.15).ceil().max(10.0);
-        let max_x = (total_turns as f64).max(2.0);
-        let mid_y = max_y / 2.0;
-
-        let mut datasets: Vec<Dataset<'_>> = segment_series
-            .iter()
-            .map(|pts| {
-                Dataset::default()
-                    .marker(Marker::Braille)
-                    .graph_type(GraphType::Line)
-                    .style(self.theme.accent())
-                    .data(pts)
-            })
-            .collect();
-        if !compact_points.is_empty() {
-            datasets.push(
-                Dataset::default()
-                    .marker(Marker::Dot)
-                    .graph_type(GraphType::Scatter)
-                    .style(self.theme.danger())
-                    .data(&compact_points),
-            );
-        }
-
-        let chart = Chart::new(datasets)
-            .legend_position(None)
-            .x_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([1.0, max_x])
-                    .labels([
-                        Span::raw("turn 1"),
-                        Span::raw(format!("turn {total_turns}")),
-                    ]),
-            )
-            .y_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, max_y])
-                    .labels([
-                        Span::raw("0k"),
-                        Span::raw(format!("{mid_y:.0}k")),
-                        Span::raw(format!("{max_y:.0}k")),
-                    ]),
-            );
-        frame.render_widget(chart, area);
-    }
-
-    #[allow(clippy::cast_precision_loss)]
-    fn render_hit_chart(
-        &self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        timelines: &[Vec<SessionTurnPoint>],
-    ) {
-        let mut total_turns = 0u64;
-        let mut lowest = PERCENT_MAX;
-        let mut hit_series: Vec<Vec<(f64, f64)>> = Vec::with_capacity(timelines.len());
-        for seg in timelines {
-            let mut seg_hits = Vec::with_capacity(seg.len().max(2));
-            for point in seg {
-                total_turns = total_turns.max(point.turn);
-                let hit = point.usage.cache_hit_percent().unwrap_or(0.0);
-                lowest = lowest.min(hit);
-                seg_hits.push((point.turn as f64, hit));
-            }
-            if seg_hits.len() == 1 && timelines.len() == 1 {
-                seg_hits.push((2.0, seg_hits[0].1));
-            }
-            hit_series.push(seg_hits);
-        }
-        // Zoom to the range the line uses, with headroom so a line near 100% stays visible.
-        let floor = ((lowest / 10.0).floor() * 10.0).clamp(0.0, 90.0);
-        let max_x = (total_turns as f64).max(2.0);
-        let datasets: Vec<Dataset<'_>> = hit_series
-            .iter()
-            .map(|pts| {
-                Dataset::default()
-                    .marker(Marker::Braille)
-                    .graph_type(GraphType::Line)
-                    .style(self.theme.leaf())
-                    .data(pts)
-            })
-            .collect();
-
-        let chart = Chart::new(datasets)
-            .legend_position(None)
-            .x_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([1.0, max_x])
-                    .labels([
-                        Span::raw("turn 1"),
-                        Span::raw(format!("turn {total_turns}")),
-                    ]),
-            )
-            .y_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([floor, PERCENT_MAX + 2.0])
-                    .labels([
-                        Span::raw(format!("{floor:.0}%")),
-                        Span::raw(format!("{:.0}%", f64::midpoint(floor, PERCENT_MAX))),
-                        Span::raw("100%"),
-                    ]),
-            );
-        frame.render_widget(chart, area);
+    fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
+        let keys: &[(&str, &str)] = if self.state.locked.is_some() {
+            &[("←→", "cycle"), ("enter", "save"), ("esc", "restore")]
+        } else if self.state.focus == UsageFocus::Detail {
+            &[
+                ("↑↓", "sessions"),
+                ("r", "refresh"),
+                ("←/esc", "table"),
+                ("?", "help"),
+            ]
+        } else {
+            &[
+                ("p", "period"),
+                ("g", "group"),
+                ("enter", "details / lock"),
+                ("r", "refresh"),
+                ("?", "help"),
+                ("←/esc", "tabs"),
+            ]
+        };
+        render_footer(frame, area, keys, self.theme);
     }
 }
 
-fn format_session_row(
-    session: &toly_core::SessionTelemetrySummary,
-    id_w: usize,
-    model_w: usize,
-    show_write_out: bool,
-    rest_width: usize,
-) -> String {
-    let id_short = truncate(&session.session_id, id_w);
-    // The provider column already says Claude; the prefix only pushes the version off-screen.
-    let model = session.model.as_deref().unwrap_or("-");
-    let model = truncate(model.strip_prefix("claude-").unwrap_or(model), model_w);
-    let cmp = session.compaction_count();
-    let cmp_badge = if cmp > 0 {
-        format!(" c{cmp}")
-    } else {
-        String::new()
-    };
-    let ctx_short = session
-        .latest_context
-        .map_or_else(|| "-".to_owned(), |c| compact_tokens(c.context_tokens));
-    let mut row = if show_write_out {
-        format!(
-            "{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}{cmp_badge}",
-            session.turns,
-            format_hit(&session.usage),
-            compact_tokens(session.usage.cache_read),
-            compact_tokens(session.usage.cache_write_total()),
-            compact_tokens(session.usage.output),
-            ctx_short,
-        )
-    } else {
-        format!(
-            "{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6}{cmp_badge}",
-            session.turns,
-            format_hit(&session.usage),
-            compact_tokens(session.usage.cache_read),
-            ctx_short,
-        )
-    };
-    let cols = row.chars().count();
-    if cols < rest_width {
-        row.push_str(&" ".repeat(rest_width - cols));
-    }
-    row
-}
-
-/// Cuts `value` to `max_chars`, ending with `…` when something was cut.
-pub(super) fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_owned();
-    }
-    let mut out: String = value.chars().take(max_chars.saturating_sub(1)).collect();
-    if max_chars > 0 {
-        out.push('\u{2026}');
-    }
-    out
+fn compact_bar(percent: u8) -> String {
+    let filled = (usize::from(percent.min(100)) * BAR_CELLS + 50) / 100;
+    let filled = filled.min(BAR_CELLS);
+    format!("{}{}", "█".repeat(filled), "░".repeat(BAR_CELLS - filled))
 }

@@ -1018,6 +1018,20 @@ impl TelemetryStore {
         self.summarize_by(group_by, autocompact, offset)
     }
 
+    /// Aggregates captured sessions and compaction events grouped by `group_by` in local time,
+    /// optionally restricted to `filter` and a half-open UTC timestamp `range` (`[start, end)`).
+    #[must_use]
+    pub fn summarize_window_local(
+        &self,
+        group_by: TelemetryGroupBy,
+        filter: Option<(TelemetryGroupBy, &str)>,
+        range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        autocompact: &AutocompactSettings,
+    ) -> TelemetryAggregateReport {
+        let offset = Local::now().offset().local_minus_utc();
+        self.summarize_filtered_by(group_by, filter, range, autocompact, offset)
+    }
+
     /// Aggregates captured sessions and compaction events grouped by `group_by` using `utc_offset_secs`.
     #[must_use]
     pub fn summarize_by(
@@ -1026,7 +1040,7 @@ impl TelemetryStore {
         autocompact: &AutocompactSettings,
         utc_offset_secs: i32,
     ) -> TelemetryAggregateReport {
-        self.summarize_filtered_by(group_by, None, autocompact, utc_offset_secs)
+        self.summarize_filtered_by(group_by, None, None, autocompact, utc_offset_secs)
     }
 
     /// Computes a daily chronological series in local time restricted to items matching `(filter_by, filter_key)`.
@@ -1053,6 +1067,7 @@ impl TelemetryStore {
         self.summarize_filtered_by(
             TelemetryGroupBy::Day,
             Some((filter_by, filter_key)),
+            None,
             autocompact,
             utc_offset_secs,
         )
@@ -1062,6 +1077,7 @@ impl TelemetryStore {
         &self,
         group_by: TelemetryGroupBy,
         filter: Option<(TelemetryGroupBy, &str)>,
+        range: Option<(DateTime<Utc>, DateTime<Utc>)>,
         autocompact: &AutocompactSettings,
         utc_offset_secs: i32,
     ) -> TelemetryAggregateReport {
@@ -1079,6 +1095,14 @@ impl TelemetryStore {
         let mut buckets: BTreeMap<String, TelemetryGroupStats> = BTreeMap::new();
 
         for ses in self.sessions.values() {
+            if let Some((start, end)) = range {
+                let Some(ts) = ses.last_activity.or(ses.started_at) else {
+                    continue;
+                };
+                if ts < start || ts >= end {
+                    continue;
+                }
+            }
             if let Some((f_dim, f_key)) = filter
                 && session_group_key(ses, f_dim, &session_modes, autocompact, offset) != f_key
             {
@@ -1093,6 +1117,11 @@ impl TelemetryStore {
         }
 
         for ev in &self.compaction_events {
+            if let Some((start, end)) = range
+                && (ev.timestamp < start || ev.timestamp >= end)
+            {
+                continue;
+            }
             if let Some((f_dim, f_key)) = filter
                 && event_group_key(ev, f_dim, offset) != f_key
             {

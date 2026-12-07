@@ -77,12 +77,32 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     assert!(rendered.contains("Scope: folder toly"));
     assert!(rendered.contains("up to 20 recent/acct"));
     assert!(rendered.contains("Session recovery: resumes on the account that owns it"));
+    assert!(rendered.contains("▾ /repo/toly (this folder) · 2"));
     assert!(rendered.contains("codex codex-work ● active"));
     assert!(rendered.contains("Fix MCP auth"));
-    assert!(rendered.contains("agy agy-work ◐ recent"));
-    assert!(rendered.contains("Investigate locks"));
     assert!(rendered.contains("claude claude-main saved"));
     assert!(rendered.contains("Refactor routing"));
+    // Non-current folder starts collapsed with ▸ and expands on Enter.
+    assert!(rendered.contains("▸ other / no folder · 1"));
+    assert!(!rendered.contains("Investigate locks"));
+
+    // Move to the collapsed folder row (index 3) and press Enter to expand it.
+    state.handle_key(KeyCode::End, KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    let expanded = screen(&state);
+    assert!(expanded.contains("▾ other / no folder · 1"));
+    assert!(expanded.contains("agy agy-work ◐ recent"));
+    assert!(expanded.contains("Investigate locks"));
+
+    // Press Enter on the folder header again to collapse it.
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    assert!(screen(&state).contains("▸ other / no folder · 1"));
 
     assert_eq!(
         state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE),
@@ -245,12 +265,12 @@ proptest::proptest! {
             // Cap bounds.
             proptest::prop_assert!(state.filter().limit_per_account >= DEFAULT_SESSION_LIMIT);
             proptest::prop_assert!(state.filter().limit_per_account <= MAX_SESSION_LIMIT);
-            // Cursor bounds against filtered list.
-            let vis = state.visible();
-            if vis.is_empty() {
+            // Cursor bounds against visible folder + session display rows.
+            let rows = state.display_rows();
+            if rows.is_empty() {
                 proptest::prop_assert_eq!(state.cursor, 0);
             } else {
-                proptest::prop_assert!(state.cursor < vis.len());
+                proptest::prop_assert!(state.cursor < rows.len());
             }
             // Query cursor invariant.
             proptest::prop_assert!(state.query.cursor() <= state.query.len_chars());
