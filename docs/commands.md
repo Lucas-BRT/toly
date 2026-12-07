@@ -39,9 +39,12 @@ Reads saved data only. See
 ## The dashboard
 
 `toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
-There is no `dash` subcommand. It opens on a home that can run
-an agent or log an account in. Screens and keys are described in
-[everyday use](everyday-use.md#use-the-dashboard).
+There is no `dash` subcommand. A top tab bar (`1 Home`, `2 Accounts`,
+`3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`) appears across all main
+screens and sub-screens (`1`–`6` jump directly; `Esc` from a first pane focuses
+the tab bar). `/setup` opens `5 Settings → Background`, `/update` opens
+`5 Settings → Updates`, and uninstall is CLI-only (`toly uninstall`). Screens
+and keys are described in [everyday use](everyday-use.md#use-the-dashboard).
 
 ## probe
 
