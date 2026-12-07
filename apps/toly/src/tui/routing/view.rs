@@ -1,14 +1,15 @@
 //! Drawing the routing screen inside the 80x24 minimum.
 
 use super::editor::ChainEditor;
-use super::{Chooser, RoutingState, RoutingView, Setting, Tab};
+use super::{LockedRoutingSelector, ProviderQueue, RoutingRow, RoutingState, RoutingView};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    choice_line, padded, panel, policy_description, render_footer, render_keys, scroll_offset,
-    truncate_middle_path,
+    MainTab, choice_line, locked_options_line, locked_selector_text, padded, panel, render_footer,
+    render_keys, render_tab_bar, scroll_offset, truncate_middle_path,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
@@ -18,25 +19,26 @@ const NOTICE_ROWS: u16 = 2;
 const BOTTOM_ROWS: u16 = 2;
 /// Columns of the name of a setting.
 const NAME_WIDTH: usize = 18;
-/// Columns of the name of a chain.
-const CHAIN_WIDTH: usize = 16;
 /// Maximum columns shown for the chain name text field.
 const CHAIN_NAME_INPUT_WIDTH: usize = 36;
-/// Reserved header/footer rows inside the chains tab list.
-const CHAIN_LIST_CHROME_ROWS: usize = 4;
-/// Reserved header rows inside the chooser list.
-const CHOOSER_CHROME_ROWS: usize = 3;
+/// Maximum inline options shown horizontally before switching to a compact vertical slice.
+const MAX_INLINE_OPTIONS: usize = 6;
+/// Visible rows in a vertical option slice when a selector has many choices (e.g. many accounts).
+const VERTICAL_OPTIONS_WINDOW: usize = 5;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("tab, h/l, arrows", "switch between settings and chains"),
-    ("j k, arrows", "select a line"),
-    ("home / end", "jump to first / last row"),
-    ("enter", "edit selected setting or custom chain"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "move between rows"),
+    ("enter / space", "lock selector or edit custom chain"),
+    (
+        "←→ / h l",
+        "cycle locked selector options (← backs out when unlocked)",
+    ),
     ("n / d", "new global chain / delete custom chain"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back"),
-    ("ctrl+c", "quit"),
+    ("Home / End", "first / last row"),
+    ("? / esc", "close help or go back"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Everything one frame of the routing screen is drawn from.
@@ -48,34 +50,27 @@ pub(in crate::tui) struct RoutingFrame<'a> {
 impl RoutingFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let block = panel(" Routing ".to_owned(), true, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
+        let inner = render_tab_bar(frame, block.inner(area), MainTab::Settings, self.theme);
         frame.render_widget(block, area);
-        let [tabs, _, body, notice, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+        let [body, notice, bottom] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(NOTICE_ROWS),
             Constraint::Length(BOTTOM_ROWS),
         ])
         .areas(inner);
-        frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
+        let body_area = padded(body);
         let lines = match &self.state.view {
             None => Vec::new(),
             Some(view) if self.state.editor.is_some() || self.state.deletion.is_some() => {
-                self.overlay_lines(view, usize::from(body.height))
+                self.overlay_lines(view, usize::from(body_area.height))
             }
-            Some(view) => match (&self.state.chooser, self.state.tab) {
-                (Some(chooser), _) => self.chooser_lines(
-                    view,
-                    chooser,
-                    usize::from(body.height),
-                    usize::from(padded(body).width),
-                ),
-                (None, Tab::Settings) => self.setting_lines(view, usize::from(padded(body).width)),
-                (None, Tab::Chains) => self.chain_lines(view, usize::from(body.height)),
-            },
+            Some(view) => self.unified_lines(
+                view,
+                usize::from(body_area.height),
+                usize::from(body_area.width),
+            ),
         };
-        frame.render_widget(Paragraph::new(lines), padded(body));
+        frame.render_widget(Paragraph::new(lines), body_area);
         if let Some(text) = &self.state.notice {
             let paragraph = Paragraph::new(Line::styled(text.clone(), self.theme.ink()))
                 .wrap(Wrap { trim: true });
@@ -87,27 +82,12 @@ impl RoutingFrame<'_> {
         }
     }
 
-    fn tab_line(&self) -> Line<'static> {
-        let tab = |name: &str, tab: Tab| {
-            if self.state.tab == tab {
-                Span::styled(format!("[{name}]"), self.theme.heading())
-            } else {
-                Span::styled(format!(" {name} "), self.theme.muted())
-            }
+    fn unified_lines(&self, view: &RoutingView, height: usize, width: usize) -> Vec<Line<'static>> {
+        let named = |prefix: &str, path: &str| {
+            let room = width.saturating_sub(prefix.chars().count());
+            format!("{prefix}{}", truncate_middle_path(path, room))
         };
-        Line::from(vec![
-            tab("settings", Tab::Settings),
-            Span::raw("  "),
-            tab("chains", Tab::Chains),
-        ])
-    }
-
-    fn setting_lines(&self, view: &RoutingView, width: usize) -> Vec<Line<'static>> {
-        let named = |name: &str, path: &str| {
-            let room = width.saturating_sub(name.len());
-            format!("{name}{}", truncate_middle_path(path, room))
-        };
-        let mut lines = vec![
+        let mut lines: Vec<Line<'static>> = vec![
             Line::styled(
                 named("PROJECT (this folder)  ", &view.directory),
                 self.theme.heading(),
@@ -124,75 +104,229 @@ impl RoutingFrame<'_> {
                 self.theme.muted(),
             ),
         ];
-        for (at, setting) in view.settings().into_iter().enumerate() {
-            if setting == Setting::GlobalPolicy {
-                lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    "GLOBAL (every project · config.toml)",
-                    self.theme.heading(),
-                ));
+
+        let rows = view.rows();
+        let mut selected_line = 0usize;
+        let mut printed_queues_heading = false;
+        let mut printed_chains_heading = false;
+
+        for (idx, &row) in rows.iter().enumerate() {
+            let selected = idx == self.state.cursor;
+            let locked = self.state.locked.as_ref().filter(|l| l.row == row);
+
+            match row {
+                RoutingRow::GlobalPolicy => {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled(
+                        "GLOBAL (every project · config.toml)",
+                        self.theme.heading(),
+                    ));
+                }
+                RoutingRow::Preferred(_) if !printed_queues_heading => {
+                    printed_queues_heading = true;
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled(
+                        "SELECTION QUEUES (live order · project prefer writes .toly.toml)",
+                        self.theme.heading(),
+                    ));
+                }
+                RoutingRow::Chain(_) | RoutingRow::NewChain if !printed_chains_heading => {
+                    printed_chains_heading = true;
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled(
+                        "FALLBACK CHAINS (global · config.toml)",
+                        self.theme.heading(),
+                    ));
+                }
+                _ => {}
             }
-            let (name, value) = described(view, setting);
-            lines.push(choice_line(
-                self.theme,
-                at == self.state.setting,
-                &format!("{name:<NAME_WIDTH$}{value}"),
-            ));
+
+            if selected {
+                selected_line = lines.len();
+            }
+            lines.push(self.render_row(view, row, selected, locked));
+
+            if let Some(locked) = locked {
+                self.push_locked_options(&mut lines, locked, width);
+            }
+            if let RoutingRow::Preferred(pref_idx) = row
+                && let Some(pref) = view.preferences.get(pref_idx)
+                && let Some(queue) = view.queue_for(pref.provider)
+            {
+                lines.push(self.queue_line(queue, width));
+            }
         }
+
         if view.file_exists {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
-                "Project edits rewrite .toly.toml; comments in it are not kept.",
+                "Project edits rewrite .toly.toml; global edits write config.toml.",
                 self.theme.muted(),
             ));
         }
-        lines
+
+        let shown = height.max(1);
+        let first = scroll_offset(selected_line, shown);
+        lines.into_iter().skip(first).take(shown).collect()
     }
 
-    /// The chains around the selected one, as many as `rows` hold with the header and note.
-    fn chain_lines(&self, view: &RoutingView, rows: usize) -> Vec<Line<'static>> {
-        let shown = rows.saturating_sub(CHAIN_LIST_CHROME_ROWS).max(1);
-        let first = scroll_offset(self.state.chain, shown);
-        let mut lines = vec![
-            Line::styled(
-                "GLOBAL (every project · config.toml fallback_chains)",
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-        ];
-        lines.extend(
-            view.chains
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(shown)
-                .map(|(at, chain)| {
-                    let built_in = if chain.built_in {
-                        "built-in (read-only): "
-                    } else {
-                        ""
-                    };
-                    let targets = if chain.targets.is_empty() {
-                        "no enabled account".to_owned()
-                    } else {
-                        chain.targets.join(", ")
-                    };
-                    choice_line(
-                        self.theme,
-                        at == self.state.chain,
-                        &format!("{:<CHAIN_WIDTH$}{built_in}{targets}", chain.name),
-                    )
-                }),
-        );
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(
-            "Custom chain edits write global config.toml and affect every project.",
-            self.theme.muted(),
-        ));
-        lines
+    fn render_row(
+        &self,
+        view: &RoutingView,
+        row: RoutingRow,
+        selected: bool,
+        locked: Option<&LockedRoutingSelector>,
+    ) -> Line<'static> {
+        let marker = if selected { "> " } else { "  " };
+        match row {
+            RoutingRow::ProjectPolicy
+            | RoutingRow::ProjectChain
+            | RoutingRow::GlobalPolicy
+            | RoutingRow::Preferred(_) => {
+                let (name, current_val) = described(view, row);
+                let display_val = locked
+                    .and_then(|l| l.choices.get(l.cursor))
+                    .map_or(current_val, |(label, _)| label.clone());
+                let sel = if locked.is_some() {
+                    locked_selector_text(&display_val)
+                } else {
+                    format!("‹ {display_val} ›")
+                };
+                let style = if locked.is_some() {
+                    self.theme.accent().add_modifier(Modifier::BOLD)
+                } else if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.ink()
+                };
+                Line::from(vec![
+                    Span::styled(
+                        format!("{marker}{name:<NAME_WIDTH$}"),
+                        if selected {
+                            self.theme.selected()
+                        } else {
+                            self.theme.ink()
+                        },
+                    ),
+                    Span::styled(sel, style),
+                ])
+            }
+            RoutingRow::Chain(idx) => {
+                let Some(chain) = view.chains.get(idx) else {
+                    return Line::raw("");
+                };
+                let targets = if chain.targets.is_empty() {
+                    "no enabled account".to_owned()
+                } else {
+                    chain.targets.join(" ▶ ")
+                };
+                let badge = if chain.built_in {
+                    " (built-in)"
+                } else {
+                    "  [ Edit ]"
+                };
+                let badge_style = if chain.built_in {
+                    self.theme.muted()
+                } else if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.accent()
+                };
+                let base_style = if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.ink()
+                };
+                Line::from(vec![
+                    Span::styled(format!("{marker}{}: ", chain.name), base_style),
+                    Span::styled(targets, base_style),
+                    Span::styled(badge, badge_style),
+                ])
+            }
+            RoutingRow::NewChain => {
+                let style = if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.accent()
+                };
+                Line::styled(format!("{marker}[ + New global chain ]"), style)
+            }
+        }
     }
 
-    /// The chain editor or the question about deleting a chain, in place of the tabs.
+    fn push_locked_options(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        locked: &LockedRoutingSelector,
+        width: usize,
+    ) {
+        if locked.choices.len() <= MAX_INLINE_OPTIONS {
+            let labels: Vec<&str> = locked.choices.iter().map(|(l, _)| l.as_str()).collect();
+            lines.push(locked_options_line(
+                &labels,
+                locked.cursor,
+                4,
+                width,
+                self.theme,
+            ));
+            return;
+        }
+        let first = scroll_offset(locked.cursor, VERTICAL_OPTIONS_WINDOW);
+        for (at, (label, _)) in locked
+            .choices
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(VERTICAL_OPTIONS_WINDOW)
+        {
+            let now = if at == locked.current { " (now)" } else { "" };
+            let mark = if at == locked.cursor { "> " } else { "  " };
+            let style = if at == locked.cursor {
+                self.theme.selected()
+            } else {
+                self.theme.muted()
+            };
+            lines.push(Line::styled(format!("    {mark}{label}{now}"), style));
+        }
+    }
+
+    fn queue_line(&self, queue: &ProviderQueue, width: usize) -> Line<'static> {
+        if queue.entries.is_empty() {
+            return Line::styled("    (no accounts)", self.theme.muted());
+        }
+        let mut spans = vec![Span::raw("    ")];
+        let mut used = 4usize;
+        for (idx, entry) in queue.entries.iter().enumerate() {
+            if idx > 0 {
+                let sep = " ──▶ ";
+                if used + sep.chars().count() + 8 > width {
+                    spans.push(Span::styled(
+                        format!(" (+{} more)", queue.entries.len() - idx),
+                        self.theme.muted(),
+                    ));
+                    break;
+                }
+                spans.push(Span::styled(sep, self.theme.muted()));
+                used += sep.chars().count();
+            }
+            let star = if entry.preferred { "★" } else { "" };
+            let chunk = format!("{} {star}{} {}", idx + 1, entry.id, entry.status);
+            let style = if entry.available {
+                if idx == 0 {
+                    self.theme.leaf()
+                } else {
+                    self.theme.ink()
+                }
+            } else {
+                self.theme.danger()
+            };
+            used += chunk.chars().count();
+            spans.push(Span::styled(chunk, style));
+        }
+        Line::from(spans)
+    }
+
+    /// The chain editor or the question about deleting a chain.
     fn overlay_lines(&self, view: &RoutingView, rows: usize) -> Vec<Line<'static>> {
         if let Some(editor) = &self.state.editor {
             return self.editor_lines(editor, rows);
@@ -288,47 +422,6 @@ impl RoutingFrame<'_> {
         lines
     }
 
-    /// The values around the one under the cursor, as many as `rows` hold with the title.
-    fn chooser_lines(
-        &self,
-        view: &RoutingView,
-        chooser: &Chooser,
-        rows: usize,
-        width: usize,
-    ) -> Vec<Line<'static>> {
-        let shown = rows.saturating_sub(CHOOSER_CHROME_ROWS).max(1);
-        let first = scroll_offset(chooser.cursor, shown);
-        let (name, _) = described(view, chooser.setting);
-        let (scope_heading, target_note) = if chooser.setting.is_global() {
-            (
-                format!("{name} · GLOBAL (every project)"),
-                "Global edit: writes config.toml for every project.".to_owned(),
-            )
-        } else {
-            let verb = if view.file_exists {
-                "Project edit: writes "
-            } else {
-                "Project edit: creates "
-            };
-            let room = width.saturating_sub(verb.len());
-            (
-                format!("{name} · PROJECT (this folder)"),
-                format!("{verb}{}", truncate_middle_path(&view.file, room)),
-            )
-        };
-        let mut lines = vec![
-            Line::styled(scope_heading, self.theme.heading()),
-            Line::styled(target_note, self.theme.muted()),
-            Line::raw(""),
-        ];
-        let visible = chooser.choices.iter().enumerate().skip(first).take(shown);
-        lines.extend(visible.map(|(at, (label, _))| {
-            let now = if at == chooser.current { "  (now)" } else { "" };
-            choice_line(self.theme, at == chooser.cursor, &format!("{label}{now}"))
-        }));
-        lines
-    }
-
     fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
         let editor_keys = self.state.editor.as_ref().map(|editor| {
             let keys: &[(&str, &str)] = if editor.naming {
@@ -363,58 +456,51 @@ impl RoutingFrame<'_> {
             } else {
                 &[("↑↓", "choose"), ("enter", "cancel"), ("esc", "cancel")]
             }
-        } else if let Some(chooser) = &self.state.chooser {
-            if chooser.setting.is_global() {
+        } else if let Some(locked) = &self.state.locked {
+            if locked.row.is_global() {
                 &[
-                    ("↑↓", "choose"),
+                    ("←→", "cycle"),
                     ("enter", "save global"),
-                    ("esc", "cancel"),
+                    ("esc", "restore"),
                 ]
             } else {
                 &[
-                    ("↑↓", "choose"),
+                    ("←→", "cycle"),
                     ("enter", "save project"),
-                    ("esc", "cancel"),
+                    ("esc", "restore"),
                 ]
             }
-        } else if self.state.tab == Tab::Settings {
-            &[
-                ("tab", "chains"),
-                ("enter", "change"),
-                ("?", "help"),
-                ("esc", "back"),
-            ]
         } else {
             &[
-                ("tab", "settings"),
+                ("↑↓", "move"),
                 ("enter", "edit"),
-                ("n", "new global"),
-                ("d", "delete"),
+                ("n", "new chain"),
+                ("d", "delete chain"),
                 ("?", "help"),
-                ("esc", "back"),
+                ("←/esc", "back"),
             ]
         };
         render_footer(frame, area, keys, self.theme);
     }
 }
 
-/// The name of a setting and the value it has now.
-fn described(view: &RoutingView, setting: Setting) -> (String, String) {
-    match setting {
-        Setting::ProjectPolicy => (
+/// The name of a selector row and its current value.
+fn described(view: &RoutingView, row: RoutingRow) -> (String, String) {
+    match row {
+        RoutingRow::ProjectPolicy => (
             "policy".to_owned(),
             view.project_policy.map_or_else(
-                || format!("{}  (from global)", view.global_policy),
-                |policy| format!("{policy}  (project override)"),
+                || format!("inherit ({})", view.global_policy),
+                |policy| policy.to_string(),
             ),
         ),
-        Setting::ProjectChain => (
+        RoutingRow::ProjectChain => (
             "chain".to_owned(),
             view.project_chain
                 .as_ref()
                 .map_or_else(|| "none".to_owned(), ToString::to_string),
         ),
-        Setting::Preferred(at) => {
+        RoutingRow::Preferred(at) => {
             view.preferences
                 .get(at)
                 .map_or_else(Default::default, |preference| {
@@ -427,13 +513,7 @@ fn described(view: &RoutingView, setting: Setting) -> (String, String) {
                     )
                 })
         }
-        Setting::GlobalPolicy => (
-            "global policy".to_owned(),
-            format!(
-                "{} — {}",
-                view.global_policy,
-                policy_description(view.global_policy)
-            ),
-        ),
+        RoutingRow::GlobalPolicy => ("global policy".to_owned(), view.global_policy.to_string()),
+        RoutingRow::Chain(_) | RoutingRow::NewChain => Default::default(),
     }
 }

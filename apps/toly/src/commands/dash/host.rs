@@ -254,6 +254,7 @@ impl tui::Host for DashHost<'_> {
                 project_policy: None,
                 project_chain: None,
                 preferences: Vec::new(),
+                queues: Vec::new(),
                 global_policy: self.app.config.default_policy,
                 chains: Vec::new(),
                 known_targets: Vec::new(),

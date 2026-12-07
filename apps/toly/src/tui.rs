@@ -28,7 +28,9 @@ mod welcome;
 pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use maintenance::UpdateOutcome;
 pub(crate) use probe::ProbeJob;
-pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
+pub(crate) use routing::{
+    ChainSummary, Preference, ProviderQueue, QueueEntry, RoutingChange, RoutingView,
+};
 pub(crate) use run::{
     DoctorJob, Host, InitialSessions, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob,
     UiOptions, run_with_sessions,

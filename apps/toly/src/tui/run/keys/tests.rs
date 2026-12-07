@@ -252,12 +252,13 @@ fn a_new_routing_value_is_handed_to_the_loop_to_save() {
         project_policy: None,
         project_chain: None,
         preferences: Vec::new(),
+        queues: Vec::new(),
         global_policy: SelectionPolicy::MostQuota,
         known_targets: Vec::new(),
         chains: Vec::<ChainSummary>::new(),
     });
 
-    for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Down] {
+    for code in [KeyCode::Enter, KeyCode::Right, KeyCode::Right] {
         assert_eq!(world.press(&mut interface, code), Step::Stay);
     }
     assert_eq!(

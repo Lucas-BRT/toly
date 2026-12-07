@@ -23,6 +23,23 @@ fn view() -> RoutingView {
             current: Some(id("work")),
             choices: vec![id("work"), id("home")],
         }],
+        queues: vec![ProviderQueue {
+            provider: ProviderKind::Claude,
+            entries: vec![
+                QueueEntry {
+                    id: id("work"),
+                    status: "45%".to_owned(),
+                    available: true,
+                    preferred: true,
+                },
+                QueueEntry {
+                    id: id("home"),
+                    status: "0% ✗".to_owned(),
+                    available: false,
+                    preferred: false,
+                },
+            ],
+        }],
         global_policy: SelectionPolicy::MostQuota,
         known_targets: ["claude", "claude:opus", "codex"]
             .map(str::to_owned)
@@ -57,176 +74,12 @@ fn screen(state: &RoutingState) -> String {
     }))
 }
 
-#[test]
-fn the_settings_show_each_value_and_where_the_policy_comes_from() {
-    let shown = screen(&opened());
-
-    for line in [
-        "[settings] chains",
-        "PROJECT (this folder) ~/Projects/demo",
-        "writes .toly.toml: ~/Projects/demo/.toly.toml",
-        "> policy most-quota (from global)",
-        "chain coding",
-        "prefer claude work",
-        "GLOBAL (every project · config.toml)",
-        "global policy most-quota — highest remaining quota first",
-        "comments in it are not kept",
-    ] {
-        assert!(shown.contains(line), "no `{line}` in:\n{shown}");
-    }
-}
-
-#[test]
-fn a_chooser_starts_on_the_value_in_force_and_saves_only_another_one() {
+fn on_first_chain() -> RoutingState {
     let mut state = opened();
-    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
-    let shown = screen(&state);
-    assert!(
-        shown.contains("> inherit global (most-quota — highest remaining quota first) (now)"),
-        "{shown}"
-    );
-    assert!(shown.contains("PROJECT (this folder)"), "{shown}");
-    assert!(shown.contains("Project edit: writes"), "{shown}");
-    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
-    assert!(state.chooser.is_none());
-
-    press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Down);
-    assert_eq!(
-        press(&mut state, KeyCode::Enter),
-        RoutingEffect::Save(RoutingChange::ProjectPolicy(Some(
-            SelectionPolicy::Priority
-        )))
-    );
-
-    press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Down);
-    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::None);
-    assert!(state.chooser.is_none());
-}
-
-#[test]
-fn every_setting_can_be_changed_and_project_ones_cleared() {
-    let mut state = opened();
-    let mut pick = |downs: usize, ups: usize| {
-        press(&mut state, KeyCode::Enter);
-        for _ in 0..ups {
-            press(&mut state, KeyCode::Up);
-        }
-        for _ in 0..downs {
-            press(&mut state, KeyCode::Down);
-        }
-        let effect = press(&mut state, KeyCode::Enter);
+    // Rows: ProjectPolicy(0), ProjectChain(1), GlobalPolicy(2), Preferred(3), Chain(4).
+    for _ in 0..4 {
         press(&mut state, KeyCode::Down);
-        effect
-    };
-
-    // The policy follows the global one already; take the next one.
-    assert_eq!(
-        pick(1, 0),
-        RoutingEffect::Save(RoutingChange::ProjectPolicy(Some(
-            SelectionPolicy::MostQuota
-        )))
-    );
-    assert_eq!(
-        pick(0, 1),
-        RoutingEffect::Save(RoutingChange::ProjectChain(None))
-    );
-    assert_eq!(
-        pick(1, 0),
-        RoutingEffect::Save(RoutingChange::Preferred(
-            ProviderKind::Claude,
-            Some(id("home"))
-        ))
-    );
-    assert_eq!(
-        pick(2, 0),
-        RoutingEffect::Save(RoutingChange::GlobalPolicy(SelectionPolicy::SoonestReset))
-    );
-}
-
-#[test]
-fn the_chains_tab_lists_them_with_their_targets() {
-    let mut state = opened();
-    press(&mut state, KeyCode::Tab);
-
-    let shown = screen(&state);
-
-    for line in [
-        "settings [chains]",
-        "GLOBAL (every project · config.toml fallback_chains)",
-        "> coding codex, claude:opus",
-        "all-priority built-in (read-only): claude, codex",
-        "all-quota built-in (read-only): no enabled account",
-    ] {
-        assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
-    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::Back);
-}
-
-#[test]
-fn more_chains_than_fit_scroll_with_the_selection() {
-    let mut many = view();
-    many.chains = (0..30)
-        .map(|number| ChainSummary {
-            name: format!("chain-{number:02}").parse().expect("chain"),
-            built_in: false,
-            targets: vec!["codex".to_owned()],
-        })
-        .collect();
-    let mut state = RoutingState::default();
-    state.show(many);
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Up);
-
-    let shown = screen(&state);
-
-    assert!(shown.contains("> chain-29"), "{shown}");
-    assert!(!shown.contains("chain-00"), "{shown}");
-    assert!(shown.contains("global config.toml"), "{shown}");
-}
-
-#[test]
-fn a_long_list_of_values_scrolls_with_the_cursor() {
-    let mut many = view();
-    many.preferences[0].choices = (0..30)
-        .map(|number| id(&format!("account-{number:02}")))
-        .collect();
-    many.preferences[0].current = None;
-    let mut state = RoutingState::default();
-    state.show(many);
-    for code in [KeyCode::Down, KeyCode::Down, KeyCode::Enter, KeyCode::Up] {
-        press(&mut state, code);
-    }
-
-    let shown = screen(&state);
-
-    assert!(shown.contains("> account-29"), "{shown}");
-    assert!(
-        shown.contains("prefer claude · PROJECT (this folder)"),
-        "{shown}"
-    );
-    assert!(!shown.contains("account-00"), "{shown}");
-}
-
-#[test]
-fn a_long_path_keeps_its_end_in_view() {
-    let mut long = view();
-    long.file_exists = false;
-    long.file = format!("/{}/demo/.toly.toml", "deep".repeat(30));
-    let mut state = RoutingState::default();
-    state.show(long);
-
-    let shown = screen(&state);
-
-    assert!(shown.contains("creates .toly.toml: /"), "{shown}");
-    assert!(shown.contains("…/.toly.toml"), "{shown}");
-}
-
-fn on_chains() -> RoutingState {
-    let mut state = opened();
-    press(&mut state, KeyCode::Tab);
     state
 }
 
@@ -247,18 +100,175 @@ fn saved_chain(name: &str, targets: &[&str], new: bool) -> RoutingEffect {
 }
 
 #[test]
+fn routing_shows_tab_bar_project_global_live_queue_and_inline_chains() {
+    let shown = screen(&opened());
+
+    for line in [
+        "1 Home 2 Accounts 3 Sessions 4 Usage [5 Settings] 6 Doctor",
+        "PROJECT (this folder) ~/Projects/demo",
+        "writes .toly.toml: ~/Projects/demo/.toly.toml",
+        "> policy ‹ inherit (most-quota) ›",
+        "chain ‹ coding ›",
+        "GLOBAL (every project · config.toml)",
+        "global policy ‹ most-quota ›",
+        "prefer claude ‹ work ›",
+        "1 ★work 45% ──▶ 2 home 0% ✗",
+    ] {
+        assert!(shown.contains(line), "no `{line}` in:\n{shown}");
+    }
+
+    let on_chains = screen(&on_first_chain());
+    for line in [
+        "FALLBACK CHAINS (global · config.toml)",
+        "> coding: codex ▶ claude:opus [ Edit ]",
+        "all-priority: claude ▶ codex (built-in)",
+        "all-quota: no enabled account (built-in)",
+    ] {
+        assert!(on_chains.contains(line), "no `{line}` in:\n{on_chains}");
+    }
+}
+
+#[test]
+fn lock_to_edit_selector_requires_enter_and_restores_on_esc() {
+    let mut state = opened();
+    // Unlocked right arrow does NOT mutate the selector.
+    assert_eq!(press(&mut state, KeyCode::Right), RoutingEffect::None);
+    assert!(state.locked.is_none());
+
+    // Enter locks the selector as ◀ [ value ] ▶ with options underneath.
+    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
+    assert!(state.locked.is_some());
+    let locked_view = screen(&state);
+    assert!(
+        locked_view.contains("◀ [ inherit (most-quota) ] ▶"),
+        "{locked_view}"
+    );
+
+    // Cycle and press Esc: restores without saving.
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::None);
+    assert!(state.locked.is_none());
+
+    // Lock, cycle twice, and Enter saves.
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        RoutingEffect::Save(RoutingChange::ProjectPolicy(Some(
+            SelectionPolicy::Priority
+        )))
+    );
+}
+
+#[test]
+fn every_selector_row_saves_and_project_ones_can_be_cleared() {
+    let mut state = opened();
+    let mut pick = |rights: usize, lefts: usize| {
+        press(&mut state, KeyCode::Enter);
+        for _ in 0..lefts {
+            press(&mut state, KeyCode::Left);
+        }
+        for _ in 0..rights {
+            press(&mut state, KeyCode::Right);
+        }
+        let effect = press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Down);
+        effect
+    };
+
+    assert_eq!(
+        pick(1, 0),
+        RoutingEffect::Save(RoutingChange::ProjectPolicy(Some(
+            SelectionPolicy::MostQuota
+        )))
+    );
+    assert_eq!(
+        pick(0, 1),
+        RoutingEffect::Save(RoutingChange::ProjectChain(None))
+    );
+    assert_eq!(
+        pick(2, 0),
+        RoutingEffect::Save(RoutingChange::GlobalPolicy(SelectionPolicy::SoonestReset))
+    );
+    assert_eq!(
+        pick(1, 0),
+        RoutingEffect::Save(RoutingChange::Preferred(
+            ProviderKind::Claude,
+            Some(id("home"))
+        ))
+    );
+}
+
+#[test]
+fn many_chains_scroll_with_the_selection() {
+    let mut many = view();
+    many.chains = (0..30)
+        .map(|number| ChainSummary {
+            name: format!("chain-{number:02}").parse().expect("chain"),
+            built_in: false,
+            targets: vec!["codex".to_owned()],
+        })
+        .collect();
+    let mut state = RoutingState::default();
+    state.show(many);
+    press(&mut state, KeyCode::End);
+    press(&mut state, KeyCode::Up);
+
+    let shown = screen(&state);
+    assert!(shown.contains("> chain-29: codex [ Edit ]"), "{shown}");
+    assert!(!shown.contains("chain-00:"), "{shown}");
+}
+
+#[test]
+fn a_long_list_of_accounts_scrolls_while_locked() {
+    let mut many = view();
+    many.preferences[0].choices = (0..30)
+        .map(|number| id(&format!("account-{number:02}")))
+        .collect();
+    many.preferences[0].current = None;
+    let mut state = RoutingState::default();
+    state.show(many);
+    // Row 3 = Preferred(0)
+    for code in [
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Up,
+    ] {
+        press(&mut state, code);
+    }
+
+    let shown = screen(&state);
+    assert!(shown.contains("> account-29"), "{shown}");
+    assert!(!shown.contains("account-00"), "{shown}");
+}
+
+#[test]
+fn a_long_path_keeps_its_end_in_view() {
+    let mut long = view();
+    long.file_exists = false;
+    long.file = format!("/{}/demo/.toly.toml", "deep".repeat(30));
+    let mut state = RoutingState::default();
+    state.show(long);
+
+    let shown = screen(&state);
+    assert!(shown.contains("creates .toly.toml: /"), "{shown}");
+    assert!(shown.contains("…/.toly.toml"), "{shown}");
+}
+
+#[test]
 fn targets_are_moved_removed_and_added_after_the_selected_one() {
-    let mut state = on_chains();
+    let mut state = on_first_chain();
     press(&mut state, KeyCode::Enter);
     assert!(screen(&state).contains("> 1 codex"));
-    // codex goes down, then the first target gets a new one after it.
     type_all(
         &mut state,
         &[KeyCode::Char('J'), KeyCode::Up, KeyCode::Char('a')],
     );
     let adding = screen(&state);
     assert!(adding.contains("Add a target"), "{adding}");
-    // Only what the chain does not have is offered.
     assert!(
         adding.contains("> claude") && !adding.contains("> codex"),
         "{adding}"
@@ -268,7 +278,6 @@ fn targets_are_moved_removed_and_added_after_the_selected_one() {
         press(&mut state, KeyCode::Enter),
         saved_chain("coding", &["claude:opus", "claude", "codex"], false)
     );
-    // A refused save keeps what was edited.
     assert!(state.editor.is_some());
     type_all(&mut state, &[KeyCode::Char('d'), KeyCode::Char('K')]);
     assert_eq!(
@@ -285,7 +294,7 @@ fn targets_are_moved_removed_and_added_after_the_selected_one() {
 
 #[test]
 fn a_new_chain_takes_a_free_name_and_at_least_one_target() {
-    let mut state = on_chains();
+    let mut state = opened();
     press(&mut state, KeyCode::Char('n'));
     for letter in "q?".chars() {
         press(&mut state, KeyCode::Char(letter));
@@ -341,7 +350,7 @@ fn a_new_chain_takes_a_free_name_and_at_least_one_target() {
 
 #[test]
 fn deleting_a_chain_starts_on_cancel_and_warns_when_the_project_uses_it() {
-    let mut state = on_chains();
+    let mut state = on_first_chain();
     press(&mut state, KeyCode::Char('d'));
     assert!(screen(&state).contains("This project uses it"));
     assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
@@ -358,7 +367,7 @@ fn deleting_a_chain_starts_on_cancel_and_warns_when_the_project_uses_it() {
 
 #[test]
 fn a_built_in_chain_is_not_edited_or_deleted() {
-    let mut state = on_chains();
+    let mut state = on_first_chain();
     press(&mut state, KeyCode::Down);
 
     for code in [KeyCode::Enter, KeyCode::Char('d')] {
@@ -398,7 +407,7 @@ fn saved_notices_distinguish_project_and_global_files() {
 
 #[test]
 fn chain_name_editing_supports_cursor_navigation_and_clear() {
-    let mut state = on_chains();
+    let mut state = opened();
     press(&mut state, KeyCode::Char('n'));
     for ch in "ab".chars() {
         press(&mut state, KeyCode::Char(ch));
@@ -436,7 +445,7 @@ proptest::proptest! {
             (KeyCode::Up, KeyModifiers::NONE),
             (KeyCode::Home, KeyModifiers::NONE),
             (KeyCode::End, KeyModifiers::NONE),
-            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::Char(' '), KeyModifiers::NONE),
             (KeyCode::Char('h'), KeyModifiers::NONE),
             (KeyCode::Char('l'), KeyModifiers::NONE),
             (KeyCode::Enter, KeyModifiers::NONE),
@@ -456,17 +465,14 @@ proptest::proptest! {
             let (code, mods) = palette[idx];
             let _ = state.handle_key(code, mods);
 
-            // Overlay focus exclusivity: at most one modal/overlay is open at once.
             let active_overlays = usize::from(state.editor.is_some())
                 + usize::from(state.deletion.is_some())
-                + usize::from(state.chooser.is_some())
+                + usize::from(state.locked.is_some())
                 + usize::from(state.help);
             proptest::prop_assert!(active_overlays <= 1, "overlapping overlays: {active_overlays}");
 
-            // Cursor bounds across all sub-views.
             if let Some(view) = &state.view {
-                proptest::prop_assert!(state.setting < view.settings().len());
-                proptest::prop_assert!(state.chain < view.chains.len());
+                proptest::prop_assert!(state.cursor < view.rows().len());
                 if let Some((name, _)) = &state.deletion {
                     let is_built_in = view
                         .chains
@@ -476,8 +482,8 @@ proptest::proptest! {
                     proptest::prop_assert!(!is_built_in, "built-in chain entered deletion");
                 }
             }
-            if let Some(chooser) = &state.chooser {
-                proptest::prop_assert!(chooser.cursor < chooser.choices.len());
+            if let Some(locked) = &state.locked {
+                proptest::prop_assert!(locked.cursor < locked.choices.len());
             }
             if let Some(editor) = &state.editor {
                 proptest::prop_assert!(editor.name.cursor() <= editor.name.len_chars());
@@ -492,7 +498,6 @@ proptest::proptest! {
             }
         }
 
-        // Ctrl+C always quits from any overlay or tab.
         proptest::prop_assert_eq!(
             state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
             RoutingEffect::Quit

@@ -9,8 +9,10 @@ use crate::tui::RoutingChange;
 use anyhow::{Result, bail};
 use chrono::Utc;
 use std::collections::BTreeSet;
-use toly_core::StatusLookup;
-use toly_core::{AccountConfig, AccountRouter, ChainName, FallbackTarget, ModelBucket};
+use toly_core::{
+    AccountConfig, AccountRouter, ChainName, FallbackTarget, ModelBucket, StatusLookup,
+    Unavailability,
+};
 use toly_store::{ProjectConfig, RuntimeState};
 
 /// `view` filled in with what the project, the configuration and the readings say.
@@ -20,14 +22,18 @@ pub(in crate::commands::dash) fn routing_view(
     state: &RuntimeState,
     mut view: tui::RoutingView,
 ) -> tui::RoutingView {
+    let now = Utc::now();
+    let bucket = ModelBucket::default_bucket();
     view.project_policy = project.and_then(|project| project.default_policy);
     view.project_chain = project.and_then(|project| project.fallback_chain.clone());
     let accounts = &app.config.accounts;
     let mut providers: Vec<_> = accounts.iter().map(|account| account.provider).collect();
     providers.sort_unstable();
     providers.dedup();
+    let router = AccountRouter::new(view.project_policy.unwrap_or(app.config.default_policy));
     view.preferences = providers
-        .into_iter()
+        .iter()
+        .copied()
         .map(|provider| tui::Preference {
             provider,
             current: project
@@ -40,7 +46,48 @@ pub(in crate::commands::dash) fn routing_view(
                 .collect(),
         })
         .collect();
-    let router = AccountRouter::new(view.project_policy.unwrap_or(app.config.default_policy));
+    view.queues = providers
+        .into_iter()
+        .map(|provider| {
+            let preferred = project.and_then(|p| p.preferred_account_for(provider));
+            let mut ranked =
+                router.rank_provider(accounts, &state.statuses, provider, &bucket, now);
+            if let Some(pref_id) = preferred
+                && let Some(pos) = ranked
+                    .iter()
+                    .position(|(acc, unavail)| &acc.id == pref_id && unavail.is_none())
+            {
+                let item = ranked.remove(pos);
+                ranked.insert(0, item);
+            }
+            let entries = ranked
+                .into_iter()
+                .map(|(account, unavail)| {
+                    let status = state.statuses.status_for(&account.id);
+                    let label = match unavail {
+                        None => status
+                            .and_then(|st| st.lowest_remaining_percent(&bucket, now))
+                            .map_or_else(|| "ready".to_owned(), |pct| format!("{pct}%")),
+                        Some(Unavailability::LoginRequired(_)) => "login needed ✗".to_owned(),
+                        Some(Unavailability::Disabled) => "off ✗".to_owned(),
+                        Some(Unavailability::BlockedUntil(until)) => {
+                            let left = (until - now).max(chrono::TimeDelta::zero());
+                            format!("cooldown {} ✗", toly_core::format_countdown(left))
+                        }
+                        Some(Unavailability::Exhausted) => "0% ✗".to_owned(),
+                        Some(Unavailability::QuotaUnconfirmed) => "unmeasured ✗".to_owned(),
+                    };
+                    tui::QueueEntry {
+                        id: account.id.clone(),
+                        status: label,
+                        available: unavail.is_none(),
+                        preferred: preferred == Some(&account.id),
+                    }
+                })
+                .collect();
+            tui::ProviderQueue { provider, entries }
+        })
+        .collect();
     view.chains = builtin_chains::chain_names(&app.config)
         .into_iter()
         .map(|name| {
@@ -53,7 +100,7 @@ pub(in crate::commands::dash) fn routing_view(
                         .cloned()
                         .unwrap_or_default()
                 },
-                |chain| chain.targets(accounts, &state.statuses, router, Utc::now()),
+                |chain| chain.targets(accounts, &state.statuses, router, now),
             );
             tui::ChainSummary {
                 targets: targets.iter().map(target_label).collect(),
