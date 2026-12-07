@@ -850,27 +850,78 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
 
     let mut state = SettingsState::default();
     state.open();
-    state.show(Preferences::of(&config).with_calibration_reports(vec![report]));
+    state.show(Preferences::of(&config).with_calibration_reports(vec![report.clone()]));
     go_tab(&mut state, Tab::Autocompact);
 
     let theme = Theme::default();
-    crate::tui::testing::assert_frame_invariants(
-        120,
-        32,
+    for (w, h, min_y_rows) in [(120, 36, 8), (100, 30, 5), (80, 24, 1)] {
+        let heading = if w >= 100 {
+            "floor 22k, growth 4.2k/turn"
+        } else {
+            "22k+4.2k/t"
+        };
+        let drawn = crate::tui::testing::assert_frame_invariants(
+            w,
+            h,
+            &[
+                "$/turn",
+                heading,
+                "compact here ▲ ~92k · saves ~15%",
+                "250k",
+                "1000k",
+            ],
+            |frame| {
+                SettingsFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            },
+        );
+        assert!(
+            drawn.matches('┤').count() >= min_y_rows,
+            "expected >= {min_y_rows} Y-axis plot rows at {w}x{h}:\n{drawn}"
+        );
+        assert!(
+            drawn.contains('└'),
+            "missing X-axis corner at {w}x{h}:\n{drawn}"
+        );
+    }
+    assert_native_optimal_chart_marks_native_trigger(&config, report, &theme);
+}
+
+fn assert_native_optimal_chart_marks_native_trigger(
+    config: &AppConfig,
+    mut native_report: toly_core::ModelCalibrationReport,
+    theme: &Theme,
+) {
+    native_report.metrics.observed_context_window = Some(200_000);
+    native_report.recommendation = toly_core::CalibrationRecommendation::KeepNative {
+        reason: toly_core::KeepNativeReason::MarginalSavings,
+    };
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(config).with_calibration_reports(vec![native_report]));
+    go_tab(&mut state, Tab::Autocompact);
+    let native_drawn = crate::tui::testing::assert_frame_invariants(
+        100,
+        30,
         &[
-            "COST PER TURN VS CONTEXT",
-            "floor 22k, growth 4.2k/turn",
-            "compact here ~92k",
-            "saves ~15%",
+            "native ▲ ~184k · native optimal",
+            "50k",
+            "100k",
+            "150k",
+            "200k",
         ],
         |frame| {
             SettingsFrame {
                 state: &state,
-                theme: &theme,
+                theme,
             }
             .render(frame, frame.area());
         },
     );
+    assert!(!native_drawn.contains("context200k"), "{native_drawn}");
 }
 
 #[test]

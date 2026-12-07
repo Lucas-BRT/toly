@@ -25,9 +25,19 @@ const MIN_AUTOCOMPACT_LOWER_HEIGHT: u16 = 11;
 /// Minimum clean sessions required before empirical autocompact calibration is plotted.
 const MIN_CALIBRATION_SESSIONS: usize = 3;
 /// Minimum horizontal columns for the inline cost-per-turn vs context-size chart.
-const MIN_CHART_COLS: usize = 16;
+const MIN_CHART_COLS: usize = 20;
 /// Maximum horizontal columns for the inline cost-per-turn vs context-size chart.
-const MAX_CHART_COLS: usize = 48;
+const MAX_CHART_COLS: usize = 72;
+/// Fixed width of the left Y-axis label + axis separator (`"$0.18 ┤"`).
+const CHART_Y_GUTTER: usize = 8;
+/// Non-plot chrome rows in the autocompact chart (top rule, title, x-axis, ticks, annotation).
+const CHART_CHROME_ROWS: usize = 5;
+/// Maximum vertical plot rows rendered for the cost-per-turn bar chart.
+const MAX_CHART_PLOT_ROWS: usize = 16;
+/// Number of evenly spaced context-size ticks along the X-axis (`0`, `25%`, `50%`, `75%`, `100%`).
+const CHART_X_TICKS: usize = 5;
+/// Native provider compaction ceiling percentage of the context window.
+const NATIVE_COMPACT_PCT: u64 = 92;
 /// Width of the left-hand category sidebar in Settings.
 const CATEGORY_PANE_WIDTH: u16 = 16;
 /// Minimum right-pane width to show the full `Show for` label ahead of all 5 provider checkboxes.
@@ -706,14 +716,19 @@ impl SettingsFrame<'_> {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
             return;
         };
-        lines.extend(self.cost_curve_lines(report, usize::from(area.width)));
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+        lines.extend(self.cost_curve_lines(
+            report,
+            usize::from(area.width),
+            usize::from(area.height),
+        ));
+        frame.render_widget(Paragraph::new(lines), area);
     }
 
     fn cost_curve_lines(
         &self,
         report: &ModelCalibrationReport,
         width: usize,
+        height: usize,
     ) -> Vec<Line<'static>> {
         let floor = report.metrics.effective_floor_tokens.max(1_000);
         let growth_k = report.metrics.growth_per_turn_median.max(500.0) / 1_000.0;
@@ -722,81 +737,153 @@ impl SettingsFrame<'_> {
             .observed_context_window
             .unwrap_or(report.base_profile.context_window)
             .max(floor.saturating_add(10_000));
-        let trigger = match report.recommendation {
+        let (trigger, is_adaptive) = match report.recommendation {
             CalibrationRecommendation::Adaptive {
                 warm_trigger_tokens,
                 ..
-            } => Some(warm_trigger_tokens.clamp(floor, window)),
-            CalibrationRecommendation::KeepNative { .. } => None,
+            } => (warm_trigger_tokens.clamp(floor, window), true),
+            CalibrationRecommendation::KeepNative { .. } => {
+                let native = window.saturating_mul(NATIVE_COMPACT_PCT) / 100;
+                (native.clamp(floor, window), false)
+            }
         };
+        let plot_rows = height
+            .saturating_sub(CHART_CHROME_ROWS)
+            .clamp(1, MAX_CHART_PLOT_ROWS);
         let cols = width
-            .saturating_sub(6)
+            .saturating_sub(CHART_Y_GUTTER + 1)
             .clamp(MIN_CHART_COLS, MAX_CHART_COLS);
-        let (costs, max_cost) = sample_cost_curve(report, floor, window, growth_k, cols);
-        let trigger_col = trigger.map(|t| {
-            let num = u128::from(t.saturating_sub(floor))
-                * u128::try_from(cols.saturating_sub(1)).unwrap_or(0);
-            let den = u128::from(window.saturating_sub(floor).max(1));
-            usize::try_from((num + den / 2) / den)
-                .unwrap_or(cols - 1)
-                .min(cols - 1)
-        });
+        let (costs, max_cost, usd_mode) = sample_cost_curve(report, floor, window, growth_k, cols);
+        let trigger_col = token_to_col(trigger, window, cols);
+        let unit = if usd_mode { "$/turn" } else { "eq tok/turn" };
 
-        let mut bar_spans = vec![Span::styled("cost ", self.theme.muted())];
-        for (i, &c) in costs.iter().enumerate() {
-            let ratio = (c / max_cost).clamp(0.0, 1.0);
-            let level = (0u8..7)
-                .take_while(|&step| ratio >= (f64::from(step) + 0.5) / 7.0)
-                .count();
-            let glyph = UP_EIGHTHS[level.min(7)];
-            let style = if trigger_col == Some(i) {
-                self.theme.accent().add_modifier(Modifier::BOLD)
-            } else if trigger_col.is_some_and(|tc| i > tc) {
-                self.theme.warn()
-            } else {
-                self.theme.leaf()
-            };
-            bar_spans.push(Span::styled(glyph, style));
-        }
-
-        let mut lines = vec![
-            Line::styled(
-                format!(
-                    "COST PER TURN VS CONTEXT · {}  (floor {}k, growth {:.1}k/turn)",
-                    report.model_key,
-                    floor / 1_000,
-                    growth_k,
-                ),
-                self.theme.heading(),
-            ),
-            Line::from(bar_spans),
-        ];
-        if let (Some(t), Some(tc)) = (trigger, trigger_col) {
-            let pad = " ".repeat(5 + tc.min(width.saturating_sub(36)));
-            let savings = report.replay.savings_pct.max(0.0);
-            lines.push(Line::from(vec![
-                Span::raw(pad),
-                Span::styled(
-                    format!("▲ compact here ~{}k · saves ~{savings:.0}%", t / 1_000),
-                    self.theme.accent().add_modifier(Modifier::BOLD),
-                ),
-            ]));
-        } else if let CalibrationRecommendation::KeepNative { reason } = report.recommendation {
-            lines.push(Line::styled(
-                format!("  native optimal ({})", reason.short_label()),
-                self.theme.muted(),
-            ));
-        }
-        lines.push(Line::styled(
+        let title = if width >= 78 {
             format!(
-                "     {}k{}context{}k",
+                "COST PER TURN ({unit}) · {}  (floor {}k, growth {:.1}k/turn)",
+                report.model_key,
                 floor / 1_000,
-                " ".repeat(cols.saturating_sub(14).max(2)),
-                window / 1_000,
-            ),
+                growth_k,
+            )
+        } else {
+            format!(
+                "COST/TURN ({unit}) · {} ({}k+{:.1}k/t)",
+                report.model_key,
+                floor / 1_000,
+                growth_k,
+            )
+        };
+        let mut lines = vec![Line::styled(title, self.theme.heading())];
+        lines.extend(self.chart_plot_rows(&costs, max_cost, usd_mode, plot_rows, trigger_col));
+        lines.push(self.chart_x_axis_line(cols));
+        lines.push(Line::styled(
+            chart_x_tick_labels(window / 1_000, cols),
             self.theme.muted(),
         ));
+        lines.push(self.chart_annotation_line(report, trigger, trigger_col, is_adaptive, width));
         lines
+    }
+
+    fn chart_plot_rows(
+        &self,
+        costs: &[f64],
+        max_cost: f64,
+        usd_mode: bool,
+        plot_rows: usize,
+        trigger_col: usize,
+    ) -> Vec<Line<'static>> {
+        let total_eighths = f64::from(u32::try_from(plot_rows * 8).unwrap_or(8));
+        let mid_row = (plot_rows >= 4).then_some(plot_rows / 2);
+        let mut rows = Vec::with_capacity(plot_rows);
+        for row_from_bottom in (0..plot_rows).rev() {
+            let y_label = if row_from_bottom == plot_rows - 1 {
+                format_y_tick(max_cost, usd_mode)
+            } else if mid_row == Some(row_from_bottom) {
+                format_y_tick(max_cost / 2.0, usd_mode)
+            } else if row_from_bottom == 0 {
+                format_y_tick(0.0, usd_mode)
+            } else {
+                String::new()
+            };
+            let mut spans = vec![Span::styled(format!("{y_label:>6} ┤"), self.theme.muted())];
+            let base_eighths = row_from_bottom * 8;
+            for (i, &c) in costs.iter().enumerate() {
+                let scaled = if c <= 0.0 || max_cost <= 0.0 {
+                    0usize
+                } else {
+                    let ratio = (c / max_cost).clamp(0.0, 1.0) * total_eighths;
+                    (0..=(plot_rows * 8))
+                        .take_while(|&step| {
+                            f64::from(u32::try_from(step).unwrap_or(u32::MAX)) <= ratio + 0.5
+                        })
+                        .last()
+                        .unwrap_or(0)
+                };
+                let fill = scaled.saturating_sub(base_eighths).min(8);
+                let (glyph, style) = if fill == 0 {
+                    if i == trigger_col {
+                        ("┆", self.theme.accent())
+                    } else {
+                        (" ", self.theme.muted())
+                    }
+                } else {
+                    let bar_style = match i.cmp(&trigger_col) {
+                        std::cmp::Ordering::Equal => {
+                            self.theme.accent().add_modifier(Modifier::BOLD)
+                        }
+                        std::cmp::Ordering::Greater => self.theme.warn(),
+                        std::cmp::Ordering::Less => self.theme.leaf(),
+                    };
+                    (UP_EIGHTHS[fill - 1], bar_style)
+                };
+                spans.push(Span::styled(glyph, style));
+            }
+            rows.push(Line::from(spans));
+        }
+        rows
+    }
+
+    fn chart_x_axis_line(&self, cols: usize) -> Line<'static> {
+        let mut axis = vec!['─'; cols];
+        for tick in 0..CHART_X_TICKS {
+            let pos = tick * cols.saturating_sub(1) / (CHART_X_TICKS - 1);
+            if pos < cols {
+                axis[pos] = '┴';
+            }
+        }
+        let bar: String = axis.into_iter().collect();
+        Line::styled(format!("       └{bar}"), self.theme.muted())
+    }
+
+    fn chart_annotation_line(
+        &self,
+        report: &ModelCalibrationReport,
+        trigger: u64,
+        trigger_col: usize,
+        is_adaptive: bool,
+        width: usize,
+    ) -> Line<'static> {
+        let trigger_k = trigger / 1_000;
+        let text = if is_adaptive {
+            let savings = report.replay.savings_pct.max(0.0);
+            format!("compact here ▲ ~{trigger_k}k · saves ~{savings:.0}%")
+        } else if let CalibrationRecommendation::KeepNative { reason } = report.recommendation {
+            format!(
+                "native ▲ ~{trigger_k}k · native optimal ({})",
+                reason.short_label()
+            )
+        } else {
+            format!("compact here ▲ ~{trigger_k}k")
+        };
+        let marker_offset = text.chars().take_while(|&c| c != '▲').count();
+        let target_col = CHART_Y_GUTTER + trigger_col;
+        let max_pad = width.saturating_sub(text.chars().count());
+        let pad = target_col.saturating_sub(marker_offset).min(max_pad);
+        let style = if is_adaptive {
+            self.theme.accent().add_modifier(Modifier::BOLD)
+        } else {
+            self.theme.muted()
+        };
+        Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(text, style)])
     }
 
     /// Inline before → after calibration diff rendered inside Autocompact (no modal).
@@ -907,18 +994,81 @@ impl SettingsFrame<'_> {
     }
 }
 
-/// Computes per-column cost-per-turn samples across `[floor, window]` and returns `(costs, max)`.
+/// Maps a context token value in `[0, window]` onto a chart column in `0..cols`.
+fn token_to_col(tokens: u64, window: u64, cols: usize) -> usize {
+    let num = u128::from(tokens.min(window)) * u128::try_from(cols.saturating_sub(1)).unwrap_or(0);
+    let den = u128::from(window.max(1));
+    usize::try_from((num + den / 2) / den)
+        .unwrap_or(cols.saturating_sub(1))
+        .min(cols.saturating_sub(1))
+}
+
+/// Formats one Y-axis tick label (`$0.18` / `$0.013` when USD pricing is known, else `24k`).
+fn format_y_tick(val: f64, usd_mode: bool) -> String {
+    if usd_mode {
+        if val >= 1.0 {
+            format!("${val:.1}")
+        } else if val > 0.0 && val < 0.05 {
+            format!("${val:.3}")
+        } else {
+            format!("${val:.2}")
+        }
+    } else if val < 0.5 {
+        "0".to_owned()
+    } else {
+        format!("{val:.0}k")
+    }
+}
+
+/// Places evenly spaced X-axis tick labels (`0`, `50k`, `100k`, `150k`, `200k`) without collisions.
+fn chart_x_tick_labels(window_k: u64, cols: usize) -> String {
+    let total = CHART_Y_GUTTER + cols;
+    let mut buf = vec![' '; total];
+    for tick in 0..CHART_X_TICKS {
+        let val_k = (window_k * u64::try_from(tick).unwrap_or(0))
+            / u64::try_from(CHART_X_TICKS - 1).unwrap_or(1);
+        let label = if val_k == 0 {
+            "0".to_owned()
+        } else {
+            format!("{val_k}k")
+        };
+        let label_len = label.len();
+        let col = tick * cols.saturating_sub(1) / (CHART_X_TICKS - 1);
+        let start = if tick == 0 {
+            CHART_Y_GUTTER
+        } else if tick == CHART_X_TICKS - 1 {
+            total.saturating_sub(label_len)
+        } else {
+            (CHART_Y_GUTTER + col)
+                .saturating_sub(label_len / 2)
+                .min(total.saturating_sub(label_len))
+        };
+        let left_clear = start == 0 || buf[start - 1] == ' ';
+        let span_clear = buf[start..(start + label_len).min(total)]
+            .iter()
+            .all(|&c| c == ' ');
+        if left_clear && span_clear {
+            for (offset, ch) in label.chars().enumerate() {
+                if start + offset < total {
+                    buf[start + offset] = ch;
+                }
+            }
+        }
+    }
+    let line: String = buf.into_iter().collect();
+    line.trim_end().to_owned()
+}
+
+/// Computes per-column cost-per-turn samples across `[0, window]` and returns `(costs, max, usd)`.
 fn sample_cost_curve(
     report: &ModelCalibrationReport,
     floor: u64,
     window: u64,
     growth_k: f64,
     cols: usize,
-) -> (Vec<f64>, f64) {
+) -> (Vec<f64>, f64, bool) {
     let floor_k = f64::from(u32::try_from(floor / 1_000).unwrap_or(u32::MAX));
-    let span_k = f64::from(
-        u32::try_from(window.saturating_sub(floor).max(1_000) / 1_000).unwrap_or(u32::MAX),
-    );
+    let window_k = f64::from(u32::try_from(window.max(1_000) / 1_000).unwrap_or(u32::MAX));
     let read_w = report.metrics.effective_read_weight.max(0.05);
     let write_w = report.metrics.effective_write_weight.max(0.5);
     let cliff_k = report
@@ -926,20 +1076,31 @@ fn sample_cost_curve(
         .long_context_cliff
         .map(|c| f64::from(u32::try_from(c / 1_000).unwrap_or(u32::MAX)));
     let cliff_mult = report.base_profile.long_context_input_mult.max(1.0);
+    let usd_per_ktok = report.base_profile.input_usd_per_mtok / 1_000.0;
+    let usd_mode = usd_per_ktok > 0.0;
     let denom = f64::from(u32::try_from(cols.saturating_sub(1).max(1)).unwrap_or(1));
     let mut costs = Vec::with_capacity(cols);
     for i in 0..cols {
         let frac = f64::from(u32::try_from(i).unwrap_or(0)) / denom;
-        let ctx_k = floor_k + frac * span_k;
+        let ctx_k = frac * window_k;
+        if ctx_k < floor_k {
+            costs.push(0.0);
+            continue;
+        }
         let mult = if cliff_k.is_some_and(|c| ctx_k >= c) {
             cliff_mult
         } else {
             1.0
         };
-        costs.push((ctx_k * read_w + growth_k * write_w) * mult);
+        let eq_ktok = (ctx_k * read_w + growth_k * write_w) * mult;
+        costs.push(if usd_mode {
+            eq_ktok * usd_per_ktok
+        } else {
+            eq_ktok
+        });
     }
-    let max_cost = costs.iter().copied().fold(1.0_f64, f64::max);
-    (costs, max_cost)
+    let max_cost = costs.iter().copied().fold(0.001_f64, f64::max);
+    (costs, max_cost, usd_mode)
 }
 
 /// Estimates how many visual rows `line` occupies when word-wrapped at `width`.
