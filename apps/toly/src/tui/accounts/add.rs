@@ -259,10 +259,8 @@ impl AddForm {
     pub(super) fn handle_key(&mut self, code: KeyCode) -> Filled {
         let count = self.rows().len();
         let row = self.selected_row();
-        let chosen = !matches!(
-            row,
-            Row::Name | Row::Binary | Row::Label | Row::Priority | Row::Share
-        );
+        let is_checkbox = matches!(row, Row::LogIn | Row::Tools | Row::Advanced);
+        let is_selector = matches!(row, Row::Provider | Row::SavedLogin);
         match code {
             KeyCode::Esc => Filled::Cancelled,
             KeyCode::Enter => self.submit(),
@@ -274,8 +272,9 @@ impl AddForm {
                 self.selected = (self.selected + count - 1) % count;
                 Filled::Open
             }
-            KeyCode::Right | KeyCode::Char(' ') if chosen => self.change(row, true),
-            KeyCode::Left if chosen => self.change(row, false),
+            KeyCode::Char(' ') if is_checkbox || is_selector => self.change(row, true),
+            KeyCode::Right if is_selector => self.change(row, true),
+            KeyCode::Left if is_selector => self.change(row, false),
             KeyCode::Char(letter) => self.edit(Some(letter)),
             KeyCode::Backspace => self.edit(None),
             _ => Filled::Open,

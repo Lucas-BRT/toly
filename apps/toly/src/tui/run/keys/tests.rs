@@ -190,22 +190,45 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
 }
 
 #[test]
-fn escape_leaves_a_screen_for_the_home() {
+fn escape_from_first_pane_focuses_top_tabs_and_arrows_switch_tabs() {
     let world = World::new();
     for screen in [
         Screen::Accounts,
-        Screen::Routing,
         Screen::Settings,
         Screen::Doctor,
-        Screen::Maintenance,
         Screen::Sessions,
+        Screen::Telemetry,
     ] {
         let mut interface = on(screen);
-        assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
-        assert_eq!(interface.screen, screen);
         assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
-        assert_eq!(interface.screen, Screen::Home, "{screen:?}");
+        assert!(interface.tab_focus, "esc focuses top tabs from {screen:?}");
+        assert_eq!(interface.screen, screen, "{screen:?}");
     }
+    for sub in [Screen::Routing, Screen::Maintenance] {
+        let mut interface = on(sub);
+        assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+        assert_eq!(interface.screen, Screen::Home, "{sub:?}");
+    }
+
+    // Level 1 (top tab bar): ←→ / h l switch tabs, ↓ / enter enters the screen.
+    let mut interface = on(Screen::Home);
+    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(interface.tab_focus);
+    assert_eq!(
+        world.press(&mut interface, KeyCode::Char('l')),
+        Step::LoadSessions
+    );
+    assert_eq!(interface.screen, Screen::Sessions);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Left), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(interface.tab_focus);
+    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
+    assert!(!interface.tab_focus);
+    assert_eq!(interface.screen, Screen::Accounts);
 }
 
 #[test]
@@ -260,8 +283,12 @@ fn a_new_preference_is_handed_to_the_loop_to_save() {
         .settings
         .show(Preferences::of(&AppConfig::default()));
 
+    // Enter items pane, lock Theme selector, cycle right, and save with Enter.
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert!(matches!(
-        world.press(&mut interface, KeyCode::Right),
+        world.press(&mut interface, KeyCode::Enter),
         Step::Manage(Manage::Prefer(PreferenceChange::Theme(_)))
     ));
 }

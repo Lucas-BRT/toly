@@ -263,7 +263,7 @@ impl TelemetryState {
                 self.help = true;
                 return TelemetryEffect::None;
             }
-            KeyCode::Char('q') | KeyCode::Esc => return TelemetryEffect::Back,
+            KeyCode::Char('q') => return TelemetryEffect::Quit,
             KeyCode::Char('r') => return TelemetryEffect::Refresh,
             KeyCode::Char('v') => {
                 self.view = match self.view {
@@ -291,6 +291,7 @@ impl TelemetryState {
     fn handle_captured_key(&mut self, code: KeyCode) -> TelemetryEffect {
         let len = self.grouped_report().groups.len();
         match code {
+            KeyCode::Esc => return TelemetryEffect::Back,
             KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.step_group_by(true),
             KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.step_group_by(false),
             KeyCode::Down | KeyCode::Char('j') if len > 0 => {
@@ -308,11 +309,20 @@ impl TelemetryState {
 
     fn handle_live_key(&mut self, code: KeyCode) -> TelemetryEffect {
         match code {
-            KeyCode::Tab
-            | KeyCode::BackTab
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Char('h' | 'l') => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => match self.focus {
+                TelemetryFocus::Sessions => {
+                    self.focus = TelemetryFocus::Accounts;
+                    TelemetryEffect::None
+                }
+                TelemetryFocus::Accounts => TelemetryEffect::Back,
+            },
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if self.focus == TelemetryFocus::Accounts {
+                    self.focus = TelemetryFocus::Sessions;
+                }
+                TelemetryEffect::None
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
                     TelemetryFocus::Accounts => TelemetryFocus::Sessions,
                     TelemetryFocus::Sessions => TelemetryFocus::Accounts,

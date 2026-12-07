@@ -133,9 +133,25 @@ impl Field {
         matches!(self, Self::Launch | Self::DryRun | Self::Cancel)
     }
 
+    const fn is_selector(self) -> bool {
+        matches!(
+            self,
+            Self::Agent | Self::Target | Self::Model | Self::Policy
+        )
+    }
+
     const fn is_toggle(self) -> bool {
         matches!(self, Self::RequireQuota)
     }
+}
+
+/// Snapshot of selector values taken when a selector field is locked for editing.
+#[derive(Debug, Clone)]
+struct LockedOptions {
+    agent: ProviderKind,
+    target: Target,
+    model: Option<ModelBucket>,
+    policy: Option<SelectionPolicy>,
 }
 
 /// What a key on the options asks the event loop to do.
@@ -205,6 +221,7 @@ pub(super) struct OptionsState {
     arguments: TextInput,
     require_quota: bool,
     focus: Field,
+    locked: Option<LockedOptions>,
     help: bool,
     /// Why the last choice could not be carried out.
     notice: Option<String>,
@@ -230,9 +247,15 @@ impl OptionsState {
             arguments: TextInput::default(),
             require_quota: false,
             focus: Field::default(),
+            locked: None,
             help: false,
             notice: None,
         })
+    }
+
+    /// Whether `field` is currently locked for inline cycling.
+    pub(super) fn is_locked(&self, field: Field) -> bool {
+        self.locked.is_some() && self.focus == field
     }
 
     /// Aims the run at `account`.
@@ -245,7 +268,7 @@ impl OptionsState {
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
-        self.help || matches!(self.focus, Field::Arguments)
+        self.help || self.locked.is_some() || matches!(self.focus, Field::Arguments)
     }
 
     /// The raw argument string being edited.
@@ -256,6 +279,9 @@ impl OptionsState {
 
     /// Context-sensitive footer key hints for the currently focused field.
     pub(super) fn footer_keys(&self) -> Vec<(&'static str, &'static str)> {
+        if self.locked.is_some() {
+            return vec![("←→", "cycle"), ("enter", "save"), ("esc", "cancel")];
+        }
         if self.focus.is_button() {
             let enter = match self.focus {
                 Field::Launch => "launch",
@@ -264,7 +290,7 @@ impl OptionsState {
                 _ => "confirm",
             };
             return vec![
-                ("left/right", "button"),
+                ("←→", "button"),
                 ("enter", enter),
                 ("?", "help"),
                 ("esc", "back"),
@@ -272,7 +298,7 @@ impl OptionsState {
         }
         if self.not_applicable(self.focus).is_some() {
             return vec![
-                ("up/down", "move"),
+                ("↑↓", "move"),
                 ("enter", "next"),
                 ("?", "help"),
                 ("esc", "back"),
@@ -281,7 +307,7 @@ impl OptionsState {
         if self.focus == Field::Arguments {
             return vec![
                 ("type", "edit"),
-                ("left/right", "cursor"),
+                ("←→", "cursor"),
                 ("ctrl+u", "clear"),
                 ("enter", "next"),
                 ("esc", "back"),
@@ -289,17 +315,15 @@ impl OptionsState {
         }
         if self.focus.is_toggle() {
             return vec![
-                ("up/down", "move"),
-                ("space", "toggle"),
-                ("enter", "toggle"),
+                ("↑↓", "move"),
+                ("space/enter", "toggle"),
                 ("?", "help"),
                 ("esc", "back"),
             ];
         }
         vec![
-            ("up/down", "move"),
-            ("left/right", "change"),
-            ("enter", "next"),
+            ("↑↓", "move"),
+            ("space/enter", "edit"),
             ("?", "help"),
             ("esc", "back"),
         ]
@@ -405,6 +429,29 @@ impl OptionsState {
             }
             return OptionsEffect::None;
         }
+        if let Some(saved) = self.locked.clone() {
+            if modifiers.contains(KeyModifiers::CONTROL) {
+                return OptionsEffect::None;
+            }
+            match code {
+                KeyCode::Left | KeyCode::Char('h' | 'k') | KeyCode::Up => {
+                    self.change(false, data);
+                }
+                KeyCode::Right | KeyCode::Char('l' | 'j') | KeyCode::Down => {
+                    self.change(true, data);
+                }
+                KeyCode::Enter => self.locked = None,
+                KeyCode::Esc => {
+                    self.agent = saved.agent;
+                    self.target = saved.target;
+                    self.model = saved.model;
+                    self.policy = saved.policy;
+                    self.locked = None;
+                }
+                _ => {}
+            }
+            return OptionsEffect::None;
+        }
         let typing = self.focus == Field::Arguments;
         if typing {
             if self.arguments.handle_key(code, modifiers) != TextKeyOutcome::Ignored {
@@ -434,15 +481,38 @@ impl OptionsState {
             KeyCode::Esc => return OptionsEffect::Back,
             KeyCode::Down | KeyCode::Tab => self.focus = self.focus.neighbour(true),
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.neighbour(false),
-            KeyCode::Left if !typing => self.change(false, data),
-            KeyCode::Right if !typing => self.change(true, data),
-            KeyCode::Char(' ') if !typing && !self.focus.is_button() => self.change(true, data),
+            KeyCode::Left if !typing && self.focus.is_button() => {
+                self.focus = self.focus.button_neighbour(false);
+            }
+            KeyCode::Right if !typing && self.focus.is_button() => {
+                self.focus = self.focus.button_neighbour(true);
+            }
+            KeyCode::Char(' ') if !typing && !self.focus.is_button() => {
+                if self.focus.is_toggle() && self.not_applicable(self.focus).is_none() {
+                    self.require_quota = !self.require_quota;
+                } else if self.focus.is_selector() && self.not_applicable(self.focus).is_none() {
+                    self.locked = Some(LockedOptions {
+                        agent: self.agent,
+                        target: self.target.clone(),
+                        model: self.model.clone(),
+                        policy: self.policy,
+                    });
+                }
+            }
             KeyCode::Enter => match self.focus {
                 Field::Launch => return OptionsEffect::Launch,
                 Field::DryRun => return OptionsEffect::DryRun,
                 Field::Cancel => return OptionsEffect::Back,
                 field if field.is_toggle() && self.not_applicable(field).is_none() => {
-                    self.change(true, data);
+                    self.require_quota = !self.require_quota;
+                }
+                field if field.is_selector() && self.not_applicable(field).is_none() => {
+                    self.locked = Some(LockedOptions {
+                        agent: self.agent,
+                        target: self.target.clone(),
+                        model: self.model.clone(),
+                        policy: self.policy,
+                    });
                 }
                 _ => self.focus = self.focus.neighbour(true),
             },

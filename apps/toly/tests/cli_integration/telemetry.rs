@@ -628,19 +628,17 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"r");
     tui.wait_all(&["[2026-11-30]", "Daily use", "saved:"]);
 
-    // 4. Return to Home, open Settings -> Autocompact -> cycle mode inline to observe, then quit.
-    tui.send(b"\x1b");
+    // 4. Return to Home via tab bar, open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
+    tui.send(b"1");
     tui.wait_all(&["claude-main", "RECOMMENDED"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
-    tui.send(b"\tjjj\t");
+    tui.send(b"jjj\r");
     tui.wait_all(&["Autocompact", "[ View preview ]"]);
 
-    tui.send(b"l");
+    tui.send(b"\rl\r");
     tui.wait_for("observe");
 
-    tui.send(b"\x1b");
-    tui.wait_all(&["claude-main", "RECOMMENDED"]);
     tui.send(b"q");
 
     let status = tui.finish();

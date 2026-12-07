@@ -555,13 +555,10 @@ impl Tab {
 /// Which pane has keyboard focus in Settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SettingsPane {
-    Categories,
     #[default]
+    Categories,
     Items,
 }
-
-/// Maximum number of choices edited inline without opening a list on `Enter`.
-const LONG_LIST_THRESHOLD: usize = 4;
 
 /// A selectable row inside a settings category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1656,12 +1653,14 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
     }
 }
 
-/// The open list of values of one setting.
+/// An inline selector locked for editing (`←→` cycles, `enter` saves, `esc` restores).
 #[derive(Debug, Clone)]
-pub(super) struct Chooser {
-    setting: Setting,
-    choices: Vec<Choice>,
-    cursor: usize,
+pub(super) struct LockedSelector {
+    pub(super) setting: Setting,
+    /// Column inside `StatuslineMetricRow` (`0` = shown, `1` = style).
+    pub(super) column: usize,
+    pub(super) choices: Vec<Choice>,
+    pub(super) cursor: usize,
 }
 
 /// What a key on this screen asks the event loop to do.
@@ -1693,7 +1692,7 @@ pub(super) enum SettingsOverlay {
     PreviewModal,
     PrivacyInfo,
     CalibrationPreview(CalibrationPreviewState),
-    Chooser(Chooser),
+    Locked(LockedSelector),
 }
 
 /// Page step when scrolling the calibration preview modal.
@@ -1812,13 +1811,13 @@ impl SettingsState {
     pub(super) fn preview_autocompact(&self, now: &Preferences) -> (String, AutocompactSettings) {
         let mut model_key = self.selected_model_key(now);
         let mut preview = now.autocompact.clone();
-        if let SettingsOverlay::Chooser(chooser) = &self.overlay {
-            if chooser.setting == Setting::ModelSelect {
+        if let SettingsOverlay::Locked(locked) = &self.overlay {
+            if locked.setting == Setting::ModelSelect {
                 let models = known_models(now);
-                if let Some(key) = models.get(chooser.cursor) {
+                if let Some(key) = models.get(locked.cursor) {
                     model_key.clone_from(key);
                 }
-            } else if let Some((_, change, _)) = chooser.choices.get(chooser.cursor) {
+            } else if let Some((_, change, _)) = locked.choices.get(locked.cursor) {
                 let mut temp = AppConfig {
                     autocompact: preview,
                     ..AppConfig::default()
@@ -1892,28 +1891,28 @@ impl SettingsState {
         SettingsEffect::None
     }
 
-    fn handle_chooser_key(&mut self, code: KeyCode) -> SettingsEffect {
-        let SettingsOverlay::Chooser(chooser) = &mut self.overlay else {
+    fn handle_locked_key(&mut self, code: KeyCode) -> SettingsEffect {
+        let SettingsOverlay::Locked(locked) = &mut self.overlay else {
             return SettingsEffect::None;
         };
-        let count = chooser.choices.len();
+        let count = locked.choices.len();
         match code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                chooser.cursor = stepped(chooser.cursor, count, true);
+            KeyCode::Right | KeyCode::Char('l' | 'j') | KeyCode::Down => {
+                locked.cursor = stepped(locked.cursor, count, true);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                chooser.cursor = stepped(chooser.cursor, count, false);
+            KeyCode::Left | KeyCode::Char('h' | 'k') | KeyCode::Up => {
+                locked.cursor = stepped(locked.cursor, count, false);
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.overlay = SettingsOverlay::None,
+            KeyCode::Esc => self.overlay = SettingsOverlay::None,
             KeyCode::Enter => {
-                let setting = chooser.setting;
-                let cursor = chooser.cursor;
+                let setting = locked.setting;
+                let cursor = locked.cursor;
                 if setting == Setting::ModelSelect {
                     self.model_cursor = cursor;
                     self.overlay = SettingsOverlay::None;
                     return SettingsEffect::None;
                 }
-                let picked = chooser
+                let picked = locked
                     .choices
                     .get(cursor)
                     .filter(|(.., in_force)| !in_force)
@@ -1985,11 +1984,11 @@ impl SettingsState {
             SettingsOverlay::CalibrationPreview(_) => {
                 return self.handle_calibration_preview_key(code);
             }
-            SettingsOverlay::Chooser(_) => return self.handle_chooser_key(code),
+            SettingsOverlay::Locked(_) => return self.handle_locked_key(code),
             SettingsOverlay::None => {}
         }
-        if closes {
-            return SettingsEffect::Back;
+        if code == KeyCode::Char('q') {
+            return SettingsEffect::Quit;
         }
         if code == KeyCode::Char('?') {
             self.overlay = SettingsOverlay::Help;
@@ -2016,6 +2015,7 @@ impl SettingsState {
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
                 self.pane = SettingsPane::Items;
             }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => return SettingsEffect::Back,
             _ => {}
         }
         SettingsEffect::None
@@ -2023,6 +2023,11 @@ impl SettingsState {
 
     fn handle_item_key(&mut self, code: KeyCode) -> SettingsEffect {
         match code {
+            KeyCode::Esc => {
+                self.pane = SettingsPane::Categories;
+                self.notice = None;
+                SettingsEffect::None
+            }
             KeyCode::Down | KeyCode::Char('j') => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, true);
@@ -2035,19 +2040,9 @@ impl SettingsState {
                 self.sub_cursor = 0;
                 SettingsEffect::None
             }
-            KeyCode::Left | KeyCode::Char('h') => self.step_selected(false),
-            KeyCode::Right | KeyCode::Char('l') => self.step_selected(true),
-            KeyCode::Char(' ') => self.toggle_selected(),
-            KeyCode::Char('s') => {
-                if matches!(
-                    self.visible_settings().get(self.line),
-                    Some(Setting::StatuslineMetricRow(_))
-                ) {
-                    self.sub_cursor = (self.sub_cursor + 1) % 2;
-                }
-                SettingsEffect::None
-            }
-            KeyCode::Enter => self.activate_selected(),
+            KeyCode::Left | KeyCode::Char('h') => self.move_horizontal(false),
+            KeyCode::Right | KeyCode::Char('l') => self.move_horizontal(true),
+            KeyCode::Char(' ') | KeyCode::Enter => self.activate_selected(),
             _ => SettingsEffect::None,
         }
     }
@@ -2060,78 +2055,52 @@ impl SettingsState {
         self.notice = None;
     }
 
-    /// Moves sub-cursor or cycles inline value with `←`/`→`.
-    fn step_selected(&mut self, forward: bool) -> SettingsEffect {
-        let Some(preferences) = &self.preferences else {
-            return SettingsEffect::None;
-        };
+    /// Moves focus horizontally inside compound rows without mutating checkboxes or selectors.
+    /// Pressing `←`/`h` at column 0 (or on any single-column row) returns to the category list.
+    fn move_horizontal(&mut self, forward: bool) -> SettingsEffect {
         let Some(setting) = self.visible_settings().get(self.line).copied() else {
+            if !forward {
+                self.pane = SettingsPane::Categories;
+            }
             return SettingsEffect::None;
         };
         self.notice = None;
         match setting {
             Setting::StatuslineProvidersRow => {
-                self.sub_cursor = stepped(self.sub_cursor, STATUSLINE_PROVIDERS.len(), forward);
-                SettingsEffect::None
-            }
-            Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
-                self.sub_cursor = stepped(self.sub_cursor, 2, forward);
-                SettingsEffect::None
-            }
-            Setting::StatuslineMetricRow(metric) => {
-                let choices = if self.sub_cursor.is_multiple_of(2) {
-                    statusline_metric_enabled_choices(metric, preferences)
+                let last = STATUSLINE_PROVIDERS.len().saturating_sub(1);
+                if forward {
+                    self.sub_cursor = (self.sub_cursor + 1).min(last);
+                } else if self.sub_cursor > 0 {
+                    self.sub_cursor -= 1;
                 } else {
-                    statusline_metric_style_choices(metric, preferences)
-                };
-                cycle_choices(&choices, forward)
-            }
-            Setting::ModelSelect => {
-                let count = known_models(preferences).len();
-                if count > 0 {
-                    self.model_cursor = stepped(self.model_cursor, count, forward);
+                    self.pane = SettingsPane::Categories;
                 }
-                SettingsEffect::None
-            }
-            _ => {
-                let choices = self.choices_for(setting, preferences);
-                cycle_choices(&choices, forward)
-            }
-        }
-    }
-
-    /// Toggles booleans, focused checkboxes, buttons, or cycles the current setting on `Space`.
-    fn toggle_selected(&mut self) -> SettingsEffect {
-        let Some(preferences) = &self.preferences else {
-            return SettingsEffect::None;
-        };
-        let Some(setting) = self.visible_settings().get(self.line).copied() else {
-            return SettingsEffect::None;
-        };
-        self.notice = None;
-        match setting {
-            Setting::StatuslineProvidersRow => {
-                let provider = STATUSLINE_PROVIDERS[self.sub_cursor % STATUSLINE_PROVIDERS.len()];
-                let enabled = preferences.statusline.providers.enabled_for(provider);
-                SettingsEffect::Save(PreferenceChange::StatuslineProvider(provider, !enabled))
             }
             Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
-                self.activate_button(setting)
-            }
-            Setting::StatuslineMetricRow(metric) => {
-                let choices = if self.sub_cursor.is_multiple_of(2) {
-                    statusline_metric_enabled_choices(metric, preferences)
+                if forward {
+                    self.sub_cursor = (self.sub_cursor + 1).min(1);
+                } else if self.sub_cursor > 0 {
+                    self.sub_cursor -= 1;
                 } else {
-                    statusline_metric_style_choices(metric, preferences)
-                };
-                cycle_choices(&choices, true)
+                    self.pane = SettingsPane::Categories;
+                }
             }
-            Setting::ModelSelect => self.step_selected(true),
+            Setting::StatuslineMetricRow(_) => {
+                if forward {
+                    self.sub_cursor = 1;
+                } else if !self.sub_cursor.is_multiple_of(2) {
+                    self.sub_cursor = 0;
+                } else {
+                    self.pane = SettingsPane::Categories;
+                }
+            }
             _ => {
-                let choices = self.choices_for(setting, preferences);
-                cycle_choices(&choices, true)
+                if !forward {
+                    self.pane = SettingsPane::Categories;
+                }
             }
         }
+        SettingsEffect::None
     }
 
     fn activate_button(&mut self, setting: Setting) -> SettingsEffect {
@@ -2156,8 +2125,7 @@ impl SettingsState {
         }
     }
 
-    /// `Enter` activates buttons, toggles booleans/checkboxes, switches metric columns, and opens
-    /// a selection list only for long lists (`> LONG_LIST_THRESHOLD` values).
+    /// `Space` / `Enter` toggles checkboxes, activates buttons, or locks a selector for editing.
     fn activate_selected(&mut self) -> SettingsEffect {
         let Some(preferences) = &self.preferences else {
             return SettingsEffect::None;
@@ -2170,32 +2138,60 @@ impl SettingsState {
             Setting::AutocompactActionsRow | Setting::PrivacyActionsRow => {
                 return self.activate_button(setting);
             }
-            Setting::StatuslineProvidersRow => return self.toggle_selected(),
-            Setting::StatuslineMetricRow(_) => {
-                self.sub_cursor = (self.sub_cursor + 1) % 2;
-                return SettingsEffect::None;
+            Setting::StatuslineProvidersRow => {
+                let provider = STATUSLINE_PROVIDERS[self.sub_cursor % STATUSLINE_PROVIDERS.len()];
+                let enabled = preferences.statusline.providers.enabled_for(provider);
+                return SettingsEffect::Save(PreferenceChange::StatuslineProvider(
+                    provider, !enabled,
+                ));
             }
             Setting::ModelReset => {
                 let key = self.selected_model_key(preferences);
                 return SettingsEffect::Save(PreferenceChange::ModelReset(key));
             }
-            _ if setting.is_boolean() => return self.toggle_selected(),
+            _ if setting.is_boolean() => {
+                let choices = self.choices_for(setting, preferences);
+                return cycle_choices(&choices, true);
+            }
+            Setting::StatuslineMetricRow(metric) => {
+                let column = self.sub_cursor % 2;
+                let choices = if column == 0 {
+                    statusline_metric_enabled_choices(metric, preferences)
+                } else {
+                    statusline_metric_style_choices(metric, preferences)
+                };
+                if choices.is_empty() {
+                    return SettingsEffect::None;
+                }
+                let cursor = choices
+                    .iter()
+                    .position(|(.., in_force)| *in_force)
+                    .unwrap_or_default();
+                self.overlay = SettingsOverlay::Locked(LockedSelector {
+                    setting,
+                    column,
+                    choices,
+                    cursor,
+                });
+                return SettingsEffect::None;
+            }
             _ => {}
         }
         let choices = self.choices_for(setting, preferences);
-        if choices.len() > LONG_LIST_THRESHOLD {
-            let cursor = choices
-                .iter()
-                .position(|(.., in_force)| *in_force)
-                .unwrap_or_default();
-            self.overlay = SettingsOverlay::Chooser(Chooser {
-                setting,
-                choices,
-                cursor,
-            });
+        if choices.is_empty() {
             return SettingsEffect::None;
         }
-        cycle_choices(&choices, true)
+        let cursor = choices
+            .iter()
+            .position(|(.., in_force)| *in_force)
+            .unwrap_or_default();
+        self.overlay = SettingsOverlay::Locked(LockedSelector {
+            setting,
+            column: 0,
+            choices,
+            cursor,
+        });
+        SettingsEffect::None
     }
 }
 

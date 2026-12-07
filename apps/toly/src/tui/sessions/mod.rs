@@ -246,7 +246,10 @@ impl SessionsState {
         if modifiers.contains(KeyModifiers::CONTROL) {
             return SessionsEffect::None;
         }
-        if matches!(code, KeyCode::Char('q') | KeyCode::Esc) {
+        if code == KeyCode::Char('q') {
+            return SessionsEffect::Quit;
+        }
+        if matches!(code, KeyCode::Esc | KeyCode::Left | KeyCode::Char('h')) {
             return SessionsEffect::Back;
         }
 

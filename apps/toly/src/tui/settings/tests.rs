@@ -11,11 +11,19 @@ fn opened() -> SettingsState {
     let mut state = SettingsState::default();
     state.open();
     state.show(Preferences::of(&AppConfig::default()));
+    press(&mut state, KeyCode::Right);
     state
 }
 
 fn press(state: &mut SettingsState, code: KeyCode) -> SettingsEffect {
     state.handle_key(code, KeyModifiers::NONE)
+}
+
+/// Locks the currently focused selector, steps once in `direction`, and confirms with `Enter`.
+fn lock_step_save(state: &mut SettingsState, direction: KeyCode) -> SettingsEffect {
+    assert_eq!(press(state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(state, direction), SettingsEffect::None);
+    press(state, KeyCode::Enter)
 }
 
 fn go_tab(state: &mut SettingsState, target: Tab) {
@@ -170,18 +178,36 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     let mut config = AppConfig::default();
     let mut state = opened();
 
-    // Left/Right cycles Theme inline without opening a picker.
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    // Unlocked arrow on a selector does NOT change its value; ← returns to categories.
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+
+    // Enter locks Theme selector (◀ [ auto ] ▶ + options), ←→ cycles, Esc restores old value.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["◀ [ auto ] ▶", "[auto] · dark · light"]);
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    shows(&state, &["◀ [ dark ] ▶", "auto · [dark] · light"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    shows(&state, &["> Theme ‹ auto ›"]);
+
+    // Lock, cycle to dark, and Enter saves.
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected inline enum save");
     };
     assert_eq!(change, PreferenceChange::Theme(ThemeSetting::Dark));
     change.apply(&mut config);
     state.show(Preferences::of(&config));
 
-    // Space toggles Mouse boolean inline.
+    // Arrow on a checkbox NEVER toggles it; only Space or Enter toggles Mouse.
     for _ in 0..3 {
         press(&mut state, KeyCode::Down);
     }
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert!(!config.mouse);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected inline bool toggle");
     };
@@ -189,12 +215,13 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(config.mouse);
 
-    // Status line provider checkbox row: move right to copilot (index 3) and toggle with space.
+    // Status line provider checkbox row: → moves focus to copilot without toggling; space toggles.
     go_tab(&mut state, Tab::Statusline);
     press(&mut state, KeyCode::Down);
     for _ in 0..3 {
-        press(&mut state, KeyCode::Right);
+        assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
     }
+    assert!(config.effective_statusline().providers.copilot);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected copilot checkbox toggle");
     };
@@ -205,20 +232,20 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(!config.effective_statusline().providers.copilot);
 
-    // Advanced metric row: space cycles shown, enter switches to style, right cycles style.
+    // Advanced metric row: enter locks shown, → moves unlocked focus to style without changing it.
     go_tab(&mut state, Tab::Advanced);
     for _ in 0..3 {
         press(&mut state, KeyCode::Down);
     }
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected metric shown save");
     };
     assert_eq!(
         change,
         PreferenceChange::StatuslineMetricEnabled(toly_store::TelemetryMetric::Hit, Some(true))
     );
-    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected metric style save");
     };
     assert_eq!(
@@ -273,14 +300,18 @@ fn an_interval_written_by_hand_stays_on_offer() {
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
     shows(&state, &["> agy ‹ every 90 s ›"]);
-    // Interval has >4 choices, so Enter opens the list picker.
     press(&mut state, KeyCode::Enter);
 
     shows(
         &state,
-        &["> every 90 s (now)", "every 1 min", "every 2 min", "off"],
+        &[
+            "◀ [ every 90 s ] ▶",
+            "[every 90 s]",
+            "every 1 min",
+            "every 2 min",
+        ],
     );
-    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Right);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::Save(PreferenceChange::Interval(ProviderKind::Agy, interval(120)))
@@ -298,7 +329,11 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Enter);
+    // 1st Esc unlocks selector; 2nd Esc returns to Categories; 3rd Esc returns to top tabs.
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::Back);
 }
 
@@ -397,9 +432,24 @@ fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
         press(&mut state, KeyCode::Down);
     }
     press(&mut state, KeyCode::Enter);
-    shows(&state, &["codex/gpt-5.4", "claude/*", "codex/*"]);
-    press(&mut state, KeyCode::Up);
-    shows(&state, &["> opencode/*"]);
+    shows(&state, &["◀ [", "claude/claude-opus-5-5"]);
+    // Cycle to the observed codex model and verify wildcard entries are reachable too.
+    let mut saw_observed = false;
+    for _ in 0..30 {
+        press(&mut state, KeyCode::Right);
+        if screen(&state).contains("codex/gpt-5.4") {
+            saw_observed = true;
+            break;
+        }
+    }
+    assert!(
+        saw_observed,
+        "expected codex/gpt-5.4 in locked model selector"
+    );
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Left);
+    shows(&state, &["◀ [", "opencode/*"]);
 }
 
 #[test]
@@ -439,13 +489,13 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
         press(&mut state, KeyCode::Down);
     }
     shows(&state, &["> claude-work ‹ default ›"]);
-    // Cycle inline: default -> native -> observe.
-    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Right) else {
+    // Lock and cycle: default -> native -> observe.
+    let SettingsEffect::Save(c1) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected native save");
     };
     c1.apply(&mut config);
     state.show(Preferences::of(&config));
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected account override save");
     };
     assert_eq!(
@@ -622,9 +672,9 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Autocompact);
 
-    // Move to preset -> cycle right to Focus.
+    // Move to preset -> lock, cycle right to Focus, save.
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected preset save");
     };
     assert_eq!(
@@ -688,10 +738,10 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Autocompact);
 
-    // Move to `Calibration` (row 2) -> cycle right to `periodic`.
+    // Move to `Calibration` (row 2) -> lock, cycle right to `periodic`, save.
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected calibration type save");
     };
     assert_eq!(
@@ -704,15 +754,13 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
         CalibrationType::Periodic
     );
 
-    // Move to `Calibration interval` (row 3) -> cycle left twice to `24h` (7d -> 3d -> 24h).
+    // Move to `Calibration interval` (row 3) -> lock, cycle left twice to `24h` (7d -> 3d -> 24h).
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Down);
-    let SettingsEffect::Save(c1) = press(&mut state, KeyCode::Left) else {
-        panic!("expected 3d save");
-    };
-    c1.apply(&mut config);
-    state.show(Preferences::of(&config));
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Left) else {
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
         panic!("expected calibration interval save");
     };
     assert_eq!(
@@ -1170,7 +1218,7 @@ fn update_channel_toggles_between_stable_and_preview() {
         &["> Release channel ‹ stable ›", "rolling", "develop"],
     );
 
-    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected update channel save");
     };
     assert_eq!(

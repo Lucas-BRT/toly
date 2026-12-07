@@ -35,17 +35,18 @@ const SECS_PER_DAY: i64 = 86_400;
 
 /// Every key of the sessions recovery screen.
 const KEYS: &[(&str, &str)] = &[
-    ("j k, arrows", "move selection"),
-    ("home / end", "jump to first / last session"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "move selection"),
+    ("Home / End", "jump to first / last session"),
     ("enter", "recover / resume selected session"),
+    ("← / esc", "focus top tabs"),
     ("m", "load more recent sessions per account"),
     ("a", "toggle this folder / all folders"),
     ("c", "clear folder, account and search scope"),
     ("/", "search within loaded scope"),
     ("r", "reload sessions"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back"),
-    ("ctrl+c", "quit"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Everything one frame of the sessions screen is drawn from.

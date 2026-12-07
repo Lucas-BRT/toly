@@ -1,13 +1,14 @@
 //! Drawing the settings screen inside the 80x24 minimum.
 
 use super::{
-    CalibrationPreviewState, Chooser, Preferences, STATUSLINE_PROVIDERS, Setting, SettingsOverlay,
-    SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
+    CalibrationPreviewState, LockedSelector, Preferences, STATUSLINE_PROVIDERS, Setting,
+    SettingsOverlay, SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
     statusline_metric_style_choices,
 };
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, choice_line, panel, render_footer, render_keys, render_tab_bar, wrapped_line_count,
+    MainTab, locked_options_line, locked_selector_text, panel, render_footer, render_keys,
+    render_tab_bar, wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -60,15 +61,22 @@ const METRIC_SHOWN_WIDTH: usize = 19;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("1-6", "switch top-level tab"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "move in categories or items"),
+    (
+        "→ / enter",
+        "enter items pane, toggle checkbox, or lock selector",
+    ),
+    (
+        "← / esc",
+        "back to categories, or from categories to top tabs",
+    ),
+    ("space", "toggle checkbox or lock selector"),
+    ("←→ (locked)", "cycle options; enter saves, esc restores"),
     ("tab", "switch between categories and items"),
-    ("↑↓ / j k", "choose category or setting"),
-    ("←→ / h l", "cycle value, provider, or button"),
-    ("space", "toggle checkbox or cycle value"),
-    ("enter", "open long list, toggle, or switch metric col"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back"),
-    ("ctrl+c", "quit"),
+    ("/", "command palette"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 struct CalibrationCols {
@@ -181,17 +189,24 @@ impl SettingsFrame<'_> {
             self.render_right_pane(frame, right, preferences);
         }
         let keys: &[(&str, &str)] = match &self.state.overlay {
-            SettingsOverlay::Chooser(_) => {
-                &[("↑↓", "choose"), ("enter", "save"), ("esc", "cancel")]
-            }
-            _ => &[
-                ("tab", "pane"),
-                ("↑↓", "choose"),
-                ("←→", "change"),
-                ("space", "toggle"),
-                ("enter", "list"),
-                ("esc", "back"),
-            ],
+            SettingsOverlay::Locked(_) => &[("←→", "cycle"), ("enter", "save"), ("esc", "cancel")],
+            _ => match self.state.pane {
+                SettingsPane::Categories => &[
+                    ("↑↓", "category"),
+                    ("→/enter", "items"),
+                    ("←/esc", "tabs"),
+                    ("/", "commands"),
+                    ("?", "help"),
+                    ("q", "quit"),
+                ],
+                SettingsPane::Items => &[
+                    ("↑↓", "choose"),
+                    ("←/esc", "categories"),
+                    ("space/enter", "edit"),
+                    ("?", "help"),
+                    ("q", "quit"),
+                ],
+            },
         };
         render_footer(frame, bottom, keys, self.theme);
         match &self.state.overlay {
@@ -211,7 +226,7 @@ impl SettingsFrame<'_> {
                     self.render_preview_modal(frame, area, preferences);
                 }
             }
-            SettingsOverlay::None | SettingsOverlay::Chooser(_) => {}
+            SettingsOverlay::None | SettingsOverlay::Locked(_) => {}
         }
     }
 
@@ -254,33 +269,23 @@ impl SettingsFrame<'_> {
         ])
         .areas(right);
 
-        if let SettingsOverlay::Chooser(chooser) = &self.state.overlay {
-            let lines = self.chooser_lines(
-                chooser,
-                preferences,
-                usize::from(body_area.height),
-                usize::from(body_area.width),
-            );
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+        let show_cal_table =
+            self.state.tab == Tab::Autocompact && body_area.height >= MIN_CAL_TABLE_HEIGHT;
+        let (list_area, table_area) = if show_cal_table {
+            let [top, tbl] =
+                Layout::vertical([Constraint::Min(8), Constraint::Min(5)]).areas(body_area);
+            (top, Some(tbl))
         } else {
-            let show_cal_table =
-                self.state.tab == Tab::Autocompact && body_area.height >= MIN_CAL_TABLE_HEIGHT;
-            let (list_area, table_area) = if show_cal_table {
-                let [top, tbl] =
-                    Layout::vertical([Constraint::Min(8), Constraint::Min(5)]).areas(body_area);
-                (top, Some(tbl))
-            } else {
-                (body_area, None)
-            };
-            let lines = self.setting_lines(
-                preferences,
-                usize::from(list_area.height),
-                usize::from(list_area.width),
-            );
-            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
-            if let Some(tbl) = table_area {
-                self.render_calibration_table(frame, tbl, preferences);
-            }
+            (body_area, None)
+        };
+        let lines = self.setting_lines(
+            preferences,
+            usize::from(list_area.height),
+            usize::from(list_area.width),
+        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
+        if let Some(tbl) = table_area {
+            self.render_calibration_table(frame, tbl, preferences);
         }
 
         frame.render_widget(
@@ -295,7 +300,7 @@ impl SettingsFrame<'_> {
     fn render_description(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
         let settings = self.state.visible_settings();
         let selected = match &self.state.overlay {
-            SettingsOverlay::Chooser(chooser) => Some(chooser.setting),
+            SettingsOverlay::Locked(locked) => Some(locked.setting),
             _ => settings.get(self.state.line).copied(),
         };
         let mut lines = Vec::new();
@@ -366,10 +371,28 @@ impl SettingsFrame<'_> {
             if selected {
                 selected_display_row = rendered.len();
             }
-            let line =
-                self.render_setting_row(setting, preferences, selected, items_focused, list_width);
+            let locked = match &self.state.overlay {
+                SettingsOverlay::Locked(locked) if selected && locked.setting == setting => {
+                    Some(locked)
+                }
+                _ => None,
+            };
+            let line = self.render_setting_row(
+                setting,
+                preferences,
+                selected,
+                items_focused,
+                list_width,
+                locked,
+            );
             let rows = wrapped_rows(&line, list_width);
             rendered.push((line, rows));
+            if let Some(locked) = locked {
+                let labels: Vec<&str> = locked.choices.iter().map(|(l, ..)| l.as_str()).collect();
+                let opts = locked_options_line(&labels, locked.cursor, 4, list_width, self.theme);
+                let opt_rows = wrapped_rows(&opts, list_width);
+                rendered.push((opts, opt_rows));
+            }
         }
 
         visible_window(rendered, selected_display_row, body_height, self.theme)
@@ -382,6 +405,7 @@ impl SettingsFrame<'_> {
         selected: bool,
         items_focused: bool,
         list_width: usize,
+        locked: Option<&LockedSelector>,
     ) -> Line<'static> {
         let active = selected && items_focused;
         let inactive = SettingsState::is_setting_inactive(setting, preferences);
@@ -390,7 +414,7 @@ impl SettingsFrame<'_> {
                 self.render_providers_row(preferences, selected, active, inactive, list_width)
             }
             Setting::StatuslineMetricRow(metric) => {
-                self.render_metric_row(metric, preferences, selected, active, inactive)
+                self.render_metric_row(metric, preferences, selected, active, inactive, locked)
             }
             Setting::AutocompactActionsRow => {
                 let cal_label = if preferences.calibration_reports.is_empty() {
@@ -408,7 +432,13 @@ impl SettingsFrame<'_> {
             _ => {
                 let marker = if selected { "> " } else { "  " };
                 let name = setting.name(Some(preferences));
-                let value_text = if let Some(on) = setting.bool_value(preferences) {
+                let value_text = if let Some(locked) = locked {
+                    let preview = locked
+                        .choices
+                        .get(locked.cursor)
+                        .map_or("", |(label, ..)| label.as_str());
+                    locked_selector_text(preview)
+                } else if let Some(on) = setting.bool_value(preferences) {
                     if on { "[x] on" } else { "[ ] off" }.to_owned()
                 } else if setting == Setting::ModelReset {
                     "[ reset to defaults ]".to_owned()
@@ -421,7 +451,9 @@ impl SettingsFrame<'_> {
                     Span::raw(format!("{marker}{name:<NAME_WIDTH$}")),
                     Span::raw(value_text),
                 ];
-                if let Some(note_text) = note {
+                if let Some(note_text) = note
+                    && locked.is_none()
+                {
                     spans.push(Span::styled(format!("   {note_text}"), self.theme.muted()));
                 }
                 let text_len: usize = spans.iter().map(|s| s.content.chars().count()).sum();
@@ -487,6 +519,7 @@ impl SettingsFrame<'_> {
         selected: bool,
         active: bool,
         inactive: bool,
+        locked: Option<&LockedSelector>,
     ) -> Line<'static> {
         let marker = if selected { "> " } else { "  " };
         let name = Setting::StatuslineMetricRow(metric).name(Some(preferences));
@@ -509,9 +542,23 @@ impl SettingsFrame<'_> {
         } else {
             base_style
         };
-        let shown_chip = format!("‹ {shown_val} ›");
+        let shown_chip = match locked {
+            Some(l) if l.column == 0 => locked_selector_text(
+                l.choices
+                    .get(l.cursor)
+                    .map_or(shown_val.as_str(), |(label, ..)| label.as_str()),
+            ),
+            _ => format!("‹ {shown_val} ›"),
+        };
         let shown_pad = METRIC_SHOWN_WIDTH.saturating_sub(shown_chip.chars().count());
-        let style_chip = format!("‹ {style_val} ›");
+        let style_chip = match locked {
+            Some(l) if l.column == 1 => locked_selector_text(
+                l.choices
+                    .get(l.cursor)
+                    .map_or(style_val.as_str(), |(label, ..)| label.as_str()),
+            ),
+            _ => format!("‹ {style_val} ›"),
+        };
         let shown_style = if active && col == 0 {
             self.theme.selected()
         } else {
@@ -590,40 +637,6 @@ impl SettingsFrame<'_> {
             inner.height,
         );
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
-    }
-
-    fn chooser_lines(
-        &self,
-        chooser: &Chooser,
-        preferences: &Preferences,
-        body_height: usize,
-        list_width: usize,
-    ) -> Vec<Line<'static>> {
-        let heading = Line::styled(
-            chooser.setting.name(Some(preferences)).trim().to_owned(),
-            self.theme.heading(),
-        );
-        let overhead = 1 + wrapped_rows(&heading, list_width);
-        let visible_rows = body_height.saturating_sub(overhead).max(1);
-        let rendered: Vec<(Line<'static>, usize)> = chooser
-            .choices
-            .iter()
-            .enumerate()
-            .map(|(at, (label, _, in_force))| {
-                let now = if *in_force { "  (now)" } else { "" };
-                let line = choice_line(self.theme, at == chooser.cursor, &format!("{label}{now}"));
-                let rows = wrapped_rows(&line, list_width);
-                (line, rows)
-            })
-            .collect();
-        let mut lines = vec![heading, Line::raw("")];
-        lines.extend(visible_window(
-            rendered,
-            chooser.cursor,
-            visible_rows,
-            self.theme,
-        ));
-        lines
     }
 
     fn render_calibration_table(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
@@ -884,8 +897,8 @@ impl SettingsFrame<'_> {
             frame,
             footer_area,
             &[
-                ("j/k", "scroll"),
-                ("tab/←→", "choose"),
+                ("↑↓", "scroll"),
+                ("←→", "choose"),
                 ("enter", "confirm"),
                 ("esc", "cancel"),
             ],

@@ -16,9 +16,9 @@ pub(super) const MIN_COLUMNS: u16 = 80;
 pub(super) const MIN_ROWS: u16 = 24;
 
 /// Width of the help window.
-const HELP_WIDTH: u16 = 62;
+const HELP_WIDTH: u16 = 66;
 /// Width of the key column in the help window.
-const HELP_KEY_WIDTH: usize = 17;
+const HELP_KEY_WIDTH: usize = 16;
 /// Rows inside a framed screen at the minimum size, above its keys.
 pub(super) const FRAMED_ROWS: u16 = MIN_ROWS - 4;
 /// Rows taken by a panel's top and bottom borders.
@@ -162,6 +162,15 @@ pub(super) enum MainTab {
 }
 
 impl MainTab {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Home,
+        Self::Accounts,
+        Self::Sessions,
+        Self::Usage,
+        Self::Settings,
+        Self::Doctor,
+    ];
+
     const LEFT: [Self; 5] = [
         Self::Home,
         Self::Accounts,
@@ -169,6 +178,11 @@ impl MainTab {
         Self::Usage,
         Self::Settings,
     ];
+
+    pub(super) fn step(self, forward: bool) -> Self {
+        let at = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[stepped(at, Self::ALL.len(), forward)]
+    }
 
     pub(super) const fn number(self) -> char {
         match self {
@@ -204,13 +218,23 @@ impl MainTab {
         }
     }
 
-    fn render_spans(self, active: bool, theme: &Theme) -> (Vec<Span<'static>>, usize) {
+    fn render_spans(
+        self,
+        active: bool,
+        focused: bool,
+        theme: &Theme,
+    ) -> (Vec<Span<'static>>, usize) {
         let num = self.number();
         let label = self.label();
         if active {
             let text = format!("[{num} {label}]");
             let width = text.chars().count();
-            (vec![Span::styled(text, theme.selected())], width)
+            let style = if focused {
+                theme.selected().add_modifier(Modifier::BOLD)
+            } else {
+                theme.selected()
+            };
+            (vec![Span::styled(text, style)], width)
         } else {
             let num_text = format!("{num}");
             let label_text = format!(" {label}");
@@ -226,6 +250,45 @@ impl MainTab {
     }
 }
 
+/// Footer keys shown when Level 1 (the top tab bar) has focus.
+const TAB_BAR_FOOTER_KEYS: &[(&str, &str)] = &[
+    ("←→", "switch tab"),
+    ("↓/enter", "enter screen"),
+    ("1-6", "jump"),
+    ("/", "commands"),
+    ("?", "help"),
+    ("q", "quit"),
+];
+
+fn render_tab_bar_row(
+    frame: &mut Frame<'_>,
+    bar: Rect,
+    active: MainTab,
+    focused: bool,
+    theme: &Theme,
+) {
+    let mut spans = vec![Span::raw(if focused { "▸" } else { " " })];
+    let mut left_width = 1usize;
+    for (idx, tab) in MainTab::LEFT.into_iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("   "));
+            left_width += 3;
+        }
+        let (tab_spans, width) = tab.render_spans(tab == active, focused, theme);
+        spans.extend(tab_spans);
+        left_width += width;
+    }
+    let (doc_spans, doc_width) =
+        MainTab::Doctor.render_spans(active == MainTab::Doctor, focused, theme);
+    let total_width = usize::from(bar.width);
+    let gap = total_width
+        .saturating_sub(left_width + doc_width + 2)
+        .max(2);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(doc_spans);
+    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+}
+
 /// Draws the fixed top navigation tab bar and a divider inside `area`, returning the body rect.
 pub(super) fn render_tab_bar(
     frame: &mut Frame<'_>,
@@ -239,25 +302,7 @@ pub(super) fn render_tab_bar(
         Constraint::Min(0),
     ])
     .areas(area);
-    let mut spans = vec![Span::raw(" ")];
-    let mut left_width = 1usize;
-    for (idx, tab) in MainTab::LEFT.into_iter().enumerate() {
-        if idx > 0 {
-            spans.push(Span::raw("   "));
-            left_width += 3;
-        }
-        let (tab_spans, width) = tab.render_spans(tab == active, theme);
-        spans.extend(tab_spans);
-        left_width += width;
-    }
-    let (doc_spans, doc_width) = MainTab::Doctor.render_spans(active == MainTab::Doctor, theme);
-    let total_width = usize::from(bar.width);
-    let gap = total_width
-        .saturating_sub(left_width + doc_width + 2)
-        .max(2);
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(doc_spans);
-    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+    render_tab_bar_row(frame, bar, active, false, theme);
     frame.render_widget(
         Block::default()
             .borders(Borders::TOP)
@@ -265,6 +310,100 @@ pub(super) fn render_tab_bar(
         rule,
     );
     body
+}
+
+/// Overlays the focused top tab bar and Level-1 footer when focus is on the tab bar.
+pub(super) fn render_tab_bar_focus_overlay(frame: &mut Frame<'_>, active: MainTab, theme: &Theme) {
+    let area = frame.area();
+    if area.width < 4 || area.height < 6 {
+        return;
+    }
+    let bar = Rect::new(area.x + 1, area.y + 1, area.width - 2, 1);
+    frame.render_widget(Clear, bar);
+    render_tab_bar_row(frame, bar, active, true, theme);
+    let bottom = Rect::new(
+        area.x + 1,
+        area.bottom().saturating_sub(3),
+        area.width - 2,
+        2,
+    );
+    frame.render_widget(Clear, bottom);
+    render_footer(frame, bottom, TAB_BAR_FOOTER_KEYS, theme);
+}
+
+/// Formats the value inside a locked inline selector (`◀ [ value ] ▶`).
+pub(super) fn locked_selector_text(value: &str) -> String {
+    format!("◀ [ {value} ] ▶")
+}
+
+/// Builds a compact single-line options strip shown directly below a locked selector.
+/// Keeps the currently highlighted choice visible when the option list exceeds `width`.
+pub(super) fn locked_options_line(
+    labels: &[&str],
+    cursor: usize,
+    indent: usize,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let prefix = " ".repeat(indent);
+    let mut spans = vec![Span::raw(prefix)];
+    if labels.is_empty() {
+        return Line::from(spans);
+    }
+    let budget = width.saturating_sub(indent);
+    let selected = cursor.min(labels.len() - 1);
+    let mut start = 0usize;
+    let mut end = labels.len();
+
+    let chip_len = |idx: usize| -> usize {
+        let len = labels[idx].chars().count();
+        if idx == selected { len + 2 } else { len }
+    };
+    let span_len = |s: usize, e: usize| -> usize {
+        let mut total = 0usize;
+        if s > 0 {
+            total += 2; // "… "
+        }
+        for i in s..e {
+            if i > s {
+                total += 3; // " · "
+            }
+            total += chip_len(i);
+        }
+        if e < labels.len() {
+            total += 2; // " …"
+        }
+        total
+    };
+    while span_len(start, end) > budget && (start < selected || end > selected + 1) {
+        if selected.saturating_sub(start) >= end.saturating_sub(selected + 1) && start < selected {
+            start += 1;
+        } else if end > selected + 1 {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    if start > 0 {
+        spans.push(Span::styled("… ", theme.muted()));
+    }
+    for (offset, idx) in (start..end).enumerate() {
+        if offset > 0 {
+            spans.push(Span::styled(" · ", theme.muted()));
+        }
+        if idx == selected {
+            spans.push(Span::styled(
+                format!("[{}]", labels[idx]),
+                theme.accent().add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(labels[idx].to_owned(), theme.muted()));
+        }
+    }
+    if end < labels.len() {
+        spans.push(Span::styled(" …", theme.muted()));
+    }
+    Line::from(spans)
 }
 
 /// Outcome of feeding a key event to a [`TextInput`].
@@ -582,22 +721,62 @@ pub(super) fn put_line(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'
     frame.render_widget(Paragraph::new(line), at);
 }
 
-/// Draws the help window listing `keys` over a screen.
+/// Word-wraps `text` into lines of at most `max_width` characters.
+fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
+    let limit = max_width.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current_len == 0 {
+            current.push_str(word);
+            current_len = word_len;
+        } else if current_len + 1 + word_len <= limit {
+            current.push(' ');
+            current.push_str(word);
+            current_len += 1 + word_len;
+        } else {
+            out.push(std::mem::take(&mut current));
+            current.push_str(word);
+            current_len = word_len;
+        }
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Draws the help window listing `keys` over a screen, wrapping descriptions so none are cut.
 pub(super) fn render_keys(frame: &mut Frame<'_>, area: Rect, keys: &[(&str, &str)], theme: &Theme) {
-    let lines: Vec<Line<'_>> = keys
-        .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
-                Span::styled(format!(" {key:<HELP_KEY_WIDTH$}"), theme.heading()),
-                Span::raw((*action).to_owned()),
-            ])
-        })
-        .collect();
+    let popup_w = HELP_WIDTH.min(area.width.saturating_sub(2)).max(24);
+    let inner_w = usize::from(popup_w.saturating_sub(PANEL_BORDERS));
+    let key_col = HELP_KEY_WIDTH.min(inner_w.saturating_sub(8));
+    let desc_w = inner_w.saturating_sub(key_col + 2).max(8);
+    let hanging = " ".repeat(key_col + 1);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for &(key, action) in keys {
+        let wrapped = wrap_words(action, desc_w);
+        for (idx, chunk) in wrapped.into_iter().enumerate() {
+            if idx == 0 {
+                lines.push(Line::from(vec![
+                    Span::styled(format!(" {key:<key_col$}"), theme.heading()),
+                    Span::raw(chunk),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::raw(hanging.clone()),
+                    Span::raw(chunk),
+                ]));
+            }
+        }
+    }
     let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-    let popup = area.centered(
-        Constraint::Length(HELP_WIDTH),
-        Constraint::Length(rows.saturating_add(PANEL_BORDERS)),
-    );
+    let popup_h = rows
+        .saturating_add(PANEL_BORDERS)
+        .min(area.height.saturating_sub(2).max(4));
+    let popup = area.centered(Constraint::Length(popup_w), Constraint::Length(popup_h));
     frame.render_widget(Clear, popup);
     let block = panel(" Keys ".to_owned(), true, theme).style(theme.base());
     frame.render_widget(Paragraph::new(lines).block(block), popup);
@@ -847,5 +1026,21 @@ mod tests {
             "{trimmed}"
         );
         assert!(trimmed.starts_with("/tmp/"), "{trimmed}");
+    }
+
+    #[test]
+    fn render_keys_wraps_long_descriptions_without_cutting() {
+        use crate::tui::testing::rows_drawn;
+        let theme = Theme::default();
+        let keys = &[
+            (
+                "→ / enter",
+                "enter items pane, toggle checkbox, or lock selector without losing trailing words",
+            ),
+            ("q / ctrl+c", "quit"),
+        ];
+        let drawn = rows_drawn(|frame| render_keys(frame, frame.area(), keys, &theme)).join("\n");
+        assert!(drawn.contains("trailing words"), "{drawn}");
+        assert!(drawn.contains("quit"), "{drawn}");
     }
 }

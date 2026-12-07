@@ -30,15 +30,15 @@ const MIN_INDICATOR_ROWS: usize = 3;
 
 /// Every key of the home.
 const HELP_KEYS: &[(&str, &str)] = &[
-    ("1-6", "switch top-level tab"),
-    ("up down, j k", "choose an action"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "choose an action"),
     ("enter", "do the selected action"),
-    ("left right, h l", "select an account"),
+    ("←→ / h l", "select an account"),
     ("tab", "search accounts, actions and commands"),
     ("/", "command palette (tab completes)"),
     ("a / i", "add account / import installed CLIs"),
     ("o / r", "run options / probe quotas"),
-    ("esc", "close search; back to recommendation"),
+    ("esc", "close search, reset account, or focus top tabs"),
     ("? / esc", "close this help"),
     ("q / ctrl+c", "quit"),
 ];

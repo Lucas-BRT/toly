@@ -12,7 +12,7 @@ use crate::tui::run::screen::{Screen, Shown};
 use crate::tui::sessions::SessionsFrame;
 use crate::tui::settings::SettingsFrame;
 use crate::tui::telemetry::TelemetryFrame;
-use crate::tui::view::{fits_minimum, render_backdrop};
+use crate::tui::view::{fits_minimum, render_backdrop, render_tab_bar_focus_overlay};
 use crate::tui::welcome::WelcomeFrame;
 use anyhow::Result;
 use ratatui::Terminal;
@@ -97,6 +97,9 @@ impl Interface {
                     }
                     (Screen::Options | Screen::DryRun, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
+                }
+                if self.tab_focus && self.screen != Screen::Welcome {
+                    render_tab_bar_focus_overlay(frame, self.active_tab(), &self.theme);
                 }
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?

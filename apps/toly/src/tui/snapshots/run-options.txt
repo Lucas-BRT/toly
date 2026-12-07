@@ -1,9 +1,9 @@
 ╭ toly > Run ──────────────────────────────────────────────────────────────────╮
 │                                                                              │
-│   Agent         < claude >  codex                                            │
-│   Target        < automatic >                                                │
-│   Quota group   < default >  model quota group                               │
-│   Policy        < default >  most-quota (project)                            │
+│   Agent         ‹ claude ›  codex                                            │
+│   Target        ‹ automatic ›                                                │
+│   Quota group   ‹ default ›  model quota group                               │
+│   Policy        ‹ default ›  most-quota (project)                            │
 │ > Arguments     [--resume_                                                ]  │
 │   Probe quota   [ ] probe live quota before choosing account                 │
 │                                                                              │
@@ -20,5 +20,5 @@
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ type edit  left/right cursor  ctrl+u clear  enter next  esc back             │
+│ type edit  ←→ cursor  ctrl+u clear  enter next  esc back                     │
 ╰──────────────────────────────────────────────────────────────────────────────╯

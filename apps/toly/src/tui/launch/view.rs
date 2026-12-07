@@ -178,7 +178,7 @@ impl SummaryFrame<'_> {
             framed(
                 frame,
                 "toly > Session ended",
-                &[("up/down", "choose"), ("enter", "confirm"), ("esc", "home")],
+                &[("↑↓", "choose"), ("enter", "confirm"), ("esc", "home")],
                 self.theme,
             ),
             FRAMED_ROWS,

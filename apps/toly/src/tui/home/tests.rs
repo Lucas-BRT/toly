@@ -778,12 +778,19 @@ fn every_palette_command_does_something() {
 fn escape_clears_and_only_control_c_quits() {
     let model = two_accounts().model();
     let mut home = HomeState::default();
-    assert_eq!(press(&mut home, &model, KeyCode::Esc), HomeEffect::None);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Esc),
+        HomeEffect::FocusTabs
+    );
     press(&mut home, &model, KeyCode::Tab);
     type_text(&mut home, &model, "j?q");
     assert_eq!(home.query, "j?q");
     press(&mut home, &model, KeyCode::Esc);
     assert!(!home.typing);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Esc),
+        HomeEffect::FocusTabs
+    );
     press(&mut home, &model, KeyCode::Char('?'));
     assert!(home.help);
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);

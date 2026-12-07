@@ -21,6 +21,8 @@ pub(super) use view::HomeFrame;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HomeEffect {
     None,
+    /// Move focus up to Level 1 (the top tab bar).
+    FocusTabs,
     Quit,
     Probe,
     Accounts(Option<AccountId>),
@@ -192,6 +194,12 @@ impl HomeState {
         }
     }
 
+    /// Opens the `/` command palette on Home.
+    pub(in crate::tui) fn open_palette(&mut self) {
+        self.help = false;
+        self.type_text(PALETTE_PREFIX.to_string());
+    }
+
     fn type_text(&mut self, query: String) {
         self.query = query;
         self.typing = true;
@@ -293,9 +301,13 @@ impl HomeState {
                 }
             }
             KeyCode::Esc => {
-                self.account = None;
-                self.close_prompt();
-                self.show_member(self.member(model), now, animate);
+                if self.account.take().is_some() {
+                    self.close_prompt();
+                    self.show_member(self.member(model), now, animate);
+                } else {
+                    self.close_prompt();
+                    return HomeEffect::FocusTabs;
+                }
             }
             KeyCode::Right => self.move_account(true, model, now, animate),
             KeyCode::Left => self.move_account(false, model, now, animate),

@@ -17,37 +17,36 @@ const BOTTOM_ROWS: u16 = 2;
 
 /// Every key of the list.
 const LIST_KEYS: &[(&str, &str)] = &[
-    ("j k, arrows", "select an account"),
-    ("Home End", "first or last account"),
-    ("enter", "details"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "select an account"),
+    ("Home / End", "first or last account"),
+    ("→ / enter", "open account details"),
+    ("← / esc", "focus top tabs"),
     ("l", "log in, leaving toly"),
     ("space", "enable or disable"),
     ("r", "probe every account"),
-    ("s", "change the sort order"),
-    ("f", "filter by state"),
-    ("p", "filter by provider"),
-    ("a", "add an account"),
-    ("i", "import installed CLIs"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back to the home"),
-    ("ctrl+c", "quit"),
+    ("s / f / p", "sort / filter state / filter provider"),
+    ("a / i", "add account / import installed CLIs"),
+    ("/", "command palette"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Every key of the detail.
 const DETAIL_KEYS: &[(&str, &str)] = &[
-    ("j k, arrows", "choose an action"),
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / j k", "choose an action"),
     ("enter", "do the chosen action"),
+    ("← / esc", "back to accounts list"),
     ("e", "edit label and priority"),
     ("l", "log in, leaving toly"),
     ("r", "probe every account"),
     ("m", "switch between quota windows and models"),
     ("g", "next model scope"),
-    ("t", "toggle telemetry panel beside quota"),
-    ("T", "open telemetry observer"),
-    ("PgUp PgDn", "page the quota or model lines"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back to the list"),
-    ("ctrl+c", "quit"),
+    ("t / T", "toggle telemetry panel / open Usage"),
+    ("PgUp / PgDn", "page quota or model lines"),
+    ("? / esc", "close this help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Everything one frame of the accounts screens is drawn from.

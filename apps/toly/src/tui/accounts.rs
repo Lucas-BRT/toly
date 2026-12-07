@@ -218,6 +218,9 @@ impl AccountsState {
             self.progress = !closes;
             return AccountsEffect::None;
         }
+        if code == KeyCode::Char('q') {
+            return AccountsEffect::Quit;
+        }
         let current = self.current(data);
         match code {
             KeyCode::Down | KeyCode::Char('j') => self.step(true, data),
@@ -229,10 +232,16 @@ impl AccountsState {
                     return AccountsEffect::Login(account.id.clone());
                 }
             }
-            _ if closes => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 self.notice = None;
                 if self.detail.take().is_none() {
                     return AccountsEffect::Back;
+                }
+            }
+            KeyCode::Right if self.detail.is_none() => {
+                if let Some(account) = current {
+                    self.notice = None;
+                    self.open_detail(account.id.clone());
                 }
             }
             KeyCode::Enter => {
@@ -263,6 +272,18 @@ impl AccountsState {
                 }
             }
             _ if self.detail.is_some() => self.handle_detail_key(code),
+            _ => return self.handle_list_key(code, current, data),
+        }
+        AccountsEffect::None
+    }
+
+    fn handle_list_key(
+        &mut self,
+        code: KeyCode,
+        current: Option<&AccountConfig>,
+        data: AccountsData<'_>,
+    ) -> AccountsEffect {
+        match code {
             KeyCode::Char(' ') => {
                 if let Some(account) = current {
                     return Self::toggle(account);
@@ -273,9 +294,7 @@ impl AccountsState {
                 let last = self.visible(data).len().saturating_sub(1);
                 self.select_row(last, data);
             }
-            KeyCode::Char('s') => {
-                self.sort = self.sort.next();
-            }
+            KeyCode::Char('s') => self.sort = self.sort.next(),
             KeyCode::Char('f') => {
                 self.filter = self.filter.next();
                 self.selected = None;

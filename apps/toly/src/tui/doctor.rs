@@ -115,13 +115,12 @@ impl DoctorState {
                 DoctorEffect::None
             };
         }
-        let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
-            self.help = !(closes || code == KeyCode::Char('?'));
+            self.help = !(matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc));
             return DoctorEffect::None;
         }
-        if closes {
-            return DoctorEffect::Back;
+        if code == KeyCode::Char('q') {
+            return DoctorEffect::Quit;
         }
         let last = self
             .findings
@@ -129,6 +128,15 @@ impl DoctorState {
             .map_or(0, |findings| findings.len().saturating_sub(1));
         match code {
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => match self.focus {
+                DoctorFocus::Detail => self.focus = DoctorFocus::List,
+                DoctorFocus::List => return DoctorEffect::Back,
+            },
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if self.focus == DoctorFocus::List {
+                    self.focus = DoctorFocus::Detail;
+                }
+            }
             KeyCode::Char('r') => {
                 self.findings = None;
                 self.focus = DoctorFocus::List;

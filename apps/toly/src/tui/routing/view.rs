@@ -339,7 +339,7 @@ impl RoutingFrame<'_> {
                     ("esc", "discard"),
                 ]
             } else if editor.adding.is_some() {
-                &[("j/k", "choose"), ("enter", "add"), ("esc", "cancel")]
+                &[("↑↓", "choose"), ("enter", "add"), ("esc", "cancel")]
             } else {
                 &[
                     ("a", "add"),
@@ -356,23 +356,23 @@ impl RoutingFrame<'_> {
         } else if let Some((_, delete)) = self.state.deletion {
             if delete {
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "delete global"),
                     ("esc", "cancel"),
                 ]
             } else {
-                &[("j/k", "choose"), ("enter", "cancel"), ("esc", "cancel")]
+                &[("↑↓", "choose"), ("enter", "cancel"), ("esc", "cancel")]
             }
         } else if let Some(chooser) = &self.state.chooser {
             if chooser.setting.is_global() {
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "save global"),
                     ("esc", "cancel"),
                 ]
             } else {
                 &[
-                    ("j/k", "choose"),
+                    ("↑↓", "choose"),
                     ("enter", "save project"),
                     ("esc", "cancel"),
                 ]

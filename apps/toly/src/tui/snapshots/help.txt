@@ -2,22 +2,22 @@
 │ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
 │──────────────────────────────────────────────────────────────────────────────│
 │ 1 ready | 0 partial | 0 not measured | 1 unavailable | 0 failed              │
-│   ACCOU╭ Keys ──────────────────────────────────────────────────────╮ECKED   │
-│ > codex│ j k, arrows      select an account                         │        │
-│   claud│ Home End         first or last account                     │ ago    │
-│        │ enter            details                                   │        │
-│        │ l                log in, leaving toly                      │        │
-│        │ space            enable or disable                         │        │
-│        │ r                probe every account                       │        │
-│        │ s                change the sort order                     │        │
-│        │ f                filter by state                           │        │
-│ sort ‹ │ p                filter by provider                        │        │
-│        │ a                add an account                            │        │
-│ codex-h│ i                import installed CLIs                     │        │
-│ default│ ? or esc         close this help                           │        │
-│        │ q or esc         back to the home                          │        │
-│        │ ctrl+c           quit                                      │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
+│   ACCOUNT         STATE         5H LEFT  RESETS  WEEK LEFT RESETS  CHECKED   │
+│ > cod╭ Keys ──────────────────────────────────────────────────────────╮      │
+│   cla│ 1-6             jump to a top tab                              │go    │
+│      │ ↑↓ / j k        select an account                              │      │
+│      │ Home / End      first or last account                          │      │
+│      │ → / enter       open account details                           │      │
+│      │ ← / esc         focus top tabs                                 │      │
+│      │ l               log in, leaving toly                           │      │
+│      │ space           enable or disable                              │      │
+│ sort │ r               probe every account                            │      │
+│      │ s / f / p       sort / filter state / filter provider          │      │
+│ codex│ a / i           add account / import installed CLIs            │      │
+│ defau│ /               command palette                                │      │
+│      │ ? / esc         close this help                                │      │
+│      │ q / ctrl+c      quit                                           │      │
+│      ╰────────────────────────────────────────────────────────────────╯      │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
 │ enter details  a add  i import  l login  r probe  ? help  esc home           │

@@ -162,10 +162,7 @@ impl Interface {
     fn on_accounts_effect(&mut self, effect: AccountsEffect, accounts: &[AccountConfig]) -> Step {
         match effect {
             AccountsEffect::None => Step::Stay,
-            AccountsEffect::Back => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
+            AccountsEffect::Back => self.focus_tabs(),
             AccountsEffect::Quit => Step::Quit,
             AccountsEffect::Probe => {
                 self.accounts.show_progress();
@@ -199,6 +196,7 @@ impl Interface {
     fn on_home_effect(&mut self, effect: HomeEffect, shown: Shown<'_>) -> Step {
         match effect {
             HomeEffect::None => Step::Stay,
+            HomeEffect::FocusTabs => self.focus_tabs(),
             HomeEffect::Quit => Step::Quit,
             HomeEffect::Probe => Step::Probe,
             HomeEffect::Add => {
@@ -284,8 +282,29 @@ impl Interface {
 
     /// Leaves the open screen for the home.
     fn go_home(&mut self) -> Step {
+        self.tab_focus = false;
         self.screen = Screen::Home;
         Step::Stay
+    }
+
+    /// Moves focus up to Level 1 (the top tab bar) without leaving the current screen.
+    fn focus_tabs(&mut self) -> Step {
+        self.tab_focus = true;
+        Step::Stay
+    }
+
+    /// Active or parent top-level tab for the current screen.
+    pub(in crate::tui::run) const fn active_tab(&self) -> MainTab {
+        match self.screen {
+            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary | Screen::Welcome => {
+                MainTab::Home
+            }
+            Screen::Accounts => MainTab::Accounts,
+            Screen::Sessions => MainTab::Sessions,
+            Screen::Telemetry => MainTab::Usage,
+            Screen::Settings | Screen::Routing | Screen::Maintenance => MainTab::Settings,
+            Screen::Doctor => MainTab::Doctor,
+        }
     }
 
     fn on_home_key(
@@ -316,13 +335,14 @@ impl Interface {
     fn on_settings_effect(&mut self, effect: SettingsEffect) -> Step {
         match effect {
             SettingsEffect::None => Step::Stay,
-            SettingsEffect::Back => self.go_home(),
+            SettingsEffect::Back => self.focus_tabs(),
             SettingsEffect::Quit => Step::Quit,
             SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
             SettingsEffect::CalibrateAutocompact(preset) => {
                 Step::Manage(Manage::CalibrateAutocompact(preset))
             }
             SettingsEffect::OpenTelemetry => {
+                self.tab_focus = false;
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(None)
             }
@@ -333,7 +353,7 @@ impl Interface {
     fn on_doctor_effect(&mut self, effect: DoctorEffect) -> Step {
         match effect {
             DoctorEffect::None => Step::Stay,
-            DoctorEffect::Back => self.go_home(),
+            DoctorEffect::Back => self.focus_tabs(),
             DoctorEffect::Quit => Step::Quit,
             DoctorEffect::Check => Step::Manage(Manage::Check),
         }
@@ -383,9 +403,13 @@ impl Interface {
     }
 
     /// Switches directly to one of the six top-level tabs.
-    fn open_tab(&mut self, tab: MainTab) -> Step {
+    fn open_tab(&mut self, tab: MainTab, keep_tab_focus: bool) -> Step {
+        self.tab_focus = keep_tab_focus;
         match tab {
-            MainTab::Home => self.go_home(),
+            MainTab::Home => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
             MainTab::Accounts => {
                 self.accounts.open(None);
                 self.screen = Screen::Accounts;
@@ -419,6 +443,47 @@ impl Interface {
         }
     }
 
+    /// Handles a key while Level 1 (the top tab bar) has focus.
+    fn on_tab_bar_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('c') {
+                Step::Quit
+            } else {
+                Step::Stay
+            };
+        }
+        match code {
+            KeyCode::Char('q') => Step::Quit,
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.open_tab(self.active_tab().step(true), true)
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.open_tab(self.active_tab().step(false), true)
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Tab => {
+                self.tab_focus = false;
+                Step::Stay
+            }
+            KeyCode::Char('/') => {
+                self.tab_focus = false;
+                self.screen = Screen::Home;
+                self.home.open_palette();
+                Step::Stay
+            }
+            KeyCode::Char('?') => {
+                self.tab_focus = false;
+                self.dispatch_screen_key(code, modifiers, shown, elapsed)
+            }
+            _ => Step::Stay,
+        }
+    }
+
     /// Gives one key to the open screen.
     pub(in crate::tui::run) fn on_key(
         &mut self,
@@ -430,10 +495,36 @@ impl Interface {
         if modifiers.is_empty()
             && let KeyCode::Char(ch) = code
             && let Some(tab) = MainTab::from_digit(ch)
+            && (self.tab_focus || self.accepts_tab_digits())
+        {
+            return self.open_tab(tab, false);
+        }
+        if self.tab_focus && self.screen != Screen::Welcome {
+            return self.on_tab_bar_key(code, modifiers, shown, elapsed);
+        }
+        // Global `/` opens the command palette from any screen that does not own `/` itself.
+        if modifiers.is_empty()
+            && code == KeyCode::Char('/')
+            && !matches!(
+                self.screen,
+                Screen::Welcome | Screen::Home | Screen::Sessions
+            )
             && self.accepts_tab_digits()
         {
-            return self.open_tab(tab);
+            self.screen = Screen::Home;
+            self.home.open_palette();
+            return Step::Stay;
         }
+        self.dispatch_screen_key(code, modifiers, shown, elapsed)
+    }
+
+    fn dispatch_screen_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
         match self.screen {
             Screen::Home => self.on_home_key(code, modifiers, shown, elapsed),
             Screen::Accounts => {
@@ -459,14 +550,14 @@ impl Interface {
             }
             Screen::Sessions => match self.sessions.handle_key(code, modifiers) {
                 SessionsEffect::None => Step::Stay,
-                SessionsEffect::Back => self.go_home(),
+                SessionsEffect::Back => self.focus_tabs(),
                 SessionsEffect::Quit => Step::Quit,
                 SessionsEffect::Reload => Step::LoadSessions,
                 SessionsEffect::Launch(launch) => Step::Launch(launch),
             },
             Screen::Telemetry => match self.telemetry.handle_key(code, modifiers) {
                 TelemetryEffect::None => Step::Stay,
-                TelemetryEffect::Back => self.go_home(),
+                TelemetryEffect::Back => self.focus_tabs(),
                 TelemetryEffect::Quit => Step::Quit,
                 TelemetryEffect::Refresh => Step::LoadTelemetry(None),
             },

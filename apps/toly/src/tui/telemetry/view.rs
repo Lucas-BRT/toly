@@ -33,12 +33,20 @@ const PERCENT_MAX: f64 = 100.0;
 
 /// Key hints shown in the telemetry observer help overlay.
 const KEYS: &[(&str, &str)] = &[
+    ("1-6", "jump to a top tab"),
     ("v", "switch Live logs vs Captured history"),
-    ("tab, g, h/l", "switch panes (Live) or grouping (Captured)"),
-    ("j k, up/down", "select account, session, or group"),
+    ("↑↓ / j k", "select account, session, or group"),
+    (
+        "→ / enter",
+        "focus sessions pane (Live) or next group (Captured)",
+    ),
+    ("← / esc", "back one pane, or focus top tabs"),
+    ("tab / g", "switch panes (Live) or grouping (Captured)"),
     ("Home / End", "first or last row"),
     ("r", "refresh local telemetry"),
-    ("? / q / esc", "close help or return home"),
+    ("/", "command palette"),
+    ("? / esc", "close help"),
+    ("q / ctrl+c", "quit"),
 ];
 
 /// Concise terminology explanations shown in the telemetry help overlay.
@@ -243,11 +251,12 @@ impl TelemetryFrame<'_> {
                 analytics::render_captured_body(frame, padded, self.state, self.theme);
                 &[
                     ("v", "live"),
-                    ("tab/g", "group"),
-                    ("j/k", "select"),
+                    ("←→/g", "group"),
+                    ("↑↓", "select"),
                     ("r", "refresh"),
                     ("?", "help"),
-                    ("esc", "back"),
+                    ("esc", "tabs"),
+                    ("q", "quit"),
                 ]
             }
         };

@@ -28,14 +28,14 @@ const CUT: &str = "...";
 
 /// Help entries for the run options screen.
 const OPTIONS_KEYS: &[(&str, &str)] = &[
-    ("up/down, tab", "move between fields"),
-    ("left/right", "change choice, or move text cursor"),
-    ("space", "toggle option or cycle choice"),
-    ("enter", "next field, toggle, or run button"),
+    ("↑↓ / tab", "move between fields"),
+    ("space / enter", "toggle option or lock selector"),
+    ("←→ (locked)", "cycle options; enter saves, esc restores"),
+    ("←→ (buttons)", "choose button, or move text cursor"),
     ("ctrl+u / ctrl+w", "clear arguments / delete word"),
-    ("home / end", "jump cursor in arguments"),
-    ("? or esc", "close this help"),
-    ("q or esc", "back to home"),
+    ("Home / End", "jump cursor in arguments"),
+    ("? / esc", "close this help"),
+    ("q / esc", "back to home"),
     ("ctrl+c", "quit"),
 ];
 
@@ -119,6 +119,13 @@ impl OptionsFrame<'_> {
             return format!("n/a, {reason}");
         }
         let check = |on: bool| if on { "[x]" } else { "[ ]" };
+        let chip = |text: &str| {
+            if state.is_locked(field) {
+                format!("◀ [ {text} ] ▶")
+            } else {
+                format!("‹ {text} ›")
+            }
+        };
         match field {
             Field::Agent => self
                 .data
@@ -126,7 +133,7 @@ impl OptionsFrame<'_> {
                 .into_iter()
                 .map(|agent| {
                     if agent == state.agent {
-                        format!("< {agent} >")
+                        chip(&agent.to_string())
                     } else {
                         agent.to_string()
                     }
@@ -134,17 +141,17 @@ impl OptionsFrame<'_> {
                 .collect::<Vec<_>>()
                 .join("  "),
             Field::Target => match &state.target {
-                Target::Automatic => "< automatic >".to_owned(),
-                Target::Account(id) => format!("< account {id} >"),
-                Target::Chain(name) => format!("< chain {name} >"),
+                Target::Automatic => chip("automatic"),
+                Target::Account(id) => chip(&format!("account {id}")),
+                Target::Chain(name) => chip(&format!("chain {name}")),
             },
             Field::Model => state.model.as_ref().map_or_else(
-                || "< default >  model quota group".to_owned(),
-                |model| format!("< {model} >  model quota group"),
+                || format!("{}  model quota group", chip("default")),
+                |model| format!("{}  model quota group", chip(model.as_ref())),
             ),
             Field::Policy => state.policy.map_or_else(
-                || format!("< default >  {}", self.default_policy),
-                |policy| format!("< {} >  {}", policy.as_str(), policy_description(policy)),
+                || format!("{}  {}", chip("default"), self.default_policy),
+                |policy| format!("{}  {}", chip(policy.as_str()), policy_description(policy)),
             ),
             Field::Arguments => {
                 let room = VALUE_WIDTH - 2;
@@ -338,9 +345,9 @@ impl DryRunFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let scrolls = self.rows.len() > DRY_RUN_ROWS;
         let enter_hint = if self.back { "back" } else { "launch" };
-        let mut keys = vec![("left/right", "button"), ("enter", enter_hint)];
+        let mut keys = vec![("←→", "button"), ("enter", enter_hint)];
         if scrolls {
-            keys.push(("up/down", "scroll"));
+            keys.push(("↑↓", "scroll"));
         }
         keys.push(("esc", "back"));
         let body = stage(

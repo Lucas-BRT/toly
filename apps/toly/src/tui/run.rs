@@ -51,6 +51,8 @@ const TELEMETRY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// The open screen and what each screen remembers.
 struct Interface {
     screen: Screen,
+    /// When true, Level 1 (the top tab bar) owns navigation (`←→` switches tab, `↓/enter` enters).
+    tab_focus: bool,
     theme: Theme,
     /// Progress or result of a probe.
     status: String,
@@ -92,6 +94,7 @@ impl Interface {
             } else {
                 Screen::Home
             },
+            tab_focus: false,
             welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),

@@ -83,13 +83,28 @@ impl Fixture {
         state.handle_key(code, KeyModifiers::NONE, self.data())
     }
 
-    /// Moves the focus to `field` and presses `right` that many times.
+    /// Moves focus to `field`, locks/cycles selectors `times` times (or toggles checkboxes), and confirms.
     fn choose(&self, state: &mut OptionsState, field: Field, times: usize) {
         while state.focus != field {
             self.press(state, KeyCode::Down);
         }
-        for _ in 0..times {
-            self.press(state, KeyCode::Right);
+        if times == 0 {
+            return;
+        }
+        if field.is_toggle() {
+            for _ in 0..times {
+                self.press(state, KeyCode::Char(' '));
+            }
+        } else if field.is_selector() {
+            self.press(state, KeyCode::Enter);
+            for _ in 0..times {
+                self.press(state, KeyCode::Right);
+            }
+            self.press(state, KeyCode::Enter);
+        } else {
+            for _ in 0..times {
+                self.press(state, KeyCode::Right);
+            }
         }
     }
 
@@ -185,7 +200,9 @@ fn a_named_account_drops_what_does_not_apply_to_it() {
     while state.focus != Field::Target {
         fixture.press(&mut state, KeyCode::Up);
     }
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Right);
+    fixture.press(&mut state, KeyCode::Enter);
 
     let request = state.request().expect("request");
     assert_eq!(request.account, Some(id("claude-work")));
@@ -209,7 +226,9 @@ fn a_chain_names_its_own_agents_and_models() {
         fixture.press(&mut state, KeyCode::Up);
     }
     // To the left of automatic is the last choice, the chain.
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Left);
+    fixture.press(&mut state, KeyCode::Enter);
 
     let request = state.request().expect("request");
     assert_eq!(request.chain.as_ref().map(ChainName::as_str), Some(CHAIN));
@@ -226,7 +245,9 @@ fn changing_the_agent_forgets_the_target_and_model_of_the_other() {
     while state.focus != Field::Agent {
         fixture.press(&mut state, KeyCode::Up);
     }
+    fixture.press(&mut state, KeyCode::Enter);
     fixture.press(&mut state, KeyCode::Right);
+    fixture.press(&mut state, KeyCode::Enter);
 
     assert_eq!(
         state.request().expect("request"),
@@ -301,14 +322,14 @@ fn footer_enter_hints_match_each_focused_field() {
         state
             .footer_keys()
             .into_iter()
-            .find_map(|(k, action)| (k == "enter").then_some(action))
+            .find_map(|(k, action)| (k.contains("enter")).then_some(action))
             .expect("enter hint")
     };
     let expected = [
-        (Field::Agent, "next"),
-        (Field::Target, "next"),
-        (Field::Model, "next"),
-        (Field::Policy, "next"),
+        (Field::Agent, "edit"),
+        (Field::Target, "edit"),
+        (Field::Model, "edit"),
+        (Field::Policy, "edit"),
         (Field::Arguments, "next"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
@@ -353,6 +374,53 @@ fn an_unclosed_quote_is_reported_instead_of_guessed() {
     fixture.type_arguments(&mut state, "-p 'unfinished");
 
     assert!(state.request().expect_err("no request").contains("quote"));
+}
+
+#[test]
+fn arrows_never_mutate_unlocked_selectors_or_toggle_checkbox_and_esc_restores() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    // Unlocked arrow on Agent selector does nothing.
+    let initial_agent = state.agent;
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_eq!(state.agent, initial_agent);
+
+    // Enter locks Agent, Right previews next, Esc restores original.
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(state.is_locked(Field::Agent));
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_ne!(state.agent, initial_agent);
+    assert_eq!(fixture.press(&mut state, KeyCode::Esc), OptionsEffect::None);
+    assert!(!state.is_locked(Field::Agent));
+    assert_eq!(state.agent, initial_agent);
+
+    // Arrows on RequireQuota checkbox never toggle it; Space toggles it.
+    fixture.choose(&mut state, Field::RequireQuota, 0);
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Left),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(state.require_quota);
 }
 
 #[test]
@@ -511,7 +579,7 @@ proptest::proptest! {
             let enter_hint = state
                 .footer_keys()
                 .into_iter()
-                .find_map(|(k, action)| (k == "enter").then_some(action));
+                .find_map(|(k, action)| (k.contains("enter")).then_some(action));
             proptest::prop_assert!(enter_hint.is_some());
         }
 
