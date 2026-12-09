@@ -19,6 +19,8 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
 ];
 
 /// What the dashboard suggests about each kind of finding that does not say.
+const MCP_PROFILE_DRIFT_ADVICE: &str = "toly only adds MCP servers to a profile, so host edits and removals do not reach it: copy the change into the profile file, or delete the entry there.";
+const MCP_HOST_CONFLICT_ADVICE: &str = "Make the definitions match in every CLI's config, so an agent handing work to another CLI reaches the same server.";
 const LEGACY_SHARING_ADVICE: &str = "To separate its login, remove the account and add it again.";
 const MISSING_BINARY_ADVICE: &str =
     "Install the CLI, or add the account again with --binary naming where it is.";
@@ -176,8 +178,10 @@ impl DoctorReport {
             }
 
             check_credential_permissions(&state_root, &subject, &mut report);
+            check_mcp_profile_drift(&env_profile, &paths.home_dir, &subject, &mut report);
         }
 
+        check_mcp_host_conflicts(&paths.home_dir, &mut report);
         check_orphaned_profiles(accounts, &paths.profiles_dir, &mut report);
         check_storage_files(paths, &mut report);
 
@@ -262,6 +266,71 @@ fn check_credential_permissions(state_root: &Path, subject: &str, report: &mut D
 
 #[cfg(not(unix))]
 fn check_credential_permissions(_state_root: &Path, _subject: &str, _report: &mut DoctorReport) {}
+
+/// Profile MCP servers that the host's edits or removals never reached (#194).
+fn check_mcp_profile_drift(
+    env: &toly_providers::ProfileEnvironment,
+    home: &Path,
+    subject: &str,
+    report: &mut DoctorReport,
+) {
+    use toly_providers::mcp_drift::{ProfileDriftKind, profile_drift};
+    // toly adds its own status line server to codex profiles while the bridge is on.
+    let added_by_toly = toly_usage::CODEX_STATUSLINE_MCP_SERVER;
+    for drift in profile_drift(env, home) {
+        if drift.kind == ProfileDriftKind::OnlyInProfile && drift.server == added_by_toly {
+            continue;
+        }
+        let profile_file = drift.profile_file.display();
+        let host_file = in_home(&drift.host_file, home);
+        let message = match drift.kind {
+            ProfileDriftKind::Changed => format!(
+                "MCP server '{}' in {profile_file} differs from the one in {host_file}",
+                drift.server
+            ),
+            ProfileDriftKind::OnlyInProfile => format!(
+                "MCP server '{}' is in {profile_file} but not in {host_file}",
+                drift.server
+            ),
+        };
+        report.push(CheckLevel::Warn, subject, message);
+        report.advise(MCP_PROFILE_DRIFT_ADVICE);
+    }
+}
+
+/// MCP servers that the CLIs' own config files define in different ways (#202). Only file
+/// names are shown: the arguments can hold tokens.
+fn check_mcp_host_conflicts(home: &Path, report: &mut DoctorReport) {
+    for conflict in toly_providers::mcp_drift::host_conflicts(home) {
+        let groups: Vec<String> = conflict
+            .groups
+            .iter()
+            .map(|files| {
+                let names: Vec<String> = files.iter().map(|file| in_home(file, home)).collect();
+                names.join(", ")
+            })
+            .collect();
+        report.push(
+            CheckLevel::Warn,
+            "mcp",
+            format!(
+                "MCP server '{}' is defined {} ways: {}",
+                conflict.server,
+                groups.len(),
+                groups.join(" vs ")
+            ),
+        );
+        report.advise(MCP_HOST_CONFLICT_ADVICE);
+    }
+}
+
+/// `path` written from `~` when it is in `home`.
+fn in_home(path: &Path, home: &Path) -> String {
+    path.strip_prefix(home).map_or_else(
+        |_| path.display().to_string(),
+        |rel| format!("~/{}", rel.display()),
+    )
+}
 
 fn check_storage_files(paths: &XdgPaths, report: &mut DoctorReport) {
     if let Err(err) = RuntimeState::load(&paths.state_file) {

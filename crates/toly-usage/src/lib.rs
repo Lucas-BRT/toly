@@ -21,7 +21,9 @@ mod wait;
 pub use agy::report::parse_agy_statusline;
 pub use agy::statusline::AgyStatusLine;
 pub use claude::statusline::parse_claude_statusline;
-pub use codex::statusline::{CodexStatusLine, parse_codex_statusline};
+pub use codex::statusline::{
+    CodexStatusLine, MCP_SERVER_NAME as CODEX_STATUSLINE_MCP_SERVER, parse_codex_statusline,
+};
 pub use collect::read_account;
 pub use copilot::statusline::CopilotStatusLine;
 pub use error::UsageError;

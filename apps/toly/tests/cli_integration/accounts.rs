@@ -331,6 +331,57 @@ fn rm_purge_deletes_profile_and_doctor_warns_on_orphans() {
     assert!(!doctor.contains("purge-me"), "{doctor}");
 }
 
+/// #194 / #202: doctor names MCP servers that drifted, without printing their arguments.
+#[test]
+fn doctor_reports_mcp_drift_between_profile_host_and_clis() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let write = |path: std::path::PathBuf, body: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write(
+        home.join(".copilot/mcp-config.json"),
+        r#"{"mcpServers":{"mem":{"command":"/bin/sh","args":["-c","secret-token"]}}}"#,
+    );
+    write(
+        home.join(".config/opencode/opencode.json"),
+        r#"{"mcp":{"servers":{"mem":{"type":"local","command":["mise","exec"]}}}}"#,
+    );
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&[
+        "add",
+        "copilot",
+        "copilot-main",
+        "--no-login",
+        "--binary",
+        &mock,
+    ]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/copilot-main/mcp-config.json");
+    write(
+        profile,
+        r#"{"mcpServers":{"mem":{"command":"mise"},"gone":{}}}"#,
+    );
+
+    let doctor = env.run_cli(&["doctor"]);
+    let out = String::from_utf8_lossy(&doctor.stdout);
+
+    assert!(
+        out.contains("MCP server 'mem' is defined 2 ways: ~/.copilot/mcp-config.json vs ~/.config/opencode/opencode.json"),
+        "{out}"
+    );
+    assert!(out.contains("MCP server 'mem' in "), "{out}");
+    assert!(
+        out.contains("differs from the one in ~/.copilot/mcp-config.json"),
+        "{out}"
+    );
+    assert!(out.contains("MCP server 'gone' is in "), "{out}");
+    assert!(!out.contains("secret-token"), "{out}");
+}
+
 #[test]
 fn ls_accepts_legacy_locked_probe_error_from_older_state_json() {
     let env = TestEnv::new();
