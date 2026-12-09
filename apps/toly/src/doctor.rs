@@ -164,7 +164,18 @@ impl DoctorReport {
                 continue;
             }
 
-            for backup in toly_providers::mirror::find_backups(&state_root) {
+            let mut backups = toly_providers::mirror::find_backups(&state_root);
+            // A file in place of a shared link is moved aside next to it, which can be deeper
+            // than the directories the mirror scan looks at (agy `.gemini/config`).
+            for link in env_profile.all_shared_links() {
+                let mut backup = state_root.join(&link.dest_rel).into_os_string();
+                backup.push(toly_providers::mirror::BACKUP_SUFFIX);
+                let backup = std::path::PathBuf::from(backup);
+                if backup.symlink_metadata().is_ok() && !backups.contains(&backup) {
+                    backups.push(backup);
+                }
+            }
+            for backup in backups {
                 report.push(
                     CheckLevel::Warn,
                     &subject,

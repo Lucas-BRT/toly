@@ -132,6 +132,27 @@ impl<'a> HomeData<'a> {
         })
     }
 
+    /// The model family with the least quota left: the routed family is only a guess for
+    /// accounts that track several (agy: `gemini` and `claude`), so every family counts.
+    fn lowest_family(
+        &self,
+        reading: &Reading<'a>,
+        status: &AccountStatus,
+    ) -> Option<(ModelBucket, toly_core::RemainingPercent)> {
+        let routed = self
+            .account_bucket(reading)
+            .cloned()
+            .unwrap_or_else(ModelBucket::default_bucket);
+        std::iter::once(routed)
+            .chain(status.windows.iter().map(|window| window.bucket.clone()))
+            .filter_map(|bucket| {
+                let left = status.lowest_remaining_percent(&bucket, self.now)?;
+                Some((bucket, left))
+            })
+            // `min_by_key` keeps the first of equals, so the routed family wins ties.
+            .min_by_key(|(_, left)| *left)
+    }
+
     fn account_windows_left(&self, reading: &Reading<'a>) -> Option<String> {
         let status = reading.status?;
         all_buckets_left(status, self.now)
@@ -164,11 +185,7 @@ impl<'a> HomeData<'a> {
             AccountHealth::Disabled => (AlertLevel::Info, None),
             AccountHealth::Unknown | AccountHealth::Partial | AccountHealth::Ready => {
                 let low = reading.status.and_then(|status| {
-                    let bucket = self
-                        .account_bucket(reading)
-                        .cloned()
-                        .unwrap_or_else(ModelBucket::default_bucket);
-                    let left = status.lowest_remaining_percent(&bucket, self.now)?;
+                    let (bucket, left) = self.lowest_family(reading, status)?;
                     (left.value() < QUOTA_LOW_PERCENT).then(|| {
                         if bucket == ModelBucket::default_bucket() {
                             format!("Running low: {left} left.")

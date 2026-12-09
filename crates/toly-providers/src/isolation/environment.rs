@@ -274,6 +274,9 @@ impl ProfileEnvironment {
     pub fn prepare(&self, real_home: &Path) -> Result<Vec<String>, ProviderError> {
         self.ensure_links_keep_logins_private(real_home)?;
         let mut links = self.all_shared_links();
+        // Declared links are shared on purpose: a profile file in their place is moved aside.
+        let declared: BTreeSet<String> =
+            links.iter().map(|link| link.dest_rel.to_string()).collect();
         let mut mirrored = BTreeSet::new();
         if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
             let mut skip = skip_roots(&self.profile_dir, real_home);
@@ -307,6 +310,7 @@ impl ProfileEnvironment {
             real_home,
             &links,
             &mirrored,
+            &declared,
             &mut notices,
         )?;
         seed_missing_files(
