@@ -60,6 +60,7 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
         source_rel: ".copilot/mcp-config.json",
         dest_rel: "mcp-config.json",
         keys: &["mcpServers"],
+        containers: &[],
         create_if_missing: true,
     }],
     seed_files: &[],

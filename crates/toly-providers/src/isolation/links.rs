@@ -21,6 +21,7 @@ pub(in crate::isolation) fn reconcile_symlinks(
     real_home: &Path,
     links: &[SharedLink],
     mirrored: &BTreeSet<String>,
+    declared: &BTreeSet<String>,
     notices: &mut Vec<String>,
 ) -> Result<(), ProviderError> {
     let manifest_path = profile_dir.join(MANAGED_LINKS_MANIFEST);
@@ -91,8 +92,22 @@ pub(in crate::isolation) fn reconcile_symlinks(
                 create_symlink(&source_path, &link_path)?;
                 active_managed.insert(dst_rel.display().to_string());
             }
+            // A declared link is meant to be shared. A file written in its place inside a
+            // session (`agy mcp add` under the fake `HOME`) would otherwise hide every later
+            // change of the shared one, without a word, so it is kept as a backup instead.
+            Ok(meta)
+                if meta.is_file()
+                    && source_path.is_file()
+                    && declared.contains(&dst_rel.display().to_string()) =>
+            {
+                if !move_aside(&link_path, notices)? {
+                    continue;
+                }
+                create_symlink(&source_path, &link_path)?;
+                active_managed.insert(dst_rel.display().to_string());
+            }
             Ok(_) => {
-                // Preserve non-empty user/provider directory or regular file already in place.
+                // Preserve a non-empty user/provider directory already in place.
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(parent) = link_path.parent() {

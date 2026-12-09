@@ -117,23 +117,36 @@ fn holds_something(value: &Value) -> bool {
 }
 
 /// Adds to `own` what it does not have of `shared`: a missing setting whole, and the
-/// missing entries of a setting that is an object on both sides. What `own` has always
-/// stays. Returns whether anything was added.
-fn add_missing(own: &mut Settings, shared: Settings) -> bool {
+/// missing entries of a setting that is an object on both sides. Below that, an entry
+/// both sides have is left alone unless its dotted path is one of `containers`, whose
+/// missing entries are added the same way. What `own` has always stays. Returns whether
+/// anything was added.
+fn add_missing(own: &mut Settings, shared: Settings, containers: &[&str]) -> bool {
+    add_missing_below(own, shared, "", containers)
+}
+
+fn add_missing_below(
+    own: &mut Settings,
+    shared: Settings,
+    path: &str,
+    containers: &[&str],
+) -> bool {
     let mut added = false;
-    for (key, value) in shared {
-        match (own.get_mut(&key), value) {
+    for (name, value) in shared {
+        let here = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}")
+        };
+        match (own.get_mut(&name), value) {
             (None, value) => {
-                own.insert(key, value);
+                own.insert(name, value);
                 added = true;
             }
-            (Some(Value::Object(entries)), Value::Object(more)) => {
-                for (name, entry) in more {
-                    if !entries.contains_key(&name) {
-                        entries.insert(name, entry);
-                        added = true;
-                    }
-                }
+            (Some(Value::Object(entries)), Value::Object(more))
+                if path.is_empty() || containers.contains(&here.as_str()) =>
+            {
+                added |= add_missing_below(entries, more, &here, containers);
             }
             _ => {}
         }
@@ -158,7 +171,7 @@ pub(in crate::isolation) fn merge_json_keys(
     let Some(mut own) = merge.own_settings(&path)? else {
         return Ok(());
     };
-    if !add_missing(&mut own, shared) {
+    if !add_missing(&mut own, shared, merge.containers) {
         return Ok(());
     }
     let body = serde_json::to_vec_pretty(&own).map_err(|error| ProviderError::Io {
@@ -339,6 +352,9 @@ mod merge_tests {
     /// The keys the fixtures merge.
     const KEYS: &[&str] = &["mcpServers", "theme", "list"];
 
+    /// The nested objects whose entries the fixtures also merge.
+    const CONTAINERS: &[&str] = &["mcpServers.servers"];
+
     struct Fixture {
         home: TempDir,
         profile: TempDir,
@@ -375,6 +391,7 @@ mod merge_tests {
                     source_rel: SOURCE,
                     dest_rel: DESTINATION,
                     keys: KEYS,
+                    containers: CONTAINERS,
                     create_if_missing,
                 },
                 ShareBetweenAccounts::all(),
@@ -435,6 +452,27 @@ mod merge_tests {
                 "theme": {"mine": 1},
                 "list": ["host"],
                 "other": true
+            })
+        );
+    }
+
+    /// #200: opencode v2 keeps servers under `mcp.servers`, which every profile already has.
+    #[test]
+    fn a_listed_container_gains_new_entries_one_level_deeper() {
+        let fixture = Fixture::new(Some(
+            r#"{"mcpServers":{"servers":{"a":{"cmd":"host"},"b":{}},"other":{"k":2,"j":3}}}"#,
+        ))
+        .existing(r#"{"mcpServers":{"servers":{"a":{}},"other":{"k":1}}}"#);
+
+        fixture.merge(false).expect("merge");
+
+        assert_eq!(
+            fixture.json(),
+            json!({
+                "mcpServers": {
+                    "servers": {"a": {}, "b": {}},
+                    "other": {"k": 1}
+                }
             })
         );
     }

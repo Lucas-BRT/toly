@@ -79,6 +79,7 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
                 "shiftEnterKeyBindingInstalled",
                 "claudeAiMcpEverConnected",
             ],
+            containers: &[],
             create_if_missing: true,
         },
         JsonKeyMerge {
@@ -92,6 +93,7 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
                 "enabledPlugins",
                 "extraKnownMarketplaces",
             ],
+            containers: &[],
             create_if_missing: true,
         },
     ],
