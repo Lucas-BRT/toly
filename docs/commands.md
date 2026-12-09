@@ -42,7 +42,7 @@ Reads saved data only. See
 There is no `dash` subcommand. A top tab bar (`1 Home`, `2 Accounts`,
 `3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`) appears across all main
 screens and sub-screens. toly starts with it focused (`←` / `→` switch tabs,
-`↓` / `Enter` enter the screen); `1`–`6` jump directly and `Esc` from a first
+`↓` / `Enter` / `Space` enter the screen); `1`–`6` jump directly and `Esc` from a first
 pane returns to it. `/setup` opens `5 Settings → Background`, `/update` opens
 `5 Settings → Updates`, and uninstall is CLI-only (`toly uninstall`). Screens
 and keys are described in [everyday use](everyday-use.md#use-the-dashboard).

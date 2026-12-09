@@ -454,7 +454,9 @@ impl Interface {
             KeyCode::Left | KeyCode::Char('h') => {
                 self.open_tab(self.active_tab().step(false), true)
             }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Tab => {
+            // Space activates the tab like Enter: passed on, it would toggle the first
+            // account in Accounts while the focus still looks like the tab bar's.
+            KeyCode::Down | KeyCode::Char('j' | ' ') | KeyCode::Enter | KeyCode::Tab => {
                 self.tab_focus = false;
                 Step::Stay
             }

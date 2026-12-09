@@ -113,6 +113,11 @@ fn launch_and_digit_jumps_land_on_the_tab_bar_and_letters_reach_the_screen() {
     assert_eq!(world.press(&mut interface, KeyCode::Char('k')), Step::Stay);
     assert!(interface.tab_focus, "up stays on the tab bar");
 
+    world.press(&mut interface, KeyCode::Char('2'));
+    assert_eq!(world.press(&mut interface, KeyCode::Char(' ')), Step::Stay);
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(!interface.tab_focus, "space enters the screen like Enter");
+
     world.press(&mut interface, KeyCode::Char('1'));
     world.press(&mut interface, KeyCode::Char('o'));
     assert!(!interface.tab_focus, "a screen shortcut leaves the tab bar");
