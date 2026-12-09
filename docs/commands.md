@@ -300,7 +300,17 @@ Hidden from `toly --help`.
 Checks that each account's executable exists, that configured shared links are
 safe and not broken, and that known credential files are not accessible to other
 users. It also reports entries moved aside by home mirroring and orphaned
-profiles. It warns about each
+profiles, and warns about MCP servers that drifted:
+
+- a profile's server that differs from the one in your home, or that your home
+  no longer has. toly only adds servers to a profile, so edits and removals in
+  your home do not reach it;
+- a server name that the CLIs' own configs (`~/.claude.json`,
+  `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, the agy and opencode
+  files) start differently, by command and arguments or URL. Only file names are
+  shown, since arguments can hold tokens.
+
+It warns about each
 [older account](safety.md#older-accounts), so `--strict` fails while one
 exists. It exits non-zero on errors; with `--strict`, on warnings too. It does
 not probe providers.
