@@ -1,8 +1,10 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::account_candidates;
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
+use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::ProviderKind;
+use toly_core::{AccountId, ProviderKind};
 use toly_store::{AppConfig, TelemetryMetric};
 
 /// A user-editable `config.toml` setting.
@@ -383,6 +385,17 @@ enum ConfigAction {
         /// New value.
         value: String,
     },
+    /// Bring each profile's MCP servers in line with your home's: replace those your home
+    /// defines differently and add those it has. Servers only a profile has are kept.
+    /// Prints the changes; pass --apply to write them.
+    Sync {
+        /// Write the changes (the previous file is kept as *.toly-sync-backup).
+        #[arg(long)]
+        apply: bool,
+        /// Only this account.
+        #[arg(long, add = ArgValueCandidates::new(account_candidates))]
+        account: Option<AccountId>,
+    },
 }
 
 impl Execute for Config {
@@ -396,6 +409,9 @@ impl Execute for Config {
                     locked.save_config()
                 })?;
                 writeln!(out, "{} = {}", key.key(), key.get(&app.config))?;
+            }
+            ConfigAction::Sync { apply, account } => {
+                crate::ops::mcp_sync::sync(app, apply, account.as_ref(), out)?;
             }
         }
         Ok(())

@@ -136,6 +136,11 @@ impl ActiveSessions {
         })
     }
 
+    /// The account these sessions belong to.
+    pub const fn account_id(&self) -> &AccountId {
+        &self.account_id
+    }
+
     /// Returns the live sessions of every account in `state`, configured or not.
     pub fn in_state(state: &mut RuntimeState) -> Vec<Self> {
         state.statuses.iter_mut().filter_map(Self::prune).collect()

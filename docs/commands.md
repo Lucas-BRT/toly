@@ -206,6 +206,17 @@ Prints wrapper functions and completion code to standard output.
 | `toly config ls` | List settings grouped by section. |
 | `toly config get <KEY>` | Print one. |
 | `toly config set <KEY> <VALUE>` | Change one. |
+| `toly config sync [--apply] [--account <ID>]` | Bring profiles' MCP servers in line with your home (see below). |
+
+`toly config sync` fixes what `toly doctor` reports as MCP drift. toly only
+adds MCP servers to a profile when it starts one, so a server you edit in your
+home keeps its old definition in existing profiles. For each profile, sync
+replaces a server your home defines differently and adds one the profile lacks.
+**A server only the profile has is kept**: it may have been added inside a
+session; delete it in the profile file if you no longer want it. Without
+`--apply` it only prints the changes. With it, each rewritten file is first
+copied next to itself as `*.toly-sync-backup`, and accounts with a running
+`toly run` session are skipped, since the running CLI may write the same file.
 
 Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
 Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
@@ -304,7 +315,7 @@ profiles, and warns about MCP servers that drifted:
 
 - a profile's server that differs from the one in your home, or that your home
   no longer has. toly only adds servers to a profile, so edits and removals in
-  your home do not reach it;
+  your home do not reach it; [`toly config sync`](#config) fixes the first;
 - a server name that the CLIs' own configs (`~/.claude.json`,
   `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, the agy and opencode
   files) start differently, by command and arguments or URL. Only file names are

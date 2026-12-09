@@ -773,3 +773,56 @@ fn doctor_reports_mcp_drift_between_profile_host_and_clis() {
     assert!(out.contains("MCP server 'gone' is in "), "{out}");
     assert!(!out.contains("secret-token"), "{out}");
 }
+
+/// #194: `config sync` prints the plan, writes only with `--apply`, keeps profile-only servers.
+#[test]
+fn config_sync_updates_profile_mcp_servers_only_with_apply() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.copilot/mcp-config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    fs::write(
+        &host,
+        r#"{"mcpServers":{"mem":{"command":"/bin/sh"},"new":{"command":"n"}}}"#,
+    )
+    .unwrap();
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "copilot", "cp-main", "--no-login", "--binary", &mock]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/cp-main/mcp-config.json");
+    let mine = r#"{"mcpServers":{"mem":{"command":"mise"},"own":{"command":"o"}}}"#;
+    fs::write(&profile, mine).unwrap();
+
+    let plan = env.run_ok(&["config", "sync"]);
+    for line in [
+        "update  mem",
+        "add     new",
+        "keep    own",
+        "Nothing written",
+    ] {
+        assert!(plan.contains(line), "missing {line:?}:\n{plan}");
+    }
+    assert_eq!(fs::read_to_string(&profile).unwrap(), mine);
+
+    let applied = env.run_ok(&["config", "sync", "--apply", "--account", "cp-main"]);
+    assert!(applied.contains("Updated 1 file(s)"), "{applied}");
+    let synced: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(
+        synced,
+        serde_json::json!({"mcpServers":{
+            "mem":{"command":"/bin/sh"},"new":{"command":"n"},"own":{"command":"o"}
+        }})
+    );
+    assert_eq!(
+        fs::read_to_string(profile.with_file_name("mcp-config.json.toly-sync-backup")).unwrap(),
+        mine
+    );
+    let again = env.run_ok(&["config", "sync"]);
+    assert!(again.contains("keep    own"), "{again}");
+    assert!(again.contains("already have"), "{again}");
+
+    let unknown = env.run_cli(&["config", "sync", "--account", "nope"]);
+    assert!(!unknown.status.success());
+}

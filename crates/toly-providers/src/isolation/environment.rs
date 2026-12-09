@@ -263,6 +263,11 @@ impl ProfileEnvironment {
         }
     }
 
+    /// Holds the profile's lock, the one [`Self::prepare`] takes, until the file is dropped.
+    pub(crate) fn lock(&self) -> Result<std::fs::File, ProviderError> {
+        acquire_profile_lock(&self.profile_dir.join(PROFILE_LOCK_FILE))
+    }
+
     /// Ensures the profile directory exists, reconciles shared symlinks, seeds missing configs,
     /// and merges shared non-auth JSON keys under an exclusive per-profile lock.
     ///
