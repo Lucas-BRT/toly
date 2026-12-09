@@ -331,6 +331,36 @@ fn rm_purge_deletes_profile_and_doctor_warns_on_orphans() {
     assert!(!doctor.contains("purge-me"), "{doctor}");
 }
 
+/// #200: a profile file shadowing agy's shared `mcp_config.json` is linked, and doctor
+/// names the backup it leaves.
+#[cfg(unix)]
+#[test]
+fn run_links_shadowed_agy_mcp_config_and_doctor_names_the_backup() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.gemini/config/mcp_config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    fs::write(&host, r#"{"mcpServers":{"host":{}}}"#).unwrap();
+    let mock = env.write_mock_script("mock-agy.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "agy", "agy-main", "--no-login", "--binary", &mock]);
+    let own = env
+        .dir
+        .path()
+        .join("data/toly/profiles/agy/agy-main/home/.gemini/config/mcp_config.json");
+    let _ = fs::remove_file(&own);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, r#"{"mcpServers":{"stale":{}}}"#).unwrap();
+
+    env.run_ok(&["run", "agy-main"]);
+
+    assert_eq!(fs::read_link(&own).unwrap(), host);
+    let doctor = env.run_ok(&["doctor"]);
+    assert!(
+        doctor.contains("moved an existing entry aside")
+            && doctor.contains("mcp_config.json.toly-backup"),
+        "{doctor}"
+    );
+}
+
 #[test]
 fn ls_accepts_legacy_locked_probe_error_from_older_state_json() {
     let env = TestEnv::new();
