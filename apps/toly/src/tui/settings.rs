@@ -70,6 +70,7 @@ pub(crate) struct Preferences {
     pub(crate) refresh: RefreshSettings,
     pub(crate) statusline: StatuslineSettings,
     pub(crate) update_check: bool,
+    pub(crate) mcp_sync: bool,
     pub(crate) update_channel: UpdateChannel,
     pub(crate) telemetry_share: bool,
     /// Real-world per-`<provider>/<model>` observations loaded from `telemetry.json`.
@@ -105,6 +106,7 @@ impl Preferences {
             refresh: config.refresh,
             statusline: config.effective_statusline(),
             update_check: config.update_check,
+            mcp_sync: config.mcp_sync,
             update_channel: config.update_channel,
             telemetry_share: config.telemetry_share,
             observed_models: BTreeMap::new(),
@@ -287,6 +289,7 @@ pub(crate) enum PreferenceChange {
     StatuslineMetricStyle(TelemetryMetric, StatuslineTelemetryStyle),
     StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
+    McpSync(bool),
     UpdateChannel(UpdateChannel),
     TelemetryShare(bool),
 }
@@ -407,6 +410,7 @@ impl PreferenceChange {
                 config.statusline.providers.set(provider, enabled);
             }
             Self::UpdateCheck(check) => config.update_check = check,
+            Self::McpSync(sync) => config.mcp_sync = sync,
             Self::UpdateChannel(channel) => config.update_channel = channel,
             Self::TelemetryShare(share) => config.telemetry_share = share,
         }
@@ -490,6 +494,7 @@ pub(in crate::tui) enum Tab {
     Quota,
     Autocompact,
     Routing,
+    Profiles,
     Privacy,
     Updates,
     Background,
@@ -497,12 +502,13 @@ pub(in crate::tui) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Interface,
         Self::Statusline,
         Self::Quota,
         Self::Autocompact,
         Self::Routing,
+        Self::Profiles,
         Self::Privacy,
         Self::Updates,
         Self::Background,
@@ -516,6 +522,7 @@ impl Tab {
             Self::Quota => "Quota checks",
             Self::Autocompact => "Autocompact",
             Self::Routing => "Routing",
+            Self::Profiles => "Profiles",
             Self::Privacy => "Privacy",
             Self::Updates => "Updates",
             Self::Background => "Background",
@@ -554,6 +561,7 @@ impl Tab {
                 Setting::AutocompactActionsRow,
             ],
             Self::Routing => vec![Setting::DefaultPolicy, Setting::RoutingOpenRow],
+            Self::Profiles => vec![Setting::McpSync],
             Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
             Self::Updates => vec![
                 Setting::UpdatesActionsRow,
@@ -681,6 +689,7 @@ pub(super) enum Setting {
     RoutingOpenRow,
     TelemetryShare,
     PrivacyActionsRow,
+    McpSync,
 }
 
 /// A value a setting can take, and whether it is the one in force.
@@ -747,6 +756,7 @@ impl Setting {
             Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
             Self::DefaultPolicy | Self::RoutingOpenRow => "DEFAULT POLICY",
             Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
+            Self::McpSync => "MCP SERVERS",
             Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
             Self::ProviderUpdatesRow => "PROVIDER CLIS",
             Self::BackgroundTimerInterval | Self::BackgroundTimerRow => "PROBE TIMER",
@@ -798,6 +808,7 @@ impl Setting {
                 | Self::TelemetryPanel
                 | Self::UpdateCheck
                 | Self::TelemetryShare
+                | Self::McpSync
         )
     }
 
@@ -816,6 +827,7 @@ impl Setting {
             Self::TelemetryPanel => Some(now.telemetry_panel),
             Self::UpdateCheck => Some(now.update_check),
             Self::TelemetryShare => Some(now.telemetry_share),
+            Self::McpSync => Some(now.mcp_sync),
             _ => None,
         }
     }
@@ -898,6 +910,7 @@ impl Setting {
             Self::UpdateCheck => "Check for updates".to_owned(),
             Self::UpdateChannel => "Release channel".to_owned(),
             Self::TelemetryShare => "Share quota telemetry".to_owned(),
+            Self::McpSync => "Sync from your home".to_owned(),
         }
     }
 
@@ -1061,6 +1074,9 @@ impl Setting {
                 }
             },
             Self::UpdateCheck => "Check for newer toly releases in the background once per day.",
+            Self::McpSync => {
+                "Before each run, profiles take your home's MCP servers. Servers only a profile has are kept."
+            }
             Self::UpdateChannel => {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
@@ -1194,6 +1210,7 @@ impl Setting {
             | Self::StatuslineCompactSavings
             | Self::StatuslineCompactBreakEven => statusline_choices(self, now),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
+            Self::McpSync => switch(now.mcp_sync, PreferenceChange::McpSync),
             Self::UpdateChannel => choice_list(
                 &[UpdateChannel::Stable, UpdateChannel::Preview],
                 now.update_channel,

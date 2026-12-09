@@ -2,10 +2,12 @@
 //!
 //! Profiles get MCP servers from the real home through an add-only merge, so an edit or a
 //! removal on the host never reaches them (#194). And each CLI keeps its own MCP file, so the
-//! same server can run one way in one CLI and another way in the next (#202). Both are only
-//! reported here; nothing is changed.
+//! same server can run one way in one CLI and another way in the next (#202).
+//! [`profile_drift`] and [`host_conflicts`] only report; [`sync_profile`] brings a profile's
+//! servers in line with the real home, keeping the ones only the profile has.
 
-use crate::isolation::ProfileEnvironment;
+use crate::error::ProviderError;
+use crate::isolation::{ProfileEnvironment, write_bytes_atomic};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -55,6 +57,34 @@ pub struct ProfileDrift {
     /// How it differs.
     pub kind: ProfileDriftKind,
 }
+
+/// What [`sync_profile`] does, or would do, with one MCP server of a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncAction {
+    /// The profile's definition is replaced by the real home's.
+    Update,
+    /// The real home has it and the profile does not: it is added.
+    Add,
+    /// Only the profile has it: it stays, since it may have been added on purpose.
+    Keep,
+}
+
+/// One MCP server that [`sync_profile`] touches or keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncChange {
+    /// Server name.
+    pub server: String,
+    /// The profile file holding it.
+    pub profile_file: PathBuf,
+    /// The real-home file it comes from.
+    pub host_file: PathBuf,
+    /// What is done with it.
+    pub action: SyncAction,
+}
+
+/// Suffix of the copy [`sync_profile`] keeps of a profile file before rewriting it. Unlike
+/// the mirror's `.toly-backup`, it is replaced by the next sync rather than reported.
+pub const SYNC_BACKUP_SUFFIX: &str = ".toly-sync-backup";
 
 /// One MCP server name that the real-home files of the CLIs define in more than one way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +199,170 @@ pub fn host_conflicts(real_home: &Path) -> Vec<HostConflict> {
             groups: launches.into_values().collect(),
         })
         .collect()
+}
+
+/// Brings the MCP servers of `env`'s profile in line with the real home files they are merged
+/// from: a server the host defines differently is replaced, one the profile lacks is added,
+/// and one only the profile has is kept. With `apply` false nothing is written. A rewritten
+/// file is first copied next to itself with [`SYNC_BACKUP_SUFFIX`]. Linked files, and merges
+/// that share nothing between accounts, are left alone, as in [`profile_drift`].
+///
+/// # Errors
+///
+/// Returns [`ProviderError`] if the profile lock, the backup, or the write fails.
+pub fn sync_profile(
+    env: &ProfileEnvironment,
+    real_home: &Path,
+    apply: bool,
+) -> Result<Vec<SyncChange>, ProviderError> {
+    let mut changes = Vec::new();
+    if !env.share_between_accounts.enabled || !env.profile_dir.is_dir() {
+        return Ok(changes);
+    }
+    let _lock = env.lock()?;
+    let state_root = env.state_root();
+    for merge in &env.json_merges {
+        let host_file = real_home.join(RelativeLink::declared(merge.source_rel));
+        let profile_file = state_root.join(RelativeLink::declared(merge.dest_rel));
+        let (Some(host), Some(mut own)) = (read_json(&host_file), read_regular_json(&profile_file))
+        else {
+            continue;
+        };
+        let before = changes.len();
+        for &key in merge.keys {
+            if !JSON_MCP_KEYS.contains(&key) || !env.share_between_accounts.allows_key(key) {
+                continue;
+            }
+            let theirs = json_servers(&host, key);
+            let mine = json_servers(&own, key);
+            let nested = key == "mcp" && (is_nested(&host) || is_nested(&own));
+            for (server, action) in plan(&theirs, &mine) {
+                if action != SyncAction::Keep
+                    && let Some(container) = json_container(&mut own, key, nested)
+                {
+                    container.insert(server.clone(), theirs[&server].clone());
+                }
+                changes.push(SyncChange {
+                    server,
+                    profile_file: profile_file.clone(),
+                    host_file: host_file.clone(),
+                    action,
+                });
+            }
+        }
+        if apply && writes(&changes[before..]) {
+            let body = serde_json::to_vec_pretty(&own).map_err(|error| ProviderError::Io {
+                path: profile_file.clone(),
+                source: error.into(),
+            })?;
+            replace_with_backup(&profile_file, &body)?;
+        }
+    }
+    for merge in &env.toml_merges {
+        if !merge.keys.contains(&TOML_MCP_KEY)
+            || !env.share_between_accounts.allows_key(TOML_MCP_KEY)
+        {
+            continue;
+        }
+        let host_file = real_home.join(RelativeLink::declared(merge.source_rel));
+        let profile_file = state_root.join(RelativeLink::declared(merge.dest_rel));
+        let (Some(host), Some(mut own)) = (read_toml(&host_file), read_regular_toml(&profile_file))
+        else {
+            continue;
+        };
+        let theirs = toml_servers(&host);
+        let before = changes.len();
+        for (server, action) in plan(&theirs, &toml_servers(&own)) {
+            if action != SyncAction::Keep
+                && let toml::Value::Table(container) = own
+                    .entry(TOML_MCP_KEY)
+                    .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            {
+                container.insert(server.clone(), theirs[&server].clone());
+            }
+            changes.push(SyncChange {
+                server,
+                profile_file: profile_file.clone(),
+                host_file: host_file.clone(),
+                action,
+            });
+        }
+        if apply && writes(&changes[before..]) {
+            let body = toml::to_string_pretty(&own).map_err(|error| ProviderError::Io {
+                path: profile_file.clone(),
+                source: std::io::Error::other(error),
+            })?;
+            replace_with_backup(&profile_file, body.as_bytes())?;
+        }
+    }
+    Ok(changes)
+}
+
+/// What a sync does with each server, by name: the host's servers first, then the profile's own.
+fn plan<V: PartialEq>(
+    theirs: &BTreeMap<String, V>,
+    mine: &BTreeMap<String, V>,
+) -> Vec<(String, SyncAction)> {
+    let mut plan = Vec::new();
+    for (server, value) in theirs {
+        match mine.get(server) {
+            Some(own) if own == value => {}
+            Some(_) => plan.push((server.clone(), SyncAction::Update)),
+            None => plan.push((server.clone(), SyncAction::Add)),
+        }
+    }
+    for server in mine.keys().filter(|server| !theirs.contains_key(*server)) {
+        plan.push((server.clone(), SyncAction::Keep));
+    }
+    plan
+}
+
+fn writes(changes: &[SyncChange]) -> bool {
+    changes
+        .iter()
+        .any(|change| change.action != SyncAction::Keep)
+}
+
+/// Whether a settings file keeps its `mcp` servers under `mcp.servers` (`opencode` v2).
+fn is_nested(settings: &Value) -> bool {
+    settings
+        .get("mcp")
+        .and_then(|mcp| mcp.get(NESTED_SERVERS_KEY))
+        .is_some_and(Value::is_object)
+}
+
+/// The object that holds the servers under `key`, created when missing. `None` when a value
+/// on the way is not an object, which is then left alone.
+fn json_container<'v>(
+    settings: &'v mut Value,
+    key: &str,
+    nested: bool,
+) -> Option<&'v mut serde_json::Map<String, Value>> {
+    let mut container = settings
+        .as_object_mut()?
+        .entry(key)
+        .or_insert_with(|| Value::Object(serde_json::Map::new()))
+        .as_object_mut()?;
+    if nested {
+        container = container
+            .entry(NESTED_SERVERS_KEY)
+            .or_insert_with(|| Value::Object(serde_json::Map::new()))
+            .as_object_mut()?;
+    }
+    Some(container)
+}
+
+/// Copies `path` next to itself with [`SYNC_BACKUP_SUFFIX`], then replaces it with `body`.
+fn replace_with_backup(path: &Path, body: &[u8]) -> Result<(), ProviderError> {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(SYNC_BACKUP_SUFFIX);
+    let backup = PathBuf::from(backup);
+    let current = fs::read(path).map_err(|source| ProviderError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    write_bytes_atomic(&backup, &current)?;
+    write_bytes_atomic(path, body)
 }
 
 fn compare<V: PartialEq>(
@@ -391,6 +585,98 @@ mod tests {
         account.share_between_accounts.enabled = false;
         let env = AgyAdapter.build_environment(&account, profiles.path());
         assert_eq!(profile_drift(&env, home.path()), []);
+    }
+
+    #[test]
+    fn sync_updates_and_adds_keeps_profile_only_servers_and_backs_up() {
+        let home = TempDir::new().expect("home");
+        let profiles = TempDir::new().expect("profiles");
+        let env = OpencodeAdapter.build_environment(
+            &account("opencode-main", ProviderKind::Opencode),
+            profiles.path(),
+        );
+        write(
+            home.path(),
+            ".config/opencode/opencode.json",
+            r#"{"mcp":{"servers":{"edited":{"command":["new"]},"added":{"command":["b"]}}}}"#,
+        );
+        let mine = r#"{"theme":"x","mcp":{"servers":{"edited":{"command":["old"]},"own":{"command":["o"]}}}}"#;
+        let file = env.state_root().join(".config/opencode/opencode.json");
+        write(&env.state_root(), ".config/opencode/opencode.json", mine);
+
+        let planned = sync_profile(&env, home.path(), false).expect("plan");
+        let actions: Vec<_> = planned
+            .iter()
+            .map(|c| (c.server.as_str(), c.action))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("added", SyncAction::Add),
+                ("edited", SyncAction::Update),
+                ("own", SyncAction::Keep)
+            ]
+        );
+        assert_eq!(fs::read_to_string(&file).expect("unchanged"), mine);
+
+        assert_eq!(
+            sync_profile(&env, home.path(), true).expect("apply"),
+            planned
+        );
+        let synced: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("synced")).expect("json");
+        assert_eq!(
+            synced,
+            serde_json::json!({"theme":"x","mcp":{"servers":{
+                "edited":{"command":["new"]},"added":{"command":["b"]},"own":{"command":["o"]}
+            }}})
+        );
+        let backup = file.with_file_name(format!("opencode.json{SYNC_BACKUP_SUFFIX}"));
+        assert_eq!(fs::read_to_string(backup).expect("backup"), mine);
+        assert_eq!(
+            profile_drift(&env, home.path()).len(),
+            1,
+            "only `own` is left"
+        );
+    }
+
+    #[test]
+    fn sync_rewrites_codex_toml_servers_and_leaves_a_file_with_only_kept_servers() {
+        let home = TempDir::new().expect("home");
+        let profiles = TempDir::new().expect("profiles");
+        let env = CodexAdapter
+            .build_environment(&account("codex-main", ProviderKind::Codex), profiles.path());
+        write(
+            home.path(),
+            ".codex/config.toml",
+            "[mcp_servers.mem]\ncommand = \"/bin/sh\"\n",
+        );
+        write(
+            &env.state_root(),
+            "config.toml",
+            "model = \"m\"\n[mcp_servers.mem]\ncommand = \"mise\"\n",
+        );
+
+        sync_profile(&env, home.path(), true).expect("apply");
+
+        let synced = read_toml(&env.state_root().join("config.toml")).expect("toml");
+        assert_eq!(
+            synced["mcp_servers"]["mem"]["command"].as_str(),
+            Some("/bin/sh")
+        );
+        assert_eq!(synced["model"].as_str(), Some("m"));
+
+        let only_own = "[mcp_servers.own]\ncommand = \"o\"\n";
+        write(&env.state_root(), "config.toml", only_own);
+        write(home.path(), ".codex/config.toml", "model = \"m\"\n");
+        let kept = sync_profile(&env, home.path(), true).expect("apply");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].action, SyncAction::Keep);
+        assert_eq!(
+            fs::read_to_string(env.state_root().join("config.toml")).expect("kept"),
+            only_own,
+            "nothing to write, so the file is not rewritten"
+        );
     }
 
     /// #202: `ai-memory` updated for claude and codex, stale for copilot and opencode.

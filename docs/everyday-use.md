@@ -288,10 +288,16 @@ use across periods:
 
 ### Settings
 
-Press `5` (or `/settings`) to open Settings. The left column lists nine
+Press `5` (or `/settings`) to open Settings. The left column lists ten
 categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
-`Routing`, `Privacy`, `Updates`, `Background`, `Advanced`); the right column
-shows grouped items with the selected item's description below a divider.
+`Routing`, `Profiles`, `Privacy`, `Updates`, `Background`, `Advanced`); the
+right column shows grouped items with the selected item's description below a
+divider.
+
+- **Profiles → Sync from your home** (on by default): before each run, a
+  profile takes your home's MCP server definitions, keeping servers only the
+  profile has. Same as `toly config set mcp-sync`; see
+  [`toly config sync`](commands.md#config).
 
 - **Autocompact** renders an inline cost-per-turn vs. context-size chart right
   below the policy controls (marking where compaction saves cost, or reporting
