@@ -118,7 +118,7 @@ impl Interface {
             } else {
                 Screen::Home
             },
-            tab_focus: false,
+            tab_focus: !options.first_run,
             welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),

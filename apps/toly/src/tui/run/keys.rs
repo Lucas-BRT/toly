@@ -454,7 +454,9 @@ impl Interface {
             KeyCode::Left | KeyCode::Char('h') => {
                 self.open_tab(self.active_tab().step(false), true)
             }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter | KeyCode::Tab => {
+            // Space activates the tab like Enter: passed on, it would toggle the first
+            // account in Accounts while the focus still looks like the tab bar's.
+            KeyCode::Down | KeyCode::Char('j' | ' ') | KeyCode::Enter | KeyCode::Tab => {
                 self.tab_focus = false;
                 Step::Stay
             }
@@ -464,7 +466,9 @@ impl Interface {
                 self.home.open_palette();
                 Step::Stay
             }
-            KeyCode::Char('?') => {
+            KeyCode::Char('k') => Step::Stay,
+            // Help and screen shortcuts such as `o` or `r` keep working from the tab bar.
+            KeyCode::Char(_) => {
                 self.tab_focus = false;
                 self.dispatch_screen_key(code, modifiers, shown, elapsed)
             }
@@ -485,7 +489,7 @@ impl Interface {
             && let Some(tab) = MainTab::from_digit(ch)
             && (self.tab_focus || self.accepts_tab_digits())
         {
-            return self.open_tab(tab, false);
+            return self.open_tab(tab, true);
         }
         if self.tab_focus && self.screen != Screen::Welcome {
             return self.on_tab_bar_key(code, modifiers, shown, elapsed);
