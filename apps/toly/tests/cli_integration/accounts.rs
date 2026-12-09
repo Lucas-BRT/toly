@@ -826,3 +826,40 @@ fn config_sync_updates_profile_mcp_servers_only_with_apply() {
     let unknown = env.run_cli(&["config", "sync", "--account", "nope"]);
     assert!(!unknown.status.success());
 }
+
+/// #194: `toly run` syncs MCP servers by default; `mcp-sync off` keeps the old add-only merge.
+#[test]
+fn run_syncs_profile_mcp_servers_unless_mcp_sync_is_off() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.copilot/mcp-config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "copilot", "cp-main", "--no-login", "--binary", &mock]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/cp-main/mcp-config.json");
+    let stale = r#"{"mcpServers":{"mem":{"command":"mise"},"own":{"command":"o"}}}"#;
+    fs::write(&host, r#"{"mcpServers":{"mem":{"command":"/bin/sh"}}}"#).unwrap();
+
+    assert_eq!(env.run_ok(&["config", "get", "mcp-sync"]).trim(), "on");
+    env.run_ok(&["config", "set", "mcp-sync", "off"]);
+    fs::write(&profile, stale).unwrap();
+    env.run_ok(&["run", "cp-main"]);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), stale);
+
+    env.run_ok(&["config", "set", "mcp-sync", "on"]);
+    let run = env.run_cli(&["run", "cp-main"]);
+    assert!(run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("updated MCP server 'mem' in 'cp-main'"),
+        "{stderr}"
+    );
+    let synced: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(
+        synced,
+        serde_json::json!({"mcpServers":{"mem":{"command":"/bin/sh"},"own":{"command":"o"}}})
+    );
+}

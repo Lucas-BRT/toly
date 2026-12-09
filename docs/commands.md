@@ -208,10 +208,12 @@ Prints wrapper functions and completion code to standard output.
 | `toly config set <KEY> <VALUE>` | Change one. |
 | `toly config sync [--apply] [--account <ID>]` | Bring profiles' MCP servers in line with your home (see below). |
 
-`toly config sync` fixes what `toly doctor` reports as MCP drift. toly only
-adds MCP servers to a profile when it starts one, so a server you edit in your
-home keeps its old definition in existing profiles. For each profile, sync
-replaces a server your home defines differently and adds one the profile lacks.
+`toly config sync` fixes what `toly doctor` reports as MCP drift: a server you
+edit in your home keeps its old definition in existing profiles until it runs.
+For each profile, sync replaces a server your home defines differently and adds
+one the profile lacks. With `mcp-sync` on (the default), `toly run` does the
+same before launching, unless another session of that account is running, and
+prints each server it updates; turn it off to keep profile edits made by hand.
 **A server only the profile has is kept**: it may have been added inside a
 session; delete it in the profile file if you no longer want it. Without
 `--apply` it only prints the changes. With it, each rewritten file is first
@@ -228,6 +230,7 @@ Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
 | **General** | | | |
 | `default-policy` | `priority`, `most-quota`, `soonest-reset` | `most-quota` | Default account selection policy. |
 | `autocompact` | `native`, `observe`, `adaptive` | `native` | Autocompact and telemetry policy (see below). |
+| `mcp-sync` | `on` / `off` | `on` | Before `toly run`, bring the profile's MCP servers in line with your home (see `toly config sync`). |
 | `update-check` | `on` / `off` | `on` | Background release check and terminal update notice. |
 | `update-channel` | `stable`, `preview` (`dev`) | `stable` | Release channel checked and installed by `toly update` (`stable` from `main`, `preview` rolling builds from `develop`). |
 | `telemetry-share` | `on` / `off` | `off` | Opt-in sharing of anonymized numeric quota samples to the telemetry server. |

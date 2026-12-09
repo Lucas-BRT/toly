@@ -163,6 +163,31 @@ fn each_tab_shows_its_settings_and_their_values() {
     );
 }
 
+/// #194: MCP sync is on by default and toggles off from the Profiles tab.
+#[test]
+fn profiles_tab_shows_mcp_sync_on_by_default_and_toggles_it() {
+    let mut config = AppConfig::default();
+    let mut state = opened();
+    go_tab(&mut state, Tab::Profiles);
+    shows(
+        &state,
+        &[
+            "MCP SERVERS",
+            "> Sync from your home [x] on",
+            "Servers only a profile has are kept.",
+        ],
+    );
+
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+        panic!("expected inline bool toggle");
+    };
+    assert_eq!(change, PreferenceChange::McpSync(false));
+    change.apply(&mut config);
+    assert!(!config.mcp_sync);
+    state.show(Preferences::of(&config));
+    shows(&state, &["> Sync from your home [ ] off"]);
+}
+
 #[test]
 fn updates_and_background_tabs_show_maintenance_controls() {
     let mut state = opened();

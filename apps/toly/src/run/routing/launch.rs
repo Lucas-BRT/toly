@@ -9,7 +9,7 @@ use crate::run::observer::RunObserver;
 use crate::run::routing::handover::confirm_handover;
 use crate::run::routing::request::RunRequest;
 use crate::run::session::{
-    Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
+    ActiveSessions, Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
 };
 use crate::run::spawn::{AgentExit, RunOutcome, spawn_capturing_output, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
@@ -21,9 +21,10 @@ use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, ModelBucket,
     ProviderKind,
 };
+use toly_providers::mcp_drift::SyncAction;
 use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, FailedRun, LaunchRules, model_asked_for};
-use toly_store::ProjectConfig;
+use toly_store::{ProjectConfig, RuntimeState};
 use tracing::{debug, info, warn};
 
 /// Full result of one single-account launch attempt, for callers such as `toly task` that
@@ -482,12 +483,57 @@ impl App {
         if needs_auth && interactive {
             self.redirect_to_login(account, "account requires authentication")?;
         }
-        Ok(prepare_profile(
+        let env = prepare_profile(
             account,
             &self.paths.profiles_dir,
             &self.paths.home_dir,
             &Console,
-        )?)
+        )?;
+        if self.config.mcp_sync {
+            self.sync_mcp_servers(account, &env);
+        }
+        Ok(env)
+    }
+
+    /// Brings the profile's MCP servers in line with the real home, keeping the ones only the
+    /// profile has. Left for later while another session of the account runs, since its CLI
+    /// may write the same file. Never blocks the launch.
+    fn sync_mcp_servers(&self, account: &AccountConfig, env: &toly_providers::ProfileEnvironment) {
+        let others = RuntimeState::update_locked(&self.paths.state_file, |state| {
+            state
+                .statuses
+                .iter_mut()
+                .find(|status| status.account_id == account.id)
+                .and_then(ActiveSessions::prune)
+        })
+        .map(|(_, active)| active.is_some_and(|active| active.others_than_this_process()));
+        if !matches!(others, Ok(false)) {
+            debug!(account = %account.id, "MCP sync left for later: another session may be running");
+            return;
+        }
+        match toly_providers::mcp_drift::sync_profile(env, &self.paths.home_dir, true) {
+            Ok(changes) => {
+                for change in changes
+                    .iter()
+                    .filter(|change| change.action == SyncAction::Update)
+                {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "toly: updated MCP server '{}' in '{}' from '{}'",
+                        change.server,
+                        account.id,
+                        change.host_file.display()
+                    );
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "toly: MCP servers of '{}' not synced: {error}",
+                    account.id
+                );
+            }
+        }
     }
 
     fn redirect_to_login(&mut self, account: &AccountConfig, reason: &str) -> Result<()> {
