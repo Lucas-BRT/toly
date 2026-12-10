@@ -398,6 +398,16 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
     );
     assert!(env.dir.path().join("config/toly/config.toml").exists());
 
+    // A skill from toly's store, and one of the CLI's own that must survive the purge.
+    let skill = env.dir.path().join("hello");
+    fs::create_dir_all(&skill).expect("mkdir skill");
+    fs::write(skill.join("SKILL.md"), "hi").expect("write skill");
+    env.run_ok(&["skill", "add", skill.to_str().expect("utf-8")]);
+    let link = home.join(".claude/skills/hello");
+    assert!(link.symlink_metadata().is_ok());
+    let own = home.join(".claude/skills/mine");
+    fs::create_dir_all(&own).expect("mkdir own skill");
+
     let purge = env
         .command()
         .args(["uninstall", "--yes", "--purge"])
@@ -407,6 +417,11 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
     assert!(purge.status.success());
     assert!(!env.dir.path().join("config/toly").exists());
     assert!(!env.dir.path().join("data/toly").exists());
+    assert!(
+        link.symlink_metadata().is_err(),
+        "no link left pointing nowhere"
+    );
+    assert!(own.is_dir());
 }
 
 #[cfg(unix)]

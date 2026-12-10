@@ -320,6 +320,40 @@ toly mcp ls
 toly mcp rm docs
 ```
 
+## skill
+
+One store of skills for every CLI and account. A skill is a folder with a
+`SKILL.md`; toly keeps its copy in `~/.local/share/toly/skills/<name>/` and
+links it into each CLI's skills folder: `~/.claude/skills`, `~/.codex/skills`,
+`~/.gemini/config/skills` (agy), `~/.copilot/skills` and
+`~/.config/opencode/skills`. Profiles link those folders, so every account of
+the CLI sees it.
+
+| Command | Effect |
+| --- | --- |
+| `toly skill add <FOLDER-OR-GIT-URL> [--path <SUBDIR>]` | Copy a skill into the store and link it. |
+| `toly skill rm <NAME>` | Unlink it everywhere and delete toly's copy. |
+| `toly skill ls` | Table of skill × CLI. |
+
+`add` links into every CLI that has an account; `--provider <PROVIDER>`
+narrows it. A git URL is cloned (`--depth 1`); when its top has no
+`SKILL.md`, `--path` picks a skill below it, and the error lists the ones
+found. The name is the `name:` of `SKILL.md`'s front matter, or else the
+folder's name. Adding it again updates toly's copy in place. A skill a CLI's
+folder already has under that name is not toly's: it is left alone and the
+CLI is skipped. `rm --provider <PROVIDER>` only unlinks it from those CLIs and
+keeps the copy.
+
+`toly skill ls` marks each CLI `toly` (linked from the store), `own` (the
+CLI's own copy, left alone) or `-` (absent).
+
+```bash
+toly skill add ~/code/my-skill
+toly skill add https://github.com/example/skills --path skills/pdf
+toly skill ls
+toly skill rm pdf
+```
+
 ## telemetry
 
 `toly telemetry [sessions|history|report|overhead|calibrate] [--account <ID>] [--session <PREFIX>] [--group-by <DIM>] [--limit <N>] [--json]`
