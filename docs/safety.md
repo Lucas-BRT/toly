@@ -165,7 +165,7 @@ written through a link stays there.
 | `toly add <provider> <id>` | Login files left in a profile with the same provider and id. Only with `--replace-login`; otherwise it is refused. | No | No |
 | `toly import` | With `--replace-login`, a login left in a kept profile is written over; otherwise that CLI is skipped. With `--refresh`, the copies of registered accounts are written over. tayassu 0.6.1 writes over a kept login without the flag. | No | No |
 | `toly import --move-auth` | Certain files in your real home. | No | No |
-| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential, and the links `toly skill add` made in each CLI's skills folder. | Yes, unless `--yes` | `run` sessions only. tayassu 0.6.1: no. |
+| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential, the links `toly skill add` made in each CLI's skills folder, and the MCP servers in your home's files that run a `toly mcp add --secret` wrapper. | Yes, unless `--yes` | `run` sessions only. tayassu 0.6.1: no. |
 
 `import` and `uninstall` have `--dry-run`; use it first. Close all agents before
 removing accounts or purging.

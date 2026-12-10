@@ -306,7 +306,9 @@ configs store only the wrapper and the original command as its arguments. The
 file must be a regular file only you can read (`chmod 600`), and it is read
 fresh at each start, so rotating the token needs no new `add`. It works for
 local servers only; a remote server's headers stay in plain text. `toly mcp rm
-<NAME>` without `--provider` or `--account` also deletes the wrapper.
+<NAME>` without `--provider` or `--account` also deletes the wrapper, and
+`toly uninstall --purge` removes such servers from your home's files, since
+their wrapper goes with toly's data.
 
 `toly mcp ls` marks each account `ok` (as in your home), `differs` or
 `missing` (`toly mcp sync --apply` fixes it), `profile` (only in that profile)

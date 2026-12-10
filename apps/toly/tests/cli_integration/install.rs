@@ -407,6 +407,23 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
     assert!(link.symlink_metadata().is_ok());
     let own = home.join(".claude/skills/mine");
     fs::create_dir_all(&own).expect("mkdir own skill");
+    // A server run through a --secret wrapper would start a deleted command after the purge.
+    let token = env.dir.path().join("token");
+    fs::write(&token, "t").expect("write token");
+    fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .expect("chmod token");
+    let secret = format!("API_TOKEN={}", token.display());
+    env.run_ok(&["mcp", "add", "wrapped", "--secret", &secret, "--", "srv"]);
+    env.run_ok(&["mcp", "add", "plain", "--", "srv"]);
+    let dry = env
+        .command()
+        .args(["uninstall", "--dry-run", "--purge"])
+        .env("TOLY_UNINSTALL_BIN", &fake_bin)
+        .output()
+        .expect("dry purge");
+    let plan = String::from_utf8_lossy(&dry.stdout);
+    assert!(plan.contains("mcp: server 'wrapped'"), "{plan}");
+    assert!(!plan.contains("'plain'"), "{plan}");
 
     let purge = env
         .command()
@@ -422,6 +439,32 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
         "no link left pointing nowhere"
     );
     assert!(own.is_dir());
+    let claude = fs::read_to_string(home.join(".claude.json")).expect("read claude.json");
+    assert!(!claude.contains("\"wrapped\""), "{claude}");
+    assert!(
+        claude.contains("\"plain\""),
+        "a server of your own stays: {claude}"
+    );
+}
+
+/// `toly mcp ls | head` closing the pipe early ends quietly, not with "Broken pipe".
+#[cfg(unix)]
+#[test]
+fn a_reader_that_closes_the_pipe_early_is_not_an_error() {
+    let env = TestEnv::new();
+    let mut child = env
+        .command()
+        .args(["mcp", "ls"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn toly");
+    // Closed before toly writes a byte, so its first write fails.
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("wait toly");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("Broken pipe"), "{stderr}");
 }
 
 #[cfg(unix)]

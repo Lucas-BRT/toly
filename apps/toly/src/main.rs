@@ -45,6 +45,23 @@ const DUMB_TERMINAL: &str = "dumb";
 const DEFAULT_LOG_FILTER: &str = "off";
 
 fn main() -> Result<()> {
+    match run() {
+        // The reader went away, as `toly skill ls | head` does: nothing left to say.
+        Err(error) if is_broken_pipe(&error) => Ok(()),
+        other => other,
+    }
+}
+
+/// Whether `error` comes from writing to a pipe whose reader has closed it.
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io| io.kind() == io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn run() -> Result<()> {
     init_tracing();
     install_ctrlc_handler();
     CompleteEnv::with_factory(Cli::command)
