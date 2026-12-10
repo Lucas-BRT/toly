@@ -2,7 +2,7 @@ use crate::app::{App, Execute};
 use crate::integrations::shell::account_candidates;
 use crate::ops::mcp_secret::Secret;
 use anyhow::{Result, anyhow, bail};
-use clap::{Args, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use clap_complete::ArgValueCandidates;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -145,4 +145,25 @@ impl Execute for Mcp {
             }
         }
     }
+}
+
+/// `toly mcp` words typed elsewhere than the shell, such as the dashboard's Tools settings.
+#[derive(Debug, Parser)]
+#[command(name = "toly mcp", no_binary_name = true)]
+struct Words {
+    #[command(flatten)]
+    mcp: Mcp,
+}
+
+/// Runs `toly mcp <words>`, as if typed in the shell.
+pub(crate) fn run_words(app: &mut App, words: &[String], out: &mut dyn Write) -> Result<()> {
+    let parsed = Words::try_parse_from(words).map_err(|error| anyhow!(first_line(&error)))?;
+    parsed.mcp.execute(app, out)
+}
+
+/// The first line of a parse error, without clap's `error: ` prefix.
+pub(crate) fn first_line(error: &clap::Error) -> String {
+    let text = error.render().to_string();
+    let line = text.lines().next().unwrap_or_default();
+    line.strip_prefix("error: ").unwrap_or(line).to_owned()
 }

@@ -288,9 +288,10 @@ use across periods:
 
 ### Settings
 
-Press `5` (or `/settings`) to open Settings. The left column lists ten
+Press `5` (or `/settings`) to open Settings. The left column lists eleven
 categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
-`Routing`, `Profiles`, `Privacy`, `Updates`, `Background`, `Advanced`); the
+`Routing`, `Profiles`, `Tools`, `Privacy`, `Updates`, `Background`,
+`Advanced`); the
 right column shows grouped items with the selected item's description below a
 divider.
 
@@ -298,6 +299,15 @@ divider.
   profile takes your home's MCP server definitions, keeping servers only the
   profile has. Same as `toly config set mcp-sync`; see
   [`toly config sync`](commands.md#config).
+- **Tools** lists the MCP servers in your home's files and the skills in
+  toly's store, with a column for each CLI you have an account for. `←→`
+  picks a CLI and `space` turns the server or skill on or off there, in your
+  home's file and every profile, as [`toly mcp`](commands.md#mcp) and
+  [`toly skill`](commands.md#skill) do. A skill a CLI already has of its own
+  shows `own` and is left alone. `[ Add server… ]` and `[ Add skill… ]` take
+  what you would type after `toly mcp add` or `toly skill add` (for example
+  `mem --secret API_TOKEN=~/tok -- npx -y mem-server`); `[ Sync profiles ]`
+  runs `toly mcp sync --apply`.
 
 - **Autocompact** renders an inline cost-per-turn vs. context-size chart right
   below the policy controls (marking where compaction saves cost, or reporting

@@ -10,6 +10,8 @@ use crate::ops::autocompact::{
 use crate::ops::providers::ProviderUpdateTarget;
 use crate::ops::release::ReleaseCheck;
 use crate::ops::setup::{SetupOperation, SetupStatus, TIMER_INTERVAL_PRESETS};
+use crate::ops::tools::{ToolCell, ToolChange, ToolKind, ToolsView};
+use crate::tui::view::TextInput;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -495,6 +497,7 @@ pub(in crate::tui) enum Tab {
     Autocompact,
     Routing,
     Profiles,
+    Tools,
     Privacy,
     Updates,
     Background,
@@ -502,13 +505,14 @@ pub(in crate::tui) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Interface,
         Self::Statusline,
         Self::Quota,
         Self::Autocompact,
         Self::Routing,
         Self::Profiles,
+        Self::Tools,
         Self::Privacy,
         Self::Updates,
         Self::Background,
@@ -523,6 +527,7 @@ impl Tab {
             Self::Autocompact => "Autocompact",
             Self::Routing => "Routing",
             Self::Profiles => "Profiles",
+            Self::Tools => "Tools",
             Self::Privacy => "Privacy",
             Self::Updates => "Updates",
             Self::Background => "Background",
@@ -562,6 +567,8 @@ impl Tab {
             ],
             Self::Routing => vec![Setting::DefaultPolicy, Setting::RoutingOpenRow],
             Self::Profiles => vec![Setting::McpSync],
+            // The servers and skills follow from what is on disk: see `visible_settings`.
+            Self::Tools => vec![Setting::ToolsActionsRow],
             Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
             Self::Updates => vec![
                 Setting::UpdatesActionsRow,
@@ -690,6 +697,12 @@ pub(super) enum Setting {
     TelemetryShare,
     PrivacyActionsRow,
     McpSync,
+    /// `[ Add server… ]  [ Add skill… ]  [ Sync profiles ]`.
+    ToolsActionsRow,
+    /// One MCP server of [`ToolsView::servers`], a checkbox per CLI.
+    ToolServer(usize),
+    /// One skill of [`ToolsView::skills`], a checkbox per CLI.
+    ToolSkill(usize),
 }
 
 /// A value a setting can take, and whether it is the one in force.
@@ -756,7 +769,9 @@ impl Setting {
             Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
             Self::DefaultPolicy | Self::RoutingOpenRow => "DEFAULT POLICY",
             Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
-            Self::McpSync => "MCP SERVERS",
+            Self::McpSync | Self::ToolServer(_) => "MCP SERVERS",
+            Self::ToolsActionsRow => "TOOLS",
+            Self::ToolSkill(_) => "SKILLS",
             Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
             Self::ProviderUpdatesRow => "PROVIDER CLIS",
             Self::BackgroundTimerInterval | Self::BackgroundTimerRow => "PROBE TIMER",
@@ -858,7 +873,8 @@ impl Setting {
             | Self::ProviderUpdatesRow
             | Self::BackgroundTimerRow
             | Self::BackgroundShellRow
-            | Self::RoutingOpenRow => String::new(),
+            | Self::RoutingOpenRow
+            | Self::ToolsActionsRow => String::new(),
             Self::BackgroundTimerInterval => "Timer interval".to_owned(),
             Self::AutocompactHideDefer => "Hide defer advice".to_owned(),
             Self::AutocompactProvider(provider) | Self::Interval(provider) => {
@@ -911,6 +927,8 @@ impl Setting {
             Self::UpdateChannel => "Release channel".to_owned(),
             Self::TelemetryShare => "Share quota telemetry".to_owned(),
             Self::McpSync => "Sync from your home".to_owned(),
+            Self::ToolServer(_) => "MCP server".to_owned(),
+            Self::ToolSkill(_) => "Skill".to_owned(),
         }
     }
 
@@ -1077,6 +1095,15 @@ impl Setting {
             Self::McpSync => {
                 "Before each run, profiles take your home's MCP servers. Servers only a profile has are kept."
             }
+            Self::ToolsActionsRow => {
+                "Add takes what follows `toly mcp add` or `toly skill add`. Sync gives every profile your home's servers."
+            }
+            Self::ToolServer(_) => {
+                "In each CLI's file in your home and its profiles. ←→ picks a CLI; space adds or removes it."
+            }
+            Self::ToolSkill(_) => {
+                "Linked from toly's store. ←→ picks a CLI; space links or unlinks. own: the CLI's own, left alone."
+            }
             Self::UpdateChannel => {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
             }
@@ -1155,7 +1182,10 @@ impl Setting {
             | Self::ModelWarmMargin
             | Self::ModelColdMargin
             | Self::ModelHorizon
-            | Self::ModelReset => Vec::new(),
+            | Self::ModelReset
+            | Self::ToolsActionsRow
+            | Self::ToolServer(_)
+            | Self::ToolSkill(_) => Vec::new(),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
                 ("full", AnimationSetting::Full),
@@ -1797,6 +1827,8 @@ pub(super) enum SettingsEffect {
     UpdateProviders,
     /// Apply a background probe timer or shell integration setup step.
     ApplySetup(SetupOperation),
+    /// Change an MCP server or skill from the Tools category.
+    Tool(ToolChange),
 }
 
 /// Inline calibration diff confirmation state (no modal).
@@ -1819,7 +1851,15 @@ pub(super) enum SettingsOverlay {
         confirm: bool,
     },
     Locked(LockedSelector),
+    /// The words after `toly mcp add` or `toly skill add`, being typed.
+    ToolInput {
+        kind: ToolKind,
+        input: TextInput,
+    },
 }
+
+/// Buttons of the Tools category's first row.
+const TOOL_BUTTONS: usize = 3;
 
 /// Page step when scrolling the calibration preview modal.
 const CALIBRATION_PREVIEW_PAGE: usize = 6;
@@ -1839,6 +1879,8 @@ pub(super) struct SettingsState {
     maintenance: MaintenanceInfo,
     overlay: SettingsOverlay,
     notice: Option<String>,
+    /// MCP servers and skills × CLI, for the Tools category.
+    tools: ToolsView,
 }
 
 /// The place one step from `at` among `count`, wrapping around.
@@ -1895,8 +1937,84 @@ impl SettingsState {
         self.preferences = Some(preferences);
     }
 
+    /// Replaces what the Tools category shows, keeping the cursor inside it.
+    pub(in crate::tui) fn set_tools(&mut self, tools: ToolsView) {
+        self.tools = tools;
+        if self.tab == Tab::Tools {
+            self.line = self
+                .line
+                .min(self.visible_settings().len().saturating_sub(1));
+        }
+    }
+
     pub(super) fn visible_settings(&self) -> Vec<Setting> {
+        if self.tab == Tab::Tools {
+            let mut rows = vec![Setting::ToolsActionsRow];
+            rows.extend((0..self.tools.servers.len()).map(Setting::ToolServer));
+            rows.extend((0..self.tools.skills.len()).map(Setting::ToolSkill));
+            return rows;
+        }
         self.tab.lines(self.preferences.as_ref())
+    }
+
+    /// The server or skill row behind `setting`, if it is one.
+    fn tool_row(&self, setting: Setting) -> Option<(ToolKind, &crate::ops::tools::ToolRow)> {
+        match setting {
+            Setting::ToolServer(at) => Some((ToolKind::Server, self.tools.servers.get(at)?)),
+            Setting::ToolSkill(at) => Some((ToolKind::Skill, self.tools.skills.get(at)?)),
+            _ => None,
+        }
+    }
+
+    /// Space on a server or skill row: turns it on or off for the focused CLI.
+    fn toggle_tool(&mut self, setting: Setting) -> SettingsEffect {
+        let Some((kind, row)) = self.tool_row(setting) else {
+            return SettingsEffect::None;
+        };
+        let Some(&provider) = self.tools.providers.get(self.sub_cursor) else {
+            return SettingsEffect::None;
+        };
+        let name = row.name.clone();
+        match row.cells.get(self.sub_cursor) {
+            Some(ToolCell::Own) => {
+                self.notice = Some(format!(
+                    "{provider} has its own '{name}'; toly leaves it alone."
+                ));
+                SettingsEffect::None
+            }
+            Some(cell) => SettingsEffect::Tool(ToolChange::Toggle {
+                kind,
+                name,
+                provider,
+                on: *cell == ToolCell::Off,
+            }),
+            None => SettingsEffect::None,
+        }
+    }
+
+    /// Keys while typing the words of an Add.
+    fn handle_tool_input_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> SettingsEffect {
+        let SettingsOverlay::ToolInput { kind, input } = &mut self.overlay else {
+            return SettingsEffect::None;
+        };
+        match code {
+            KeyCode::Esc => {
+                self.overlay = SettingsOverlay::None;
+                SettingsEffect::None
+            }
+            KeyCode::Enter => {
+                let change = ToolChange::Add {
+                    kind: *kind,
+                    words: input.as_str().to_owned(),
+                };
+                self.overlay = SettingsOverlay::None;
+                SettingsEffect::Tool(change)
+            }
+            _ => {
+                input.handle_key(code, modifiers);
+                SettingsEffect::None
+            }
+        }
     }
 
     const fn is_model_setting(setting: Setting) -> bool {
@@ -2167,6 +2285,9 @@ impl SettingsState {
                 return self.handle_update_confirm_key(code);
             }
             SettingsOverlay::Locked(_) => return self.handle_locked_key(code),
+            SettingsOverlay::ToolInput { .. } => {
+                return self.handle_tool_input_key(code, modifiers);
+            }
             SettingsOverlay::None => {}
         }
         if code == KeyCode::Char('q') {
@@ -2250,6 +2371,20 @@ impl SettingsState {
         match setting {
             Setting::StatuslineProvidersRow => {
                 let last = STATUSLINE_PROVIDERS.len().saturating_sub(1);
+                if forward {
+                    self.sub_cursor = (self.sub_cursor + 1).min(last);
+                } else if self.sub_cursor > 0 {
+                    self.sub_cursor -= 1;
+                } else {
+                    self.pane = SettingsPane::Categories;
+                }
+            }
+            Setting::ToolServer(_) | Setting::ToolSkill(_) | Setting::ToolsActionsRow => {
+                let last = if setting == Setting::ToolsActionsRow {
+                    TOOL_BUTTONS - 1
+                } else {
+                    self.tools.providers.len().saturating_sub(1)
+                };
                 if forward {
                     self.sub_cursor = (self.sub_cursor + 1).min(last);
                 } else if self.sub_cursor > 0 {
@@ -2346,6 +2481,24 @@ impl SettingsState {
         };
         self.notice = None;
         match setting {
+            Setting::ToolsActionsRow => {
+                return match self.sub_cursor {
+                    0 | 1 => {
+                        let kind = if self.sub_cursor == 0 {
+                            ToolKind::Server
+                        } else {
+                            ToolKind::Skill
+                        };
+                        self.overlay = SettingsOverlay::ToolInput {
+                            kind,
+                            input: TextInput::default(),
+                        };
+                        SettingsEffect::None
+                    }
+                    _ => SettingsEffect::Tool(ToolChange::Sync),
+                };
+            }
+            Setting::ToolServer(_) | Setting::ToolSkill(_) => return self.toggle_tool(setting),
             Setting::AutocompactActionsRow
             | Setting::PrivacyActionsRow
             | Setting::RoutingOpenRow

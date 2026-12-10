@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use toly_core::ProviderKind;
 use toly_providers::skills::skills_dir;
 
@@ -139,13 +139,23 @@ fn fetch(source: &str, path: Option<&Path>, store: &Path) -> Result<(PathBuf, St
 
 fn fetch_into(source: &str, path: Option<&Path>, clone: &Path, staging: &Path) -> Result<String> {
     let (top, top_name) = if is_git(source) {
-        let status = Command::new("git")
-            .args(["clone", "--quiet", "--depth", "1", "--", source])
+        // Never asks for a password: the dashboard owns the terminal, and so may a script.
+        let mut git = Command::new("git");
+        git.args(["clone", "--quiet", "--depth", "1", "--", source])
             .arg(clone)
-            .status()
-            .context("failed to run git")?;
-        if !status.success() {
-            bail!("git could not clone {source}");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null());
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            git.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
+        let output = git.output().context("failed to run git")?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let reason = said.lines().rev().find(|line| !line.trim().is_empty());
+            bail!(
+                "git could not clone {source}{}",
+                reason.map_or_else(String::new, |line| format!(": {}", line.trim()))
+            );
         }
         let repo = source
             .trim_end_matches('/')
@@ -268,6 +278,12 @@ pub(crate) fn add(
     }
     let store = store(app)?;
     fs::create_dir_all(&store).with_context(|| format!("failed to create {}", store.display()))?;
+    let local = crate::ops::expand_home(Path::new(source), &app.paths.home_dir);
+    let source = if is_git(source) {
+        source
+    } else {
+        local.to_str().unwrap_or(source)
+    };
     let (staging, name) = fetch(source, path, &store)?;
     let ours = store.join(&name);
     let previous = store.join(format!(".previous-{name}"));
@@ -285,13 +301,24 @@ pub(crate) fn add(
         if replaced { "updated" } else { "stored" },
         in_home(&ours, &app.paths.home_dir)
     )?;
+    link_into(app, &name, &ours, &providers, out)
+}
+
+/// Links toly's copy of skill `name` into `providers`' skills folders.
+fn link_into(
+    app: &App,
+    name: &str,
+    ours: &Path,
+    providers: &[ProviderKind],
+    out: &mut dyn Write,
+) -> Result<()> {
     let home = &app.paths.home_dir;
     // A new folder reaches profiles prepared before it only when they next run.
     let mut created = Vec::new();
-    for provider in providers {
+    for &provider in providers {
         let dir = skills_dir(home, provider);
-        let link = dir.join(&name);
-        match entry(&link, &ours) {
+        let link = dir.join(name);
+        match entry(&link, ours) {
             Entry::Toly => {}
             Entry::Own => writeln!(
                 out,
@@ -305,7 +332,7 @@ pub(crate) fn add(
                 fs::create_dir_all(&dir)
                     .with_context(|| format!("failed to create {}", dir.display()))?;
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&ours, &link)
+                std::os::unix::fs::symlink(ours, &link)
                     .with_context(|| format!("failed to link {}", link.display()))?;
                 writeln!(out, "linked   {name} in {}", in_home(&link, home))?;
             }
@@ -321,6 +348,60 @@ pub(crate) fn add(
     }
     writeln!(out, "Running sessions may need a restart to see it.")?;
     Ok(())
+}
+
+/// Links a skill already in toly's store into `provider`'s skills folder.
+pub(crate) fn link(
+    app: &App,
+    name: &str,
+    provider: ProviderKind,
+    out: &mut dyn Write,
+) -> Result<()> {
+    check_name(name)?;
+    let ours = store(app)?.join(name);
+    if !ours.is_dir() {
+        bail!("no skill '{name}' in toly's store");
+    }
+    link_into(app, name, &ours, &[provider], out)
+}
+
+/// The skills in toly's store, and what each CLI of `providers` has under each name.
+pub(crate) fn stored(
+    app: &App,
+    providers: &[ProviderKind],
+) -> Result<Vec<(String, Vec<Presence>)>> {
+    let store = store(app)?;
+    Ok(names_in(&store)
+        .into_iter()
+        .map(|name| {
+            let ours = store.join(&name);
+            let cells = providers
+                .iter()
+                .map(|provider| {
+                    match entry(
+                        &skills_dir(&app.paths.home_dir, *provider).join(&name),
+                        &ours,
+                    ) {
+                        Entry::Toly => Presence::Linked,
+                        Entry::Own => Presence::Own,
+                        Entry::Absent => Presence::Absent,
+                    }
+                })
+                .collect();
+            (name, cells)
+        })
+        .collect())
+}
+
+/// What a CLI's skills folder has under a name of toly's store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// A link to toly's copy.
+    Linked,
+    /// The CLI's own skill, which toly leaves alone.
+    Own,
+    /// Nothing.
+    Absent,
 }
 
 /// `toly skill rm`: unlinks the skill from `providers` (every CLI by default) and, without

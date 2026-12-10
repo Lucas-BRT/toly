@@ -166,6 +166,52 @@ fn toml_entry(server: &McpServer) -> toml::Value {
     toml::Value::Table(table)
 }
 
+/// The server an entry of `provider`'s file describes, as [`host_servers`] gives it: the
+/// opposite of how toly writes one. `None` for a shape toly does not know.
+#[must_use]
+pub fn server_from_entry(provider: ProviderKind, entry: &Value) -> Option<McpServer> {
+    let strings = |value: &Value| -> BTreeMap<String, String> {
+        value.as_object().map_or_default(|map| {
+            map.iter()
+                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                .collect()
+        })
+    };
+    if let Some(url) = entry["url"].as_str() {
+        let headers = if provider == ProviderKind::Codex {
+            &entry["http_headers"]
+        } else {
+            &entry["headers"]
+        };
+        return Some(McpServer::Http {
+            url: url.to_owned(),
+            headers: strings(headers),
+        });
+    }
+    let words = |value: &Value| -> Option<Vec<String>> {
+        value
+            .as_array()?
+            .iter()
+            .map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (command, args, env) = if provider == ProviderKind::Opencode {
+        let mut words = words(&entry["command"])?.into_iter();
+        (
+            words.next()?,
+            words.collect(),
+            strings(&entry["environment"]),
+        )
+    } else {
+        (
+            entry["command"].as_str()?.to_owned(),
+            words(&entry["args"]).unwrap_or_default(),
+            strings(&entry["env"]),
+        )
+    };
+    Some(McpServer::Stdio { command, args, env })
+}
+
 /// Writes `server` as `name` in `provider`'s file in the real home, or removes `name` when
 /// `server` is `None`. A missing file is created only to add. Returns whether it changed.
 ///
@@ -361,6 +407,47 @@ mod tests {
     use crate::adapter::{AgyAdapter, ClaudeAdapter, ProviderAdapter};
     use tempfile::TempDir;
     use toly_core::AccountConfig;
+
+    /// Every entry toly writes reads back as the server it came from, in every provider.
+    #[test]
+    fn entries_read_back_as_the_server_they_came_from() {
+        let servers = [
+            McpServer::Stdio {
+                command: "/bin/mem".to_owned(),
+                args: vec!["--fast".to_owned()],
+                env: BTreeMap::from([("LEVEL".to_owned(), "1".to_owned())]),
+            },
+            McpServer::Stdio {
+                command: "npx".to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+            },
+            McpServer::Http {
+                url: "https://x.test/mcp".to_owned(),
+                headers: BTreeMap::from([("X-Key".to_owned(), "v".to_owned())]),
+            },
+        ];
+        for provider in [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Agy,
+            ProviderKind::Copilot,
+            ProviderKind::Opencode,
+        ] {
+            for server in &servers {
+                let entry = if provider == ProviderKind::Codex {
+                    serde_json::to_value(toml_entry(server)).expect("toml as json")
+                } else {
+                    json_entry(provider, server)
+                };
+                assert_eq!(
+                    server_from_entry(provider, &entry).as_ref(),
+                    Some(server),
+                    "{provider}"
+                );
+            }
+        }
+    }
 
     const ALL: [ProviderKind; 5] = [
         ProviderKind::Claude,

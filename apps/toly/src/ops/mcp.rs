@@ -214,13 +214,26 @@ pub(crate) fn remove(
     check_name(name)?;
     let targets = targets(app, providers, accounts)?;
     let removed = apply(app, &targets, name, None, out)?;
-    // Other CLIs or profiles may still run the wrapper unless it went from everywhere.
-    let everywhere = providers.is_empty() && accounts.is_empty();
-    let wrapper = everywhere && mcp_secret::forget(app, name)?;
+    // The wrapper goes once no CLI or profile runs the server any more.
+    let wrapper = !defined_anywhere(app, name) && mcp_secret::forget(app, name)?;
     if removed == 0 && !wrapper {
         bail!("no MCP server '{name}' found");
     }
     Ok(())
+}
+
+/// Whether a home's file or a profile's own copy still defines server `name`.
+fn defined_anywhere(app: &App, name: &str) -> bool {
+    let home = &app.paths.home_dir;
+    PROVIDERS
+        .iter()
+        .any(|provider| host_servers(home, *provider).contains_key(name))
+        || app.config.accounts.iter().any(|account| {
+            let env = AdapterRegistry
+                .adapter_for(account.provider)
+                .build_environment(account, &app.paths.profiles_dir);
+            profile_servers(&env, account.provider).is_some_and(|own| own.contains_key(name))
+        })
 }
 
 /// What one account has of one server, as `toly mcp ls` shows it.
