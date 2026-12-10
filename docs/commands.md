@@ -283,7 +283,7 @@ One MCP server for every CLI and account, written in each CLI's own format:
 
 | Command | Effect |
 | --- | --- |
-| `toly mcp add <NAME> [-e KEY=VALUE]... -- <COMMAND> [ARGS]...` | Add or replace a local server. |
+| `toly mcp add <NAME> [-e KEY=VALUE]... [--secret KEY=FILE]... -- <COMMAND> [ARGS]...` | Add or replace a local server. |
 | `toly mcp add <NAME> --url <URL> [--header 'NAME: VALUE']...` | Add or replace a remote server. |
 | `toly mcp rm <NAME>` | Remove it. |
 | `toly mcp ls` | Table of server × account. |
@@ -299,12 +299,22 @@ its mode and is first copied next to itself as `*.toly-sync-backup`. Values
 given with `-e` and `--header` are stored in plain text in every file. Running
 sessions load the change when restarted.
 
+`--secret KEY=FILE` keeps a token out of every config: toly writes a small
+wrapper, `~/.local/share/toly/mcp/<NAME>` (mode 700), that reads the file into
+`KEY` each time the server starts and then runs the server's command. The
+configs store only the wrapper and the original command as its arguments. The
+file must be a regular file only you can read (`chmod 600`), and it is read
+fresh at each start, so rotating the token needs no new `add`. It works for
+local servers only; a remote server's headers stay in plain text. `toly mcp rm
+<NAME>` without `--provider` or `--account` also deletes the wrapper.
+
 `toly mcp ls` marks each account `ok` (as in your home), `differs` or
 `missing` (`toly mcp sync --apply` fixes it), `profile` (only in that profile)
 or `-` (not installed).
 
 ```bash
 toly mcp add dokploy -e DOKPLOY_TOOL_PRESET=deploy -- ~/.local/bin/dokploy-mcp
+toly mcp add mem --secret API_TOKEN=$HOME/.config/mem/token -- npx -y mem-server
 toly mcp add docs --url https://example.com/mcp --header 'Authorization: Bearer …'
 toly mcp ls
 toly mcp rm docs

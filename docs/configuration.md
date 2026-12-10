@@ -238,6 +238,7 @@ Paths below use the default XDG locations.
 | `~/.local/state/toly/state.json` | Quota, cooldowns, running sessions, last account per directory. |
 | `~/.local/state/toly/update-check.json` | Cached release check. |
 | `~/.local/share/toly/profiles/<provider>/<id>/` | One profile per account, with its credentials. For `agy`, `opencode` and `custom`, the profile's home is its `home/` subdirectory. |
+| `~/.local/share/toly/mcp/<name>` | Wrapper of an MCP server added with `toly mcp add --secret`; holds the secret files' paths, not their contents. |
 | `.toly.toml` | Optional per-project settings. |
 | `~/.config/systemd/user/toly-probe.service` and `.timer` | Probe units, if installed. |
 | `~/.local/bin/toly` | Binary, when installed by the script. |

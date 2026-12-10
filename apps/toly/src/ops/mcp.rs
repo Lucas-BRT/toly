@@ -1,6 +1,7 @@
 //! `toly mcp`: one MCP server, written for every CLI and profile (#201).
 
 use crate::app::App;
+use crate::ops::mcp_secret::{self, Secret};
 use crate::run::session::ActiveSessions;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
@@ -177,13 +178,26 @@ pub(crate) fn add(
     app: &App,
     name: &str,
     server: &McpServer,
+    secrets: &[Secret],
     providers: &[ProviderKind],
     accounts: &[AccountId],
     out: &mut dyn Write,
 ) -> Result<()> {
     check_name(name)?;
     let targets = targets(app, providers, accounts)?;
-    if apply(app, &targets, name, Some(server), out)? == 0 {
+    let server = if secrets.is_empty() {
+        server.clone()
+    } else {
+        let wrapped = mcp_secret::install(app, name, secrets, server)?;
+        let keys: Vec<_> = secrets.iter().map(Secret::key).collect();
+        writeln!(
+            out,
+            "secrets  {} read from their files when '{name}' starts",
+            keys.join(", ")
+        )?;
+        wrapped
+    };
+    if apply(app, &targets, name, Some(&server), out)? == 0 {
         writeln!(out, "'{name}' was already installed as given everywhere.")?;
     }
     Ok(())
@@ -199,7 +213,11 @@ pub(crate) fn remove(
 ) -> Result<()> {
     check_name(name)?;
     let targets = targets(app, providers, accounts)?;
-    if apply(app, &targets, name, None, out)? == 0 {
+    let removed = apply(app, &targets, name, None, out)?;
+    // Other CLIs or profiles may still run the wrapper unless it went from everywhere.
+    let everywhere = providers.is_empty() && accounts.is_empty();
+    let wrapper = everywhere && mcp_secret::forget(app, name)?;
+    if removed == 0 && !wrapper {
         bail!("no MCP server '{name}' found");
     }
     Ok(())
