@@ -6,6 +6,7 @@ mod codex_daemon;
 pub mod error;
 pub mod isolation;
 pub mod mcp_drift;
+pub mod mcp_manage;
 pub mod migration;
 pub mod mirror;
 pub mod process;

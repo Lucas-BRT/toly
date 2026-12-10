@@ -863,3 +863,91 @@ fn run_syncs_profile_mcp_servers_unless_mcp_sync_is_off() {
         serde_json::json!({"mcpServers":{"mem":{"command":"/bin/sh"},"own":{"command":"o"}}})
     );
 }
+
+/// #201: `toly mcp` writes one server in every CLI's format, per account when asked.
+#[test]
+fn mcp_add_ls_rm_cover_home_files_and_profiles() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    for (provider, id) in [
+        ("claude", "claude-a"),
+        ("opencode", "oc-a"),
+        ("agy", "agy-a"),
+    ] {
+        env.run_ok(&["add", provider, id, "--no-login", "--binary", &mock]);
+    }
+    let json = |path: std::path::PathBuf| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    };
+
+    let added = env.run_ok(&[
+        "mcp", "add", "mem", "-e", "LEVEL=1", "--", "/bin/mem", "serve",
+    ]);
+    assert!(added.contains("added    mem in ~/.claude.json"), "{added}");
+    assert!(
+        !home.join(".codex/config.toml").exists(),
+        "no codex account"
+    );
+    assert_eq!(
+        json(home.join(".claude.json"))["mcpServers"]["mem"],
+        serde_json::json!({"type":"stdio","command":"/bin/mem","args":["serve"],"env":{"LEVEL":"1"}})
+    );
+    assert_eq!(
+        json(home.join(".config/opencode/opencode.json"))["mcp"]["servers"]["mem"]["command"],
+        serde_json::json!(["/bin/mem", "serve"])
+    );
+
+    let one = env.run_ok(&[
+        "mcp",
+        "add",
+        "docs",
+        "--url",
+        "https://example.test/mcp",
+        "--account",
+        "claude-a",
+        "--account",
+        "agy-a",
+    ]);
+    assert!(one.contains("added    docs in claude-a"), "{one}");
+    assert!(
+        one.contains("skipped  agy-a: its profile links ~/.gemini/config/mcp_config.json"),
+        "{one}"
+    );
+    assert!(
+        json(home.join(".claude.json"))["mcpServers"]
+            .get("docs")
+            .is_none()
+    );
+
+    let table = env.run_ok(&["mcp", "ls"]);
+    let row = |name: &str| {
+        table
+            .lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_default()
+            .split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row("SERVER"), ["claude-a", "oc-a", "agy-a"], "{table}");
+    assert_eq!(row("docs"), ["profile", "-", "-"], "{table}");
+    assert_eq!(row("mem"), ["ok", "ok", "ok"], "{table}");
+
+    let removed = env.run_ok(&["mcp", "rm", "mem"]);
+    assert!(removed.contains("removed  mem in claude-a"), "{removed}");
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-a/.claude.json");
+    assert!(json(profile)["mcpServers"].get("mem").is_none());
+    assert!(!env.run_cli(&["mcp", "rm", "mem"]).status.success());
+
+    for bad in [
+        &["mcp", "add", "bad name", "--", "x"][..],
+        &["mcp", "add", "nothing"],
+        &["mcp", "add", "h", "--header", "A: b", "--", "x"],
+    ] {
+        assert!(!env.run_cli(bad).status.success(), "{bad:?}");
+    }
+}

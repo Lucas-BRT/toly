@@ -20,6 +20,7 @@ lower case.
 | [`run`](#run), [`where`](#where), [`auto`](#auto), [`use`](#use) | Route and start agents. |
 | [`setup`](#setup), [`activate`](#activate) | Probe timer, completion and wrappers. |
 | [`config`](#config), [`cooldown`](#cooldown) | Settings and manual cooldowns. |
+| [`mcp`](#mcp) | Install MCP servers in every CLI and account. |
 | [`doctor`](#doctor) | Diagnose problems. |
 | [`update`](#update), [`providers update`](#providers-update), [`migrate`](#migrate), [`uninstall`](#uninstall) | Maintenance. |
 
@@ -272,6 +273,42 @@ readings for the same model, CLI version, and context window. User thresholds
 and already-loaded Codex sessions take precedence. Antigravity, Copilot CLI,
 and OpenCode use their native thresholds. `observe` records advice and leaves
 the provider configuration to the user.
+
+## mcp
+
+One MCP server for every CLI and account, written in each CLI's own format:
+`~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/config/mcp_config.json`
+(agy, linked into its profiles), `~/.copilot/mcp-config.json` and
+`~/.config/opencode/opencode.json` (`mcp.servers`).
+
+| Command | Effect |
+| --- | --- |
+| `toly mcp add <NAME> [-e KEY=VALUE]... -- <COMMAND> [ARGS]...` | Add or replace a local server. |
+| `toly mcp add <NAME> --url <URL> [--header 'NAME: VALUE']...` | Add or replace a remote server. |
+| `toly mcp rm <NAME>` | Remove it. |
+| `toly mcp ls` | Table of server × account. |
+| `toly mcp sync [--apply] [--account <ID>]` | Same as [`toly config sync`](#config). |
+
+`add` and `rm` write your home's file of every CLI that has an account, and
+each profile's own copy, so the change does not wait for the next run. A
+profile not prepared yet takes it when it first runs. Narrow it with
+`--provider <PROVIDER>` (only those CLIs' files and accounts) or
+`--account <ID>` (only those profiles, leaving your home's files alone; an agy
+profile links your home's file, so it is skipped). Each rewritten file keeps
+its mode and is first copied next to itself as `*.toly-sync-backup`. Values
+given with `-e` and `--header` are stored in plain text in every file. Running
+sessions load the change when restarted.
+
+`toly mcp ls` marks each account `ok` (as in your home), `differs` or
+`missing` (`toly mcp sync --apply` fixes it), `profile` (only in that profile)
+or `-` (not installed).
+
+```bash
+toly mcp add dokploy -e DOKPLOY_TOOL_PRESET=deploy -- ~/.local/bin/dokploy-mcp
+toly mcp add docs --url https://example.com/mcp --header 'Authorization: Bearer …'
+toly mcp ls
+toly mcp rm docs
+```
 
 ## telemetry
 
