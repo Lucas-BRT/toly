@@ -9,7 +9,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use toly_providers::mcp_manage::McpServer;
+use toly_core::ProviderKind;
+use toly_providers::mcp_manage::{McpServer, host_servers};
 
 /// Directory below toly's data directory holding the wrappers.
 const WRAPPER_DIR: &str = "mcp";
@@ -59,14 +60,19 @@ impl Secret {
     }
 }
 
-/// Where the wrapper of server `name` lives.
-fn wrapper_path(app: &App, name: &str) -> Result<PathBuf> {
+/// The folder of the wrappers.
+fn wrapper_dir(app: &App) -> Result<PathBuf> {
     let data = app
         .paths
         .profiles_dir
         .parent()
         .context("toly's data directory is unknown")?;
-    Ok(data.join(WRAPPER_DIR).join(name))
+    Ok(data.join(WRAPPER_DIR))
+}
+
+/// Where the wrapper of server `name` lives.
+fn wrapper_path(app: &App, name: &str) -> Result<PathBuf> {
+    Ok(wrapper_dir(app)?.join(name))
 }
 
 /// Checks each secret file, writes the wrapper of server `name`, and returns `server` run
@@ -117,6 +123,24 @@ pub(crate) fn forget(app: &App, name: &str) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).with_context(|| format!("failed to delete {}", wrapper.display())),
     }
+}
+
+/// Servers in your home's files that run one of toly's wrappers: deleting toly's data would
+/// leave them starting a command that is gone.
+pub(crate) fn wrapped_servers(app: &App) -> Result<Vec<(ProviderKind, String)>> {
+    let dir = wrapper_dir(app)?;
+    let mut found = Vec::new();
+    for provider in crate::ops::mcp::PROVIDERS {
+        for (name, entry) in host_servers(&app.paths.home_dir, provider) {
+            let command = entry["command"]
+                .as_str()
+                .or_else(|| entry["command"][0].as_str());
+            if command.is_some_and(|command| Path::new(command).parent() == Some(dir.as_path())) {
+                found.push((provider, name));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `file` as an absolute path, refused unless it is a regular file only its owner can read.

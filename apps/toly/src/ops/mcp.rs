@@ -16,7 +16,7 @@ use toly_providers::mcp_manage::{
 use toly_store::RuntimeState;
 
 /// Providers in the order their files are listed.
-const PROVIDERS: [ProviderKind; 5] = [
+pub(crate) const PROVIDERS: [ProviderKind; 5] = [
     ProviderKind::Claude,
     ProviderKind::Codex,
     ProviderKind::Agy,
