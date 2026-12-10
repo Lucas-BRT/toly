@@ -324,7 +324,7 @@ fn writes(changes: &[SyncChange]) -> bool {
 }
 
 /// Whether a settings file keeps its `mcp` servers under `mcp.servers` (`opencode` v2).
-fn is_nested(settings: &Value) -> bool {
+pub(crate) fn is_nested(settings: &Value) -> bool {
     settings
         .get("mcp")
         .and_then(|mcp| mcp.get(NESTED_SERVERS_KEY))
@@ -333,7 +333,7 @@ fn is_nested(settings: &Value) -> bool {
 
 /// The object that holds the servers under `key`, created when missing. `None` when a value
 /// on the way is not an object, which is then left alone.
-fn json_container<'v>(
+pub(crate) fn json_container<'v>(
     settings: &'v mut Value,
     key: &str,
     nested: bool,
@@ -352,17 +352,21 @@ fn json_container<'v>(
     Some(container)
 }
 
-/// Copies `path` next to itself with [`SYNC_BACKUP_SUFFIX`], then replaces it with `body`.
-fn replace_with_backup(path: &Path, body: &[u8]) -> Result<(), ProviderError> {
+/// Copies `path` next to itself with [`SYNC_BACKUP_SUFFIX`], then replaces it with `body`,
+/// keeping the file's mode (some CLIs' files are `644`, others `600`).
+pub(crate) fn replace_with_backup(path: &Path, body: &[u8]) -> Result<(), ProviderError> {
+    let io_error = |source| ProviderError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
     let mut backup = path.as_os_str().to_owned();
     backup.push(SYNC_BACKUP_SUFFIX);
     let backup = PathBuf::from(backup);
-    let current = fs::read(path).map_err(|source| ProviderError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let current = fs::read(path).map_err(io_error)?;
+    let permissions = fs::metadata(path).map_err(io_error)?.permissions();
     write_bytes_atomic(&backup, &current)?;
-    write_bytes_atomic(path, body)
+    write_bytes_atomic(path, body)?;
+    fs::set_permissions(path, permissions).map_err(io_error)
 }
 
 fn compare<V: PartialEq>(
@@ -390,7 +394,7 @@ fn compare<V: PartialEq>(
 /// The servers under `key` of a JSON settings file. For `mcp`, `opencode` v2 nests them
 /// under `servers`; otherwise only entries that look like a server count, since other CLIs
 /// use `mcp` for other settings.
-fn json_servers(settings: &Value, key: &str) -> BTreeMap<String, Value> {
+pub(crate) fn json_servers(settings: &Value, key: &str) -> BTreeMap<String, Value> {
     let Some(entries) = settings.get(key).and_then(Value::as_object) else {
         return BTreeMap::new();
     };
@@ -407,7 +411,7 @@ fn json_servers(settings: &Value, key: &str) -> BTreeMap<String, Value> {
     entries.clone().into_iter().collect()
 }
 
-fn toml_servers(table: &toml::Table) -> BTreeMap<String, toml::Value> {
+pub(crate) fn toml_servers(table: &toml::Table) -> BTreeMap<String, toml::Value> {
     table
         .get(TOML_MCP_KEY)
         .and_then(toml::Value::as_table)
@@ -465,25 +469,25 @@ fn toml_launch(server: &toml::Value) -> Option<Launch> {
     Some(Launch::Command { command, args })
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(path).ok()?)
         .ok()
         .filter(Value::is_object)
 }
 
 /// Like [`read_json`], but a link is not the profile's own file: it shows the host's.
-fn read_regular_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_regular_json(path: &Path) -> Option<Value> {
     path.symlink_metadata()
         .is_ok_and(|meta| meta.is_file())
         .then(|| read_json(path))
         .flatten()
 }
 
-fn read_toml(path: &Path) -> Option<toml::Table> {
+pub(crate) fn read_toml(path: &Path) -> Option<toml::Table> {
     toml::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
-fn read_regular_toml(path: &Path) -> Option<toml::Table> {
+pub(crate) fn read_regular_toml(path: &Path) -> Option<toml::Table> {
     path.symlink_metadata()
         .is_ok_and(|meta| meta.is_file())
         .then(|| read_toml(path))

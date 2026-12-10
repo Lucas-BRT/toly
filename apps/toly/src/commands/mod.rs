@@ -9,6 +9,7 @@ mod doctor;
 pub(crate) mod import;
 pub(crate) mod login;
 mod ls;
+mod mcp;
 mod migrate;
 mod probe;
 mod providers;
@@ -70,6 +71,8 @@ pub enum Command {
     Setup(setup::Setup),
     /// Read or write global settings.
     Config(config::Config),
+    /// Install MCP servers in every CLI and account (`add`, `rm`, `ls`, `sync`).
+    Mcp(mcp::Mcp),
     /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
     Activate(activate::Activate),
     /// Validate binaries, profiles and credential permissions.
@@ -139,6 +142,7 @@ impl Execute for Command {
             Self::Activate(c) => c.execute(app, out),
             Self::Setup(c) => c.execute(app, out),
             Self::Config(c) => c.execute(app, out),
+            Self::Mcp(c) => c.execute(app, out),
             Self::Update(c) => c.execute(app, out),
             Self::Providers(c) => c.execute(app, out),
             Self::Uninstall(c) => c.execute(app, out),
