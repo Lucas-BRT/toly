@@ -64,11 +64,17 @@ cd toly
 just install
 ```
 
-`just install` builds the branch you have checked out, installs it with Cargo into
-`~/.cargo/bin` (or `CARGO_INSTALL_ROOT`) and sets up shell completion. It needs
-[`just`](https://github.com/casey/just); without it, run
-`cargo install --locked --path apps/toly` and then `toly setup completion`.
-`toly update` will not replace a binary installed by Cargo.
+`just install` builds the branch you have checked out and installs it where the
+install script does, `~/.local/bin/toly` (or `TOLY_INSTALL_DIR`), then sets up
+shell completion. So `toly update` can still replace it later. A build of `main`
+or of a release tag is a stable build; a build of any other branch is a
+preview build, which `toly update` with `update-channel preview` compares with
+the rolling preview release by commit. Set `TOLY_RELEASE_CHANNEL` to choose.
+A copy that an earlier `just install` left in `~/.cargo/bin` is removed. It
+needs [`just`](https://github.com/casey/just); without it, run
+`cargo build --locked --release -p toly`, copy `target/release/toly` to
+`~/.local/bin`, and run `toly setup completion`. `toly update` will not replace
+a binary installed with `cargo install`.
 
 Run `just` alone to list every recipe. The ones for an installation are:
 
@@ -77,7 +83,7 @@ Run `just` alone to list every recipe. The ones for an installation are:
 | `just install` | Build and install, also over an earlier installation. |
 | `just update` | Pull the current branch, fast-forward only, and install it. |
 | `just uninstall-preview` | List what uninstalling would remove. |
-| `just uninstall` | Remove the binary, shell hooks, timer and Cargo's record, after a confirmation. Accounts and logins are kept. |
+| `just uninstall` | Remove the binary, shell hooks and timer (and a copy left in `~/.cargo/bin`), after a confirmation. Accounts and logins are kept. |
 | `just purge` | The same, and delete configuration, state, profiles and their logins, after a confirmation. |
 | `just shell-wrappers` | Turn on the [shell wrappers](advanced.md#shell-integration). |
 | `just probe-timer` | Install the systemd timer that probes in the background. |
