@@ -5,6 +5,7 @@ pub(crate) mod autocompact;
 pub(crate) mod import;
 pub(crate) mod login;
 pub(crate) mod mcp;
+pub(crate) mod mcp_secret;
 pub(crate) mod mcp_sync;
 pub(crate) mod providers;
 pub(crate) mod release;

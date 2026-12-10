@@ -1,5 +1,6 @@
 use crate::app::{App, Execute};
 use crate::integrations::shell::account_candidates;
+use crate::ops::mcp_secret::Secret;
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
@@ -21,6 +22,7 @@ enum McpAction {
     ///
     /// Local server: `toly mcp add mem -- npx -y mem-server`.
     /// Remote server: `toly mcp add docs --url https://example.com/mcp`.
+    /// Secret from a file: `toly mcp add mem --secret API_TOKEN=~/.config/mem/token -- mem-server`.
     Add(Add),
     /// Remove a server from your home's files and from every profile.
     Rm(Target),
@@ -56,6 +58,10 @@ struct Add {
     /// Environment variable for a local server, `KEY=VALUE` (repeatable). Stored in plain text.
     #[arg(short = 'e', long = "env", value_name = "KEY=VALUE")]
     env: Vec<String>,
+    /// Environment variable read from a file when the server starts, `KEY=FILE`
+    /// (repeatable). Only the file's path is stored; it must be readable by you alone.
+    #[arg(long = "secret", value_name = "KEY=FILE")]
+    secrets: Vec<String>,
     /// URL of a remote server, instead of a command.
     #[arg(long, conflicts_with = "command")]
     url: Option<String>,
@@ -114,11 +120,17 @@ impl Execute for Mcp {
         match self.action {
             McpAction::Add(add) => {
                 let server = add.server()?;
+                let secrets = add
+                    .secrets
+                    .iter()
+                    .map(|raw| Secret::parse(raw))
+                    .collect::<Result<Vec<_>>>()?;
                 let target = &add.target;
                 crate::ops::mcp::add(
                     app,
                     &target.name,
                     &server,
+                    &secrets,
                     &target.providers,
                     &target.accounts,
                     out,

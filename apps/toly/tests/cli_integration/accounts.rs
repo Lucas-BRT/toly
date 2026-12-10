@@ -951,3 +951,92 @@ fn mcp_add_ls_rm_cover_home_files_and_profiles() {
         assert!(!env.run_cli(bad).status.success(), "{bad:?}");
     }
 }
+
+/// #201 phase 2: `--secret` keeps the value out of every config; the wrapper hands it over.
+#[cfg(unix)]
+#[test]
+fn mcp_secret_reaches_the_server_through_the_wrapper_and_no_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "copilot", "cp-a", "--no-login", "--binary", &mock]);
+    let secret = env.dir.path().join("token");
+    fs::write(&secret, "s3cr3t\n").unwrap();
+    let secret_arg = format!("API_TOKEN={}", secret.display());
+
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+    let open = env.run_cli(&["mcp", "add", "mem", "--secret", &secret_arg, "--", "x"]);
+    assert!(!open.status.success());
+    assert!(String::from_utf8_lossy(&open.stderr).contains("chmod 600"));
+    assert!(!home.join(".claude.json").exists(), "nothing written");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let remote = [
+        "mcp",
+        "add",
+        "web",
+        "--url",
+        "https://x.test",
+        "--secret",
+        &secret_arg,
+    ];
+    assert!(!env.run_cli(&remote).status.success());
+
+    let out_file = env.dir.path().join("seen");
+    let script = format!(
+        r#"printf '%s %s' "$API_TOKEN" "$LEVEL" > '{}'"#,
+        out_file.display()
+    );
+    let added = env.run_ok(&[
+        "mcp",
+        "add",
+        "mem",
+        "--secret",
+        &secret_arg,
+        "-e",
+        "LEVEL=1",
+        "--",
+        "/bin/sh",
+        "-c",
+        &script,
+    ]);
+    assert!(
+        added.contains("secrets  API_TOKEN read from their files"),
+        "{added}"
+    );
+
+    for config in [
+        home.join(".claude.json"),
+        home.join(".copilot/mcp-config.json"),
+    ] {
+        assert!(
+            !fs::read_to_string(&config).unwrap().contains("s3cr3t"),
+            "{config:?}"
+        );
+    }
+    let claude: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+    let entry = &claude["mcpServers"]["mem"];
+    let wrapper = std::path::PathBuf::from(entry["command"].as_str().unwrap());
+    assert_eq!(wrapper, env.dir.path().join("data/toly/mcp/mem"));
+    assert_eq!(
+        fs::metadata(&wrapper).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let args: Vec<String> = serde_json::from_value(entry["args"].clone()).unwrap();
+    assert_eq!(args[..2], ["/bin/sh", "-c"]);
+
+    // Started the way the CLI would: the config's command, arguments and environment.
+    let status = std::process::Command::new(&wrapper)
+        .args(&args)
+        .env("LEVEL", entry["env"]["LEVEL"].as_str().unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(&out_file).unwrap(), "s3cr3t 1");
+
+    env.run_ok(&["mcp", "rm", "mem"]);
+    assert!(!wrapper.exists(), "rm everywhere deletes the wrapper");
+}
