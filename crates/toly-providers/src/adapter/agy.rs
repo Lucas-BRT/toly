@@ -105,6 +105,7 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
                 "allowNonWorkspaceAccess",
             ],
             containers: &[],
+            seed_only: &[],
             create_if_missing: true,
         },
         JsonKeyMerge {
@@ -112,6 +113,7 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
             dest_rel: ".gemini/settings.json",
             keys: &["mcpServers", "mcp", "hooks", "permissions", "tools"],
             containers: &[],
+            seed_only: &[],
             create_if_missing: true,
         },
     ],

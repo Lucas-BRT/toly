@@ -207,19 +207,34 @@ Prints wrapper functions and completion code to standard output.
 | `toly config ls` | List settings grouped by section. |
 | `toly config get <KEY>` | Print one. |
 | `toly config set <KEY> <VALUE>` | Change one. |
-| `toly config sync [--apply] [--account <ID>]` | Bring profiles' MCP servers in line with your home (see below). |
+| `toly config sync [--apply] [--account <ID>]` | Bring profiles' settings in line with your home (see below). |
 
-`toly config sync` fixes what `toly doctor` reports as MCP drift: a server you
-edit in your home keeps its old definition in existing profiles until it runs.
-For each profile, sync replaces a server your home defines differently and adds
-one the profile lacks. With `mcp-sync` on (the default), `toly run` does the
-same before launching, unless another session of that account is running, and
-prints each server it updates; turn it off to keep profile edits made by hand.
-**A server only the profile has is kept**: it may have been added inside a
-session; delete it in the profile file if you no longer want it. Without
-`--apply` it only prints the changes. With it, each rewritten file is first
-copied next to itself as `*.toly-sync-backup`, and accounts with a running
-`toly run` session are skipped, since the running CLI may write the same file.
+A profile starts from your home's settings: MCP servers, hooks, permissions,
+plugins and the like, the keys each CLI's adapter shares. `toly config sync`
+carries later changes in your home to existing profiles, **removals
+included**, without losing what a profile changed itself:
+
+- each profile remembers what your home had at its last sync
+  (`.toly-sync-base.json` in the profile, mode `600`);
+- a value the profile still has as it was then takes your home's new value,
+  or goes if your home removed it;
+- a value only the profile changed (a permission approved inside a session, a
+  model picked with `/model`) stays, shown as `keep`;
+- where both changed, objects and lists are merged entry by entry (a hook your
+  home removed goes, a permission the profile added stays); anything else
+  keeps the profile's value, shown as `keep … your home changed it too`.
+
+The first sync of a profile only records what your home has, except for MCP
+servers: a server your home defines differently replaces the profile's, and
+one the profile lacks is added. A server only the profile has is kept. The
+CLI's own state, such as `projects` in `~/.claude.json`, is never synced.
+
+With `config-sync` on (the default), `toly run` does the same before
+launching, unless another session of that account is running, and prints each
+setting it changes. Without `--apply`, `toly config sync` only prints the
+changes. With it, each rewritten file is first copied next to itself as
+`*.toly-sync-backup`, and accounts with a running `toly run` session are
+skipped, since the running CLI may write the same file.
 
 Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
 Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
@@ -231,7 +246,7 @@ Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
 | **General** | | | |
 | `default-policy` | `priority`, `most-quota`, `soonest-reset` | `most-quota` | Default account selection policy. |
 | `autocompact` | `native`, `observe`, `adaptive` | `native` | Autocompact and telemetry policy (see below). |
-| `mcp-sync` | `on` / `off` | `on` | Before `toly run`, bring the profile's MCP servers in line with your home (see `toly config sync`). |
+| `config-sync` (was `mcp-sync`) | `on` / `off` | `on` | Before `toly run`, bring the profile's settings in line with your home (see `toly config sync`). |
 | `update-check` | `on` / `off` | `on` | Background release check and terminal update notice. |
 | `update-channel` | `stable`, `preview` (`dev`) | `stable` | Release channel checked and installed by `toly update` (`stable` from `main`, `preview` rolling builds from `develop`). |
 | `telemetry-share` | `on` / `off` | `off` | Opt-in sharing of anonymized numeric quota samples to the telemetry server. |
@@ -400,8 +415,8 @@ users. It also reports entries moved aside by home mirroring and orphaned
 profiles, and warns about MCP servers that drifted:
 
 - a profile's server that differs from the one in your home, or that your home
-  no longer has. toly only adds servers to a profile, so edits and removals in
-  your home do not reach it; [`toly config sync`](#config) fixes the first;
+  does not have. [`toly config sync`](#config) brings your home's changes to
+  the profile; a server the profile added or changed itself stays;
 - a server name that the CLIs' own configs (`~/.claude.json`,
   `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, the agy and opencode
   files) start differently, by command and arguments or URL. Only file names are

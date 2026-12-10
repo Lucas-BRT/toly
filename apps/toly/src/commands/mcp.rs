@@ -141,7 +141,7 @@ impl Execute for Mcp {
             }
             McpAction::Ls => crate::ops::mcp::list(app, out),
             McpAction::Sync { apply, account } => {
-                crate::ops::mcp_sync::sync(app, apply, account.as_ref(), out)
+                crate::ops::config_sync::sync(app, apply, account.as_ref(), out)
             }
         }
     }

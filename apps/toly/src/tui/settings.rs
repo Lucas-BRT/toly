@@ -72,7 +72,7 @@ pub(crate) struct Preferences {
     pub(crate) refresh: RefreshSettings,
     pub(crate) statusline: StatuslineSettings,
     pub(crate) update_check: bool,
-    pub(crate) mcp_sync: bool,
+    pub(crate) config_sync: bool,
     pub(crate) update_channel: UpdateChannel,
     pub(crate) telemetry_share: bool,
     /// Real-world per-`<provider>/<model>` observations loaded from `telemetry.json`.
@@ -108,7 +108,7 @@ impl Preferences {
             refresh: config.refresh,
             statusline: config.effective_statusline(),
             update_check: config.update_check,
-            mcp_sync: config.mcp_sync,
+            config_sync: config.config_sync,
             update_channel: config.update_channel,
             telemetry_share: config.telemetry_share,
             observed_models: BTreeMap::new(),
@@ -291,7 +291,7 @@ pub(crate) enum PreferenceChange {
     StatuslineMetricStyle(TelemetryMetric, StatuslineTelemetryStyle),
     StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
-    McpSync(bool),
+    ConfigSync(bool),
     UpdateChannel(UpdateChannel),
     TelemetryShare(bool),
 }
@@ -412,7 +412,7 @@ impl PreferenceChange {
                 config.statusline.providers.set(provider, enabled);
             }
             Self::UpdateCheck(check) => config.update_check = check,
-            Self::McpSync(sync) => config.mcp_sync = sync,
+            Self::ConfigSync(sync) => config.config_sync = sync,
             Self::UpdateChannel(channel) => config.update_channel = channel,
             Self::TelemetryShare(share) => config.telemetry_share = share,
         }
@@ -566,7 +566,7 @@ impl Tab {
                 Setting::AutocompactActionsRow,
             ],
             Self::Routing => vec![Setting::DefaultPolicy, Setting::RoutingOpenRow],
-            Self::Profiles => vec![Setting::McpSync],
+            Self::Profiles => vec![Setting::ConfigSync],
             // The servers and skills follow from what is on disk: see `visible_settings`.
             Self::Tools => vec![Setting::ToolsActionsRow],
             Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
@@ -696,7 +696,7 @@ pub(super) enum Setting {
     RoutingOpenRow,
     TelemetryShare,
     PrivacyActionsRow,
-    McpSync,
+    ConfigSync,
     /// `[ Add server… ]  [ Add skill… ]  [ Sync profiles ]`.
     ToolsActionsRow,
     /// One MCP server of [`ToolsView::servers`], a checkbox per CLI.
@@ -769,7 +769,8 @@ impl Setting {
             Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
             Self::DefaultPolicy | Self::RoutingOpenRow => "DEFAULT POLICY",
             Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
-            Self::McpSync | Self::ToolServer(_) => "MCP SERVERS",
+            Self::ConfigSync => "SETTINGS",
+            Self::ToolServer(_) => "MCP SERVERS",
             Self::ToolsActionsRow => "TOOLS",
             Self::ToolSkill(_) => "SKILLS",
             Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
@@ -823,7 +824,7 @@ impl Setting {
                 | Self::TelemetryPanel
                 | Self::UpdateCheck
                 | Self::TelemetryShare
-                | Self::McpSync
+                | Self::ConfigSync
         )
     }
 
@@ -842,7 +843,7 @@ impl Setting {
             Self::TelemetryPanel => Some(now.telemetry_panel),
             Self::UpdateCheck => Some(now.update_check),
             Self::TelemetryShare => Some(now.telemetry_share),
-            Self::McpSync => Some(now.mcp_sync),
+            Self::ConfigSync => Some(now.config_sync),
             _ => None,
         }
     }
@@ -926,7 +927,7 @@ impl Setting {
             Self::UpdateCheck => "Check for updates".to_owned(),
             Self::UpdateChannel => "Release channel".to_owned(),
             Self::TelemetryShare => "Share quota telemetry".to_owned(),
-            Self::McpSync => "Sync from your home".to_owned(),
+            Self::ConfigSync => "Sync from your home".to_owned(),
             Self::ToolServer(_) => "MCP server".to_owned(),
             Self::ToolSkill(_) => "Skill".to_owned(),
         }
@@ -1092,8 +1093,8 @@ impl Setting {
                 }
             },
             Self::UpdateCheck => "Check for newer toly releases in the background once per day.",
-            Self::McpSync => {
-                "Before each run, profiles take your home's MCP servers. Servers only a profile has are kept."
+            Self::ConfigSync => {
+                "Before each run, profiles take your home's settings. What a profile changed itself is kept."
             }
             Self::ToolsActionsRow => {
                 "Add takes what follows `toly mcp add` or `toly skill add`. Sync gives every profile your home's servers."
@@ -1240,7 +1241,7 @@ impl Setting {
             | Self::StatuslineCompactSavings
             | Self::StatuslineCompactBreakEven => statusline_choices(self, now),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
-            Self::McpSync => switch(now.mcp_sync, PreferenceChange::McpSync),
+            Self::ConfigSync => switch(now.config_sync, PreferenceChange::ConfigSync),
             Self::UpdateChannel => choice_list(
                 &[UpdateChannel::Stable, UpdateChannel::Preview],
                 now.update_channel,

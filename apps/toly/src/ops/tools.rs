@@ -161,7 +161,7 @@ pub(crate) fn apply(app: &App, change: &ToolChange) -> Result<String> {
         } => crate::ops::skill::remove(app, name, &[*provider], &mut out)?,
         // The words go through the command line's parser, which only the dashboard reaches.
         ToolChange::Add { .. } => bail!("an Add is run by the dashboard"),
-        ToolChange::Sync => crate::ops::mcp_sync::sync(app, true, None, &mut out)?,
+        ToolChange::Sync => crate::ops::config_sync::sync(app, true, None, &mut out)?,
     }
     Ok(summary(&String::from_utf8_lossy(&out)))
 }

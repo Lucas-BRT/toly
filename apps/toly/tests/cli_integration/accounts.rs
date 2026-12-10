@@ -796,9 +796,9 @@ fn config_sync_updates_profile_mcp_servers_only_with_apply() {
 
     let plan = env.run_ok(&["config", "sync"]);
     for line in [
-        "update  mem",
-        "add     new",
-        "keep    own",
+        "update  mcpServers.mem",
+        "add     mcpServers.new",
+        "keep    mcpServers.own",
         "Nothing written",
     ] {
         assert!(plan.contains(line), "missing {line:?}:\n{plan}");
@@ -820,16 +820,17 @@ fn config_sync_updates_profile_mcp_servers_only_with_apply() {
         mine
     );
     let again = env.run_ok(&["config", "sync"]);
-    assert!(again.contains("keep    own"), "{again}");
-    assert!(again.contains("already have"), "{again}");
+    assert!(again.contains("keep    mcpServers.own"), "{again}");
+    assert!(again.contains("already match"), "{again}");
 
     let unknown = env.run_cli(&["config", "sync", "--account", "nope"]);
     assert!(!unknown.status.success());
 }
 
-/// #194: `toly run` syncs MCP servers by default; `mcp-sync off` keeps the old add-only merge.
+/// #194: `toly run` syncs settings by default; `config-sync off` keeps the old add-only merge.
+/// `mcp-sync`, the setting's former name, still works.
 #[test]
-fn run_syncs_profile_mcp_servers_unless_mcp_sync_is_off() {
+fn run_syncs_profile_settings_unless_config_sync_is_off() {
     let env = TestEnv::new();
     let host = env.dir.path().join("home/.copilot/mcp-config.json");
     fs::create_dir_all(host.parent().unwrap()).unwrap();
@@ -842,18 +843,19 @@ fn run_syncs_profile_mcp_servers_unless_mcp_sync_is_off() {
     let stale = r#"{"mcpServers":{"mem":{"command":"mise"},"own":{"command":"o"}}}"#;
     fs::write(&host, r#"{"mcpServers":{"mem":{"command":"/bin/sh"}}}"#).unwrap();
 
-    assert_eq!(env.run_ok(&["config", "get", "mcp-sync"]).trim(), "on");
+    assert_eq!(env.run_ok(&["config", "get", "config-sync"]).trim(), "on");
     env.run_ok(&["config", "set", "mcp-sync", "off"]);
+    assert_eq!(env.run_ok(&["config", "get", "config-sync"]).trim(), "off");
     fs::write(&profile, stale).unwrap();
     env.run_ok(&["run", "cp-main"]);
     assert_eq!(fs::read_to_string(&profile).unwrap(), stale);
 
-    env.run_ok(&["config", "set", "mcp-sync", "on"]);
+    env.run_ok(&["config", "set", "config-sync", "on"]);
     let run = env.run_cli(&["run", "cp-main"]);
     assert!(run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("updated MCP server 'mem' in 'cp-main'"),
+        stderr.contains("updated 'mcpServers.mem' in 'cp-main'"),
         "{stderr}"
     );
     let synced: serde_json::Value =
@@ -1220,4 +1222,64 @@ fn secret_files_and_skill_folders_take_a_leading_tilde() {
             .symlink_metadata()
             .is_ok()
     );
+}
+
+/// #194: a hook removed in your home leaves the profile at its next run, while a permission
+/// the profile approved itself stays. A `config.toml` still saying `mcp_sync` is understood.
+#[test]
+fn a_hook_removed_at_home_leaves_the_profile_and_its_own_permission_stays() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.claude/settings.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let hook = |command: &str| serde_json::json!({"matcher": "Edit", "hooks": [{"type": "command", "command": command}]});
+    let host_settings = |hooks: Vec<serde_json::Value>| {
+        serde_json::json!({"hooks": {"PostToolUse": hooks}, "permissions": {"allow": ["Bash(ls)"]}})
+            .to_string()
+    };
+    fs::write(&host, host_settings(vec![hook("lint"), hook("fmt")])).unwrap();
+    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    let config = env.dir.path().join("config/toly/config.toml");
+    // As an older toly wrote it.
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(text.contains("config_sync = true"), "{text}");
+    fs::write(
+        &config,
+        text.replace("config_sync = true", "mcp_sync = true"),
+    )
+    .unwrap();
+    // The first run prepares the profile and records what your home had.
+    env.run_ok(&["run", "claude-a"]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-a/settings.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap()
+    };
+    let mut own = read();
+    own["permissions"]["allow"]
+        .as_array_mut()
+        .unwrap()
+        .push("Bash(cargo test)".into());
+    fs::write(&profile, own.to_string()).unwrap();
+
+    fs::write(&host, host_settings(vec![hook("lint")])).unwrap();
+    let run = env.run_cli(&["run", "claude-a"]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("updated 'hooks.PostToolUse' in 'claude-a'"),
+        "{stderr}"
+    );
+    let synced = read();
+    assert_eq!(
+        synced["hooks"]["PostToolUse"],
+        serde_json::json!([hook("lint")])
+    );
+    assert_eq!(
+        synced["permissions"]["allow"],
+        serde_json::json!(["Bash(ls)", "Bash(cargo test)"])
+    );
+    let plan = env.run_ok(&["config", "sync"]);
+    assert!(plan.contains("keep    permissions.allow"), "{plan}");
 }

@@ -61,6 +61,7 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
         dest_rel: "mcp-config.json",
         keys: &["mcpServers"],
         containers: &[],
+        seed_only: &[],
         create_if_missing: true,
     }],
     seed_files: &[],

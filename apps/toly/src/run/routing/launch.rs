@@ -21,7 +21,7 @@ use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, ModelBucket,
     ProviderKind,
 };
-use toly_providers::mcp_drift::SyncAction;
+use toly_providers::config_sync::SyncAction;
 use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, FailedRun, LaunchRules, model_asked_for};
 use toly_store::{ProjectConfig, RuntimeState};
@@ -489,16 +489,16 @@ impl App {
             &self.paths.home_dir,
             &Console,
         )?;
-        if self.config.mcp_sync {
-            self.sync_mcp_servers(account, &env);
+        if self.config.config_sync {
+            self.sync_settings(account, &env);
         }
         Ok(env)
     }
 
-    /// Brings the profile's MCP servers in line with the real home, keeping the ones only the
-    /// profile has. Left for later while another session of the account runs, since its CLI
+    /// Brings the profile's settings in line with the real home, keeping what the profile
+    /// changed itself. Left for later while another session of the account runs, since its CLI
     /// may write the same file. Never blocks the launch.
-    fn sync_mcp_servers(&self, account: &AccountConfig, env: &toly_providers::ProfileEnvironment) {
+    fn sync_settings(&self, account: &AccountConfig, env: &toly_providers::ProfileEnvironment) {
         let others = RuntimeState::update_locked(&self.paths.state_file, |state| {
             state
                 .statuses
@@ -508,19 +508,21 @@ impl App {
         })
         .map(|(_, active)| active.is_some_and(|active| active.others_than_this_process()));
         if !matches!(others, Ok(false)) {
-            debug!(account = %account.id, "MCP sync left for later: another session may be running");
+            debug!(account = %account.id, "settings sync left for later: another session may be running");
             return;
         }
-        match toly_providers::mcp_drift::sync_profile(env, &self.paths.home_dir, true) {
+        match toly_providers::config_sync::sync_profile(env, &self.paths.home_dir, true) {
             Ok(changes) => {
-                for change in changes
-                    .iter()
-                    .filter(|change| change.action == SyncAction::Update)
-                {
+                for change in changes.iter().filter(|change| change.action.writes()) {
+                    let verb = match change.action {
+                        SyncAction::Add => "added",
+                        SyncAction::Remove => "removed",
+                        _ => "updated",
+                    };
                     let _ = writeln!(
                         io::stderr(),
-                        "toly: updated MCP server '{}' in '{}' from '{}'",
-                        change.server,
+                        "toly: {verb} '{}' in '{}' from '{}'",
+                        change.path,
                         account.id,
                         change.host_file.display()
                     );
@@ -529,7 +531,7 @@ impl App {
             Err(error) => {
                 let _ = writeln!(
                     io::stderr(),
-                    "toly: MCP servers of '{}' not synced: {error}",
+                    "toly: settings of '{}' not synced: {error}",
                     account.id
                 );
             }
