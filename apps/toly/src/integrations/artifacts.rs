@@ -396,3 +396,34 @@ impl ManagedArtifact for UserData {
         Ok(removed)
     }
 }
+
+/// Links `toly skill add` made in each CLI's skills folder, removed with the data they point
+/// into.
+pub struct SkillLinks;
+
+impl ManagedArtifact for SkillLinks {
+    fn label(&self) -> &'static str {
+        "skills"
+    }
+
+    fn install(&self, _app: &App) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
+        Ok(crate::ops::skill::links(app)?
+            .iter()
+            .map(|link| link.display().to_string())
+            .collect())
+    }
+
+    fn remove(&self, app: &App) -> Result<Vec<String>> {
+        let mut removed = Vec::new();
+        for link in crate::ops::skill::links(app)? {
+            fs::remove_file(&link)
+                .with_context(|| format!("failed to remove {}", link.display()))?;
+            removed.push(format!("removed {}", link.display()));
+        }
+        Ok(removed)
+    }
+}

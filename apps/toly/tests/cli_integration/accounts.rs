@@ -1040,3 +1040,123 @@ fn mcp_secret_reaches_the_server_through_the_wrapper_and_no_config() {
     env.run_ok(&["mcp", "rm", "mem"]);
     assert!(!wrapper.exists(), "rm everywhere deletes the wrapper");
 }
+
+/// #201 phase 3: one store of skills, linked into each CLI's folder; a CLI's own skill stays.
+#[cfg(unix)]
+#[test]
+fn skill_add_links_the_store_into_each_cli_and_rm_takes_it_back() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "codex", "codex-a", "--no-login", "--binary", &mock]);
+    // codex already has its own skill with that name; it must stay.
+    let own = home.join(".codex/skills/pdf-tools");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("SKILL.md"), "mine").unwrap();
+
+    let source = env.dir.path().join("src-folder");
+    fs::create_dir_all(source.join("scripts")).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: d\n---\nv1\n",
+    )
+    .unwrap();
+    fs::write(source.join("scripts/run.sh"), "echo").unwrap();
+    let no_skill = env.run_cli(&[
+        "skill",
+        "add",
+        env.dir.path().join("home").to_str().unwrap(),
+    ]);
+    assert!(String::from_utf8_lossy(&no_skill.stderr).contains("no SKILL.md"));
+
+    let added = env.run_ok(&["skill", "add", source.to_str().unwrap()]);
+    let stored = env.dir.path().join("data/toly/skills/pdf-tools");
+    assert!(stored.join("scripts/run.sh").is_file(), "{added}");
+    let link = home.join(".claude/skills/pdf-tools");
+    assert_eq!(fs::read_link(&link).unwrap(), stored);
+    assert!(added.contains("skipped  codex"), "{added}");
+    assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "mine");
+    assert!(!home.join(".copilot/skills").exists(), "no copilot account");
+
+    // Adding again updates the copy in place; the link keeps working.
+    fs::write(source.join("SKILL.md"), "---\nname: pdf-tools\n---\nv2\n").unwrap();
+    assert!(
+        env.run_ok(&["skill", "add", source.to_str().unwrap()])
+            .contains("updated")
+    );
+    assert!(
+        fs::read_to_string(link.join("SKILL.md"))
+            .unwrap()
+            .ends_with("v2\n")
+    );
+
+    let listed = env.run_ok(&["skill", "ls"]);
+    let row = listed
+        .lines()
+        .find(|line| line.starts_with("pdf-tools"))
+        .unwrap();
+    assert_eq!(
+        row.split_whitespace().collect::<Vec<_>>(),
+        ["pdf-tools", "toly", "own"]
+    );
+
+    env.run_ok(&["skill", "rm", "pdf-tools"]);
+    assert!(link.symlink_metadata().is_err() && !stored.exists());
+    assert!(
+        own.join("SKILL.md").is_file(),
+        "the CLI's own skill is left alone"
+    );
+    let gone = env.run_cli(&["skill", "rm", "pdf-tools"]);
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("codex's own skill"));
+}
+
+/// `toly skill add <git-url> --path`: a repository with several skills, one picked.
+#[cfg(unix)]
+#[test]
+fn skill_add_clones_a_repository_and_picks_a_skill_with_path() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    let repo = env.dir.path().join("repo");
+    for skill in ["pdf", "docx"] {
+        let dir = repo.join("skills").join(skill);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {skill}\n---\n")).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            .arg(&repo)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "skills"]);
+    let url = format!("file://{}", repo.display());
+
+    let top = env.run_cli(&["skill", "add", &url]);
+    let error = String::from_utf8_lossy(&top.stderr);
+    assert!(error.contains("--path: skills/docx, skills/pdf"), "{error}");
+
+    env.run_ok(&["skill", "add", &url, "--path", "skills/pdf"]);
+    let stored = env.dir.path().join("data/toly/skills/pdf");
+    assert!(stored.join("SKILL.md").is_file());
+    assert!(!stored.join(".git").exists());
+    assert_eq!(
+        fs::read_link(home.join(".claude/skills/pdf")).unwrap(),
+        stored
+    );
+    let store = fs::read_dir(env.dir.path().join("data/toly/skills")).unwrap();
+    assert_eq!(store.count(), 1, "no clone or staging folder left behind");
+    assert!(
+        !env.run_cli(&["skill", "add", &url, "--path", "../x"])
+            .status
+            .success()
+    );
+}

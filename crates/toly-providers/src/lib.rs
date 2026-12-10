@@ -13,6 +13,7 @@ pub mod process;
 mod process_scan;
 pub mod provider;
 mod session_util;
+pub mod skills;
 mod translation;
 
 pub use adapter::{

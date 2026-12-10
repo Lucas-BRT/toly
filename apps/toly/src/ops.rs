@@ -11,5 +11,6 @@ pub(crate) mod providers;
 pub(crate) mod release;
 pub(crate) mod sessions;
 pub(crate) mod setup;
+pub(crate) mod skill;
 pub(crate) mod telemetry;
 pub(crate) mod uninstall;
