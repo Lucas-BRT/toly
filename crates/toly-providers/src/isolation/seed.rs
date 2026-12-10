@@ -392,6 +392,7 @@ mod merge_tests {
                     dest_rel: DESTINATION,
                     keys: KEYS,
                     containers: CONTAINERS,
+                    seed_only: &[],
                     create_if_missing,
                 },
                 ShareBetweenAccounts::all(),

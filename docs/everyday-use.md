@@ -296,8 +296,9 @@ right column shows grouped items with the selected item's description below a
 divider.
 
 - **Profiles → Sync from your home** (on by default): before each run, a
-  profile takes your home's MCP server definitions, keeping servers only the
-  profile has. Same as `toly config set mcp-sync`; see
+  profile takes the changes made to your home's settings (MCP servers, hooks,
+  permissions, plugins), removals included, keeping what the profile changed
+  itself. Same as `toly config set config-sync`; see
   [`toly config sync`](commands.md#config).
 - **Tools** lists the MCP servers in your home's files and the skills in
   toly's store, with a column for each CLI you have an account for. `←→`

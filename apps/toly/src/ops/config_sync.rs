@@ -1,4 +1,4 @@
-//! `toly config sync`: bring profiles' MCP servers in line with the real home.
+//! `toly config sync`: bring profiles' settings in line with the real home (#194).
 
 use crate::app::App;
 use crate::run::session::ActiveSessions;
@@ -7,11 +7,12 @@ use std::io::Write;
 use std::path::Path;
 use toly_core::AccountId;
 use toly_providers::AdapterRegistry;
-use toly_providers::mcp_drift::{SYNC_BACKUP_SUFFIX, SyncAction, sync_profile};
+use toly_providers::config_sync::{SyncAction, sync_profile};
+use toly_providers::mcp_drift::SYNC_BACKUP_SUFFIX;
 use toly_store::RuntimeState;
 
 /// Prints, and with `apply` writes, what a sync changes in each profile (or only `account`'s).
-/// Servers only a profile has are kept. With `apply`, accounts with live sessions are skipped,
+/// What a profile changed itself is kept. With `apply`, accounts with live sessions are skipped,
 /// since a running CLI may write the same file.
 pub(crate) fn sync(
     app: &App,
@@ -52,12 +53,10 @@ pub(crate) fn sync(
             .adapter_for(account.provider)
             .build_environment(account, &app.paths.profiles_dir);
         let mut changes = sync_profile(&env, home, apply)
-            .with_context(|| format!("failed to sync MCP servers of '{}'", account.id))?;
+            .with_context(|| format!("failed to sync the settings of '{}'", account.id))?;
         // toly adds its own status line server to codex profiles while the bridge is on.
-        changes.retain(|change| {
-            change.action != SyncAction::Keep
-                || change.server != toly_usage::CODEX_STATUSLINE_MCP_SERVER
-        });
+        let statusline = format!("mcp_servers.{}", toly_usage::CODEX_STATUSLINE_MCP_SERVER);
+        changes.retain(|change| change.action != SyncAction::Keep || change.path != statusline);
         let mut file = None;
         for change in &changes {
             if file != Some(&change.profile_file) {
@@ -68,33 +67,37 @@ pub(crate) fn sync(
                     account.id,
                     in_home(&change.profile_file, home)
                 )?;
-                if changes.iter().any(|other| {
-                    other.profile_file == change.profile_file && other.action != SyncAction::Keep
-                }) {
+                if changes
+                    .iter()
+                    .any(|other| other.profile_file == change.profile_file && other.action.writes())
+                {
                     written += 1;
                 }
             }
+            let from = || format!("from {}", in_home(&change.host_file, home));
             let (verb, note) = match change.action {
-                SyncAction::Update => (
-                    "update",
-                    format!("from {}", in_home(&change.host_file, home)),
+                SyncAction::Update => ("update", from()),
+                SyncAction::Add => ("add", from()),
+                SyncAction::Remove => (
+                    "remove",
+                    format!("gone from {}", in_home(&change.host_file, home)),
                 ),
-                SyncAction::Add => ("add", format!("from {}", in_home(&change.host_file, home))),
-                SyncAction::Keep => ("keep", "only in this profile".to_owned()),
+                SyncAction::Keep => ("keep", "the profile's own".to_owned()),
+                SyncAction::Conflict => (
+                    "keep",
+                    "the profile's own; your home changed it too".to_owned(),
+                ),
             };
-            if change.action != SyncAction::Keep {
+            if change.action.writes() {
                 pending += 1;
             }
-            writeln!(out, "  {verb:<7} {:<20} {note}", change.server)?;
+            writeln!(out, "  {verb:<7} {:<28} {note}", change.path)?;
         }
     }
     if pending == 0 && skipped > 0 {
-        writeln!(
-            out,
-            "The other profiles already have your home's MCP servers."
-        )?;
+        writeln!(out, "The other profiles already match your home.")?;
     } else if pending == 0 {
-        writeln!(out, "Profiles already have your home's MCP servers.")?;
+        writeln!(out, "Profiles already match your home.")?;
     } else if apply {
         writeln!(
             out,

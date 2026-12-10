@@ -122,6 +122,7 @@ const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
         dest_rel: ".config/opencode/opencode.json",
         keys: &["mcp", "plugin", "instructions", "permission"],
         containers: &["mcp.servers"],
+        seed_only: &[],
         create_if_missing: true,
     }],
     seed_files: &[],

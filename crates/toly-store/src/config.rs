@@ -1190,10 +1190,11 @@ pub struct AppConfig {
     /// Whether background update checks and terminal notices are enabled.
     #[serde(default = "default_true")]
     pub update_check: bool,
-    /// Whether `toly run` brings a profile's MCP servers in line with the real home before
-    /// launching, as `toly config sync --apply` does. Servers only the profile has are kept.
-    #[serde(default = "default_true")]
-    pub mcp_sync: bool,
+    /// Whether `toly run` brings a profile's settings in line with the real home before
+    /// launching, as `toly config sync --apply` does. What the profile changed itself is
+    /// kept. Read from `mcp_sync` too, its name when it covered MCP servers only.
+    #[serde(default = "default_true", alias = "mcp_sync")]
+    pub config_sync: bool,
     /// Release channel tracked by `toly update` (`stable` or `preview`).
     #[serde(default, skip_serializing_if = "is_unset")]
     pub update_channel: UpdateChannel,
@@ -1252,7 +1253,7 @@ impl Default for AppConfig {
         Self {
             default_policy: SelectionPolicy::default(),
             update_check: true,
-            mcp_sync: true,
+            config_sync: true,
             update_channel: UpdateChannel::default(),
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),

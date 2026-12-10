@@ -3,6 +3,7 @@
 pub mod adapter;
 #[cfg(target_os = "linux")]
 mod codex_daemon;
+pub mod config_sync;
 pub mod error;
 pub mod isolation;
 pub mod mcp_drift;

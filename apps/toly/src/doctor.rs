@@ -19,7 +19,7 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
 ];
 
 /// What the dashboard suggests about each kind of finding that does not say.
-const MCP_PROFILE_DRIFT_ADVICE: &str = "With mcp-sync on (the default), the account's next run takes your home's definition; `toly config sync --apply` does it now. A server only the profile has is kept, so delete it in the profile file if it is no longer wanted.";
+const MCP_PROFILE_DRIFT_ADVICE: &str = "With config-sync on (the default), the account's next run takes your home's change; `toly config sync --apply` does it now. A server only the profile has, or one only the profile changed, is kept: delete it in the profile file if it is no longer wanted.";
 const MCP_HOST_CONFLICT_ADVICE: &str = "Make the definitions match in every CLI's config, so an agent handing work to another CLI reaches the same server.";
 const LEGACY_SHARING_ADVICE: &str = "To separate its login, remove the account and add it again.";
 const MISSING_BINARY_ADVICE: &str =
