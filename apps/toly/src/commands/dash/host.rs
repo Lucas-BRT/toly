@@ -15,7 +15,8 @@ use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
 use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
-use crate::ops::{account, import, providers, release, setup};
+use crate::ops::tools::{ToolChange, ToolKind, ToolsView};
+use crate::ops::{account, import, providers, release, setup, tools};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -155,6 +156,23 @@ impl tui::Host for DashHost<'_> {
 
     fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
         setup::apply_setup(self.app, operation)
+    }
+
+    fn tools(&self) -> Result<ToolsView> {
+        tools::read(self.app)
+    }
+
+    fn change_tool(&mut self, change: &ToolChange) -> Result<String> {
+        let ToolChange::Add { kind, words } = change else {
+            return tools::apply(self.app, change);
+        };
+        let words = tools::add_words(*kind, words)?;
+        let mut out = Vec::new();
+        match kind {
+            ToolKind::Server => crate::commands::mcp::run_words(self.app, &words, &mut out)?,
+            ToolKind::Skill => crate::commands::skill::run_words(self.app, &words, &mut out)?,
+        }
+        Ok(tools::summary(&String::from_utf8_lossy(&out)))
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {

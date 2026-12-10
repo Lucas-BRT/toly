@@ -5,6 +5,7 @@ use super::{
     Setting, SettingsOverlay, SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
     statusline_metric_style_choices,
 };
+use crate::ops::tools::{ToolCell, ToolKind};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
     MainTab, locked_options_line, locked_selector_text, panel, render_footer, render_keys,
@@ -19,6 +20,12 @@ use toly_core::{CalibrationRecommendation, ModelCalibrationReport};
 use toly_store::TelemetryMetric;
 
 /// Eighths-block glyphs for the inline cost-per-turn vs context-size chart.
+/// Bounds of the name column in the Tools category, in characters.
+const TOOL_NAME_MIN: usize = 12;
+const TOOL_NAME_MAX: usize = 28;
+/// Width of a `[x]` cell.
+const TOOL_CELL_WIDTH: usize = 3;
+
 const UP_EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 /// Minimum body height needed to show the inline autocompact chart or diff below the policy rows.
 const MIN_AUTOCOMPACT_LOWER_HEIGHT: u16 = 11;
@@ -112,6 +119,7 @@ impl SettingsFrame<'_> {
             SettingsOverlay::UpdateConfirm { .. } => {
                 &[("←→", "choose"), ("enter", "confirm"), ("esc", "cancel")]
             }
+            SettingsOverlay::ToolInput { .. } => &[("enter", "add"), ("esc", "cancel")],
             _ => match self.state.pane {
                 SettingsPane::Categories => &[
                     ("↑↓", "category"),
@@ -141,7 +149,8 @@ impl SettingsFrame<'_> {
             SettingsOverlay::None
             | SettingsOverlay::Locked(_)
             | SettingsOverlay::CalibrationInline(_)
-            | SettingsOverlay::UpdateConfirm { .. } => {}
+            | SettingsOverlay::UpdateConfirm { .. }
+            | SettingsOverlay::ToolInput { .. } => {}
         }
     }
 
@@ -260,7 +269,9 @@ impl SettingsFrame<'_> {
             let group = setting.group();
             if group != current_group {
                 current_group = group;
-                let heading = if group == "METRICS IN STATUS LINE" {
+                let heading = if matches!(setting, Setting::ToolServer(_) | Setting::ToolSkill(_)) {
+                    self.tool_heading(group)
+                } else if group == "METRICS IN STATUS LINE" {
                     Line::from(vec![
                         Span::styled(
                             format!("{:<w$}", "METRICS IN STATUS LINE", w = NAME_WIDTH + 2),
@@ -326,6 +337,12 @@ impl SettingsFrame<'_> {
                 ]);
                 let c_rows = wrapped_rows(&confirm_line, list_width);
                 rendered.push((confirm_line, c_rows));
+            }
+            if setting == Setting::ToolsActionsRow {
+                for line in self.tool_notes() {
+                    let rows = wrapped_rows(&line, list_width);
+                    rendered.push((line, rows));
+                }
             }
             if setting == Setting::ProviderUpdatesRow {
                 let note = Line::styled(
@@ -431,6 +448,14 @@ impl SettingsFrame<'_> {
             }
             Setting::StatuslineMetricRow(metric) => {
                 self.render_metric_row(metric, preferences, selected, active, inactive, locked)
+            }
+            Setting::ToolsActionsRow => self.render_button_row(
+                &["Add server…", "Add skill…", "Sync profiles"],
+                selected,
+                active,
+            ),
+            Setting::ToolServer(_) | Setting::ToolSkill(_) => {
+                self.render_tool_row(setting, selected, active)
             }
             Setting::AutocompactActionsRow => {
                 let cal_label = if preferences.calibration_reports.is_empty() {
@@ -615,6 +640,131 @@ impl SettingsFrame<'_> {
             Span::raw(" ".repeat(shown_pad)),
             Span::styled(style_chip, style_col_style),
         ])
+    }
+
+    /// Width of the name column in the Tools category, marker included.
+    fn tool_name_width(&self) -> usize {
+        let tools = &self.state.tools;
+        tools
+            .servers
+            .iter()
+            .chain(&tools.skills)
+            .map(|row| row.name.chars().count())
+            .max()
+            .unwrap_or_default()
+            .clamp(TOOL_NAME_MIN, TOOL_NAME_MAX)
+            + 4
+    }
+
+    /// Width of one CLI's column in the Tools category.
+    fn tool_column_width(provider: toly_core::ProviderKind) -> usize {
+        provider.to_string().len().max(TOOL_CELL_WIDTH) + 2
+    }
+
+    /// `MCP SERVERS` or `SKILLS`, with each CLI's name above its column.
+    fn tool_heading(&self, group: &'static str) -> Line<'static> {
+        let mut spans = vec![Span::styled(
+            format!("{group:<w$}", w = self.tool_name_width()),
+            self.theme.heading(),
+        )];
+        for provider in &self.state.tools.providers {
+            spans.push(Span::styled(
+                format!(
+                    "{:<w$}",
+                    provider.to_string(),
+                    w = Self::tool_column_width(*provider)
+                ),
+                self.theme.muted(),
+            ));
+        }
+        Line::from(spans)
+    }
+
+    /// What goes under the Tools buttons: the words being typed, or why the lists are empty.
+    fn tool_notes(&self) -> Vec<Line<'static>> {
+        if let SettingsOverlay::ToolInput { kind, input } = &self.state.overlay {
+            let text = input.as_str();
+            let (before, after) = text
+                .char_indices()
+                .nth(input.cursor_chars())
+                .map_or((text, ""), |(at, _)| text.split_at(at));
+            return vec![
+                Line::from(vec![
+                    Span::styled(format!("  {} ", kind.command()), self.theme.muted()),
+                    Span::styled(before.to_owned(), self.theme.ink()),
+                    Span::styled("▏", self.theme.accent()),
+                    Span::styled(after.to_owned(), self.theme.ink()),
+                ]),
+                Line::styled(
+                    match kind {
+                        ToolKind::Server => {
+                            "  e.g. mem -- npx -y mem-server · docs --url https://… · --secret KEY=FILE"
+                        }
+                        ToolKind::Skill => {
+                            "  e.g. ~/code/my-skill · https://github.com/o/skills --path skills/pdf"
+                        }
+                    },
+                    self.theme.muted(),
+                ),
+            ];
+        }
+        let tools = &self.state.tools;
+        if tools.providers.is_empty() {
+            return vec![Line::styled(
+                "  Add an account first: there is a column for each CLI you have one for.",
+                self.theme.muted(),
+            )];
+        }
+        if tools.servers.is_empty() && tools.skills.is_empty() {
+            return vec![Line::styled(
+                "  No MCP servers in your home's files and no skills in toly's store yet.",
+                self.theme.muted(),
+            )];
+        }
+        Vec::new()
+    }
+
+    /// One server or skill: its name, then a checkbox under each CLI.
+    fn render_tool_row(&self, setting: Setting, selected: bool, active: bool) -> Line<'static> {
+        let Some((_, row)) = self.state.tool_row(setting) else {
+            return Line::default();
+        };
+        let marker = if selected { "> " } else { "  " };
+        let width = self.tool_name_width();
+        let name: String = row.name.chars().take(width - 4).collect();
+        let label_style = if active {
+            self.theme.heading()
+        } else {
+            self.theme.ink()
+        };
+        let mut spans = vec![Span::styled(
+            format!("{marker}{name:<w$}", w = width - 2),
+            label_style,
+        )];
+        for (idx, (provider, cell)) in self
+            .state
+            .tools
+            .providers
+            .iter()
+            .zip(&row.cells)
+            .enumerate()
+        {
+            let (text, style) = match cell {
+                ToolCell::On => ("[x]", self.theme.ink()),
+                ToolCell::Off => ("[ ]", self.theme.ink()),
+                ToolCell::Own => ("own", self.theme.muted()),
+            };
+            let style = if active && idx == self.state.sub_cursor {
+                self.theme.selected()
+            } else {
+                style
+            };
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(
+                " ".repeat(Self::tool_column_width(*provider) - TOOL_CELL_WIDTH),
+            ));
+        }
+        Line::from(spans)
     }
 
     fn render_button_row(&self, labels: &[&str], selected: bool, active: bool) -> Line<'static> {

@@ -93,7 +93,7 @@ pub(crate) fn install(
         }
         checked.push(Secret {
             key: secret.key.clone(),
-            file: private_file(&secret.file)?,
+            file: private_file(&crate::ops::expand_home(&secret.file, &app.paths.home_dir))?,
         });
     }
     let wrapper = wrapper_path(app, name)?;

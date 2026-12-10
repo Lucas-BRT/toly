@@ -21,6 +21,7 @@ impl Interface {
             Manage::SearchRelease => self.search_release(host),
             Manage::ReadPreferences => self.read_preferences(host),
             Manage::Prefer(change) => self.prefer(host, change),
+            Manage::Tool(change) => self.change_tool(host, &change),
             Manage::CalibrateAutocompact(preset) => self.calibrate_autocompact(host, preset),
             Manage::ReadRouting => self.read_routing(host, state),
             Manage::Route(change) => self.route(host, state, &change),

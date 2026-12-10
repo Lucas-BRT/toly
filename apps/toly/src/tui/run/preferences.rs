@@ -1,5 +1,6 @@
 //! Reading and saving settings and routing.
 
+use crate::ops::tools::ToolChange;
 use crate::tui::routing::RoutingChange;
 use crate::tui::run::Interface;
 use crate::tui::run::feed::Feed;
@@ -23,6 +24,25 @@ impl Interface {
                 .settings
                 .set_notice(format!("Could not read the settings: {error:#}")),
         }
+        self.read_tools(host);
+    }
+
+    fn read_tools(&mut self, host: &impl Host) {
+        match host.tools() {
+            Ok(tools) => self.settings.set_tools(tools),
+            Err(error) => self
+                .settings
+                .set_notice(format!("Could not read MCP servers and skills: {error:#}")),
+        }
+    }
+
+    pub(in crate::tui::run) fn change_tool(&mut self, host: &mut impl Host, change: &ToolChange) {
+        let notice = match host.change_tool(change) {
+            Ok(summary) => summary,
+            Err(error) => format!("Could not change it: {error:#}"),
+        };
+        self.settings.set_notice(notice);
+        self.read_tools(host);
     }
 
     pub(in crate::tui::run) fn prefer(&mut self, host: &mut impl Host, change: PreferenceChange) {

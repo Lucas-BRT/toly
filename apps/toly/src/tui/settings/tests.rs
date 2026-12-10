@@ -1419,3 +1419,116 @@ fn background_tab_configures_timer_interval_and_shell_integrations() {
         SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
     );
 }
+
+fn tools_view() -> ToolsView {
+    use crate::ops::tools::ToolRow;
+    ToolsView {
+        providers: vec![ProviderKind::Claude, ProviderKind::Codex],
+        servers: vec![ToolRow {
+            name: "mem".to_owned(),
+            cells: vec![ToolCell::On, ToolCell::Off],
+        }],
+        skills: vec![ToolRow {
+            name: "pdf".to_owned(),
+            cells: vec![ToolCell::Off, ToolCell::Own],
+        }],
+    }
+}
+
+/// #201 phase 4: the Tools category lists servers and skills with a checkbox per CLI.
+#[test]
+fn tools_shows_servers_and_skills_with_a_checkbox_per_cli() {
+    let mut state = opened();
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+    shows(
+        &state,
+        &[
+            "Tools",
+            "[ Add server… ] [ Add skill… ] [ Sync profiles ]",
+            "MCP SERVERS claude codex",
+            "mem [x] [ ]",
+            "SKILLS claude codex",
+            "pdf [ ] own",
+        ],
+    );
+}
+
+#[test]
+fn tools_toggles_the_cli_under_the_cursor() {
+    let mut state = opened();
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Char(' ')),
+        SettingsEffect::Tool(ToolChange::Toggle {
+            kind: ToolKind::Server,
+            name: "mem".to_owned(),
+            provider: ProviderKind::Claude,
+            on: false,
+        })
+    );
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(state.sub_cursor, 1, "stops at the last CLI");
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Toggle {
+            kind: ToolKind::Server,
+            name: "mem".to_owned(),
+            provider: ProviderKind::Codex,
+            on: true,
+        })
+    );
+    // The CLI's own skill is left alone, and says so.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Char(' ')), SettingsEffect::None);
+    shows(&state, &["codex has its own 'pdf'; toly leaves it alone."]);
+}
+
+#[test]
+fn tools_add_takes_typed_words_and_sync_runs_at_once() {
+    let mut state = opened();
+    state.set_tools(ToolsView::default());
+    go_tab(&mut state, Tab::Tools);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    for ch in "mem -- npx 'a b'".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    shows(&state, &["toly mcp add mem -- npx 'a b'"]);
+    // `q` is typed, not quitting, while the words are being written.
+    assert_eq!(press(&mut state, KeyCode::Char('q')), SettingsEffect::None);
+    press(&mut state, KeyCode::Backspace);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Add {
+            kind: ToolKind::Server,
+            words: "mem -- npx 'a b'".to_owned(),
+        })
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["toly skill add"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Sync)
+    );
+}
+
+#[test]
+fn tools_without_accounts_or_entries_says_why_it_is_empty() {
+    let mut state = opened();
+    state.set_tools(ToolsView::default());
+    go_tab(&mut state, Tab::Tools);
+    shows(&state, &["Add an account first"]);
+    state.set_tools(ToolsView {
+        providers: vec![ProviderKind::Claude],
+        ..ToolsView::default()
+    });
+    shows(&state, &["No MCP servers in your home's files"]);
+}

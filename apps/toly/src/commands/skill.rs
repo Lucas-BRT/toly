@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
-use anyhow::Result;
-use clap::{Args, Subcommand};
+use anyhow::{Result, anyhow};
+use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::path::PathBuf;
 use toly_core::ProviderKind;
@@ -54,4 +54,19 @@ impl Execute for Skill {
             SkillAction::Ls => crate::ops::skill::list(app, out),
         }
     }
+}
+
+/// `toly skill` words typed elsewhere than the shell, such as the dashboard's Tools settings.
+#[derive(Debug, Parser)]
+#[command(name = "toly skill", no_binary_name = true)]
+struct Words {
+    #[command(flatten)]
+    skill: Skill,
+}
+
+/// Runs `toly skill <words>`, as if typed in the shell.
+pub(crate) fn run_words(app: &mut App, words: &[String], out: &mut dyn Write) -> Result<()> {
+    let parsed = Words::try_parse_from(words)
+        .map_err(|error| anyhow!(crate::commands::mcp::first_line(&error)))?;
+    parsed.skill.execute(app, out)
 }

@@ -8,6 +8,7 @@ use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
+use crate::ops::tools::{ToolChange, ToolsView};
 use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
@@ -161,6 +162,26 @@ pub(crate) trait Host {
     ) -> Result<ProviderUpdateSummary> {
         let _ = provider;
         Ok(ProviderUpdateSummary::default())
+    }
+
+    /// MCP servers in your home's files and skills in toly's store, × the CLIs with an
+    /// account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if toly's skills cannot be read.
+    fn tools(&self) -> Result<ToolsView> {
+        Ok(ToolsView::default())
+    }
+
+    /// Carries out a change from the Tools settings and says what happened in one line.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the change cannot be made.
+    fn change_tool(&mut self, change: &ToolChange) -> Result<String> {
+        let _ = change;
+        Ok(String::new())
     }
 
     /// Inspects current background probe timer and shell integration status.

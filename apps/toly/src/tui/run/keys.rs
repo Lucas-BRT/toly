@@ -342,6 +342,7 @@ impl Interface {
             SettingsEffect::UpdateToly(tag) => Step::Update(tag),
             SettingsEffect::UpdateProviders => Step::UpdateProviders(None),
             SettingsEffect::ApplySetup(op) => Step::Manage(Manage::ApplySetup(op)),
+            SettingsEffect::Tool(change) => Step::Manage(Manage::Tool(change)),
         }
     }
 

@@ -491,6 +491,11 @@ impl TextInput {
         self.cursor
     }
 
+    /// Cursor position in characters, for drawing it.
+    pub(super) const fn cursor_chars(&self) -> usize {
+        self.cursor
+    }
+
     fn byte_index(&self, char_idx: usize) -> usize {
         self.text
             .char_indices()

@@ -1160,3 +1160,64 @@ fn skill_add_clones_a_repository_and_picks_a_skill_with_path() {
             .success()
     );
 }
+
+/// A --secret wrapper goes once the last CLI stops running its server, as the dashboard's
+/// Tools settings do one CLI at a time.
+#[cfg(unix)]
+#[test]
+fn mcp_secret_wrapper_goes_with_the_last_cli_that_runs_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "copilot", "cp-a", "--no-login", "--binary", &mock]);
+    let secret = env.dir.path().join("token");
+    fs::write(&secret, "t").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let secret_arg = format!("API_TOKEN={}", secret.display());
+    env.run_ok(&["mcp", "add", "mem", "--secret", &secret_arg, "--", "srv"]);
+    let wrapper = env.dir.path().join("data/toly/mcp/mem");
+
+    env.run_ok(&["mcp", "rm", "mem", "--provider", "claude"]);
+    assert!(wrapper.exists(), "copilot still runs it");
+    env.run_ok(&["mcp", "rm", "mem", "--provider", "copilot"]);
+    assert!(!wrapper.exists(), "no CLI runs it any more");
+}
+
+/// A leading `~/` is the home even where no shell expands it (zsh after `=`, the dashboard).
+#[cfg(unix)]
+#[test]
+fn secret_files_and_skill_folders_take_a_leading_tilde() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    fs::write(home.join("token"), "t").unwrap();
+    fs::set_permissions(home.join("token"), fs::Permissions::from_mode(0o600)).unwrap();
+    env.run_ok(&[
+        "mcp",
+        "add",
+        "mem",
+        "--secret",
+        "API_TOKEN=~/token",
+        "--",
+        "srv",
+    ]);
+    let wrapper = fs::read_to_string(env.dir.path().join("data/toly/mcp/mem")).unwrap();
+    assert!(
+        wrapper.contains(&format!("'{}'", home.join("token").display())),
+        "{wrapper}"
+    );
+
+    fs::create_dir_all(home.join("my-skill")).unwrap();
+    fs::write(home.join("my-skill/SKILL.md"), "hi").unwrap();
+    env.run_ok(&["skill", "add", "~/my-skill"]);
+    assert!(
+        home.join(".claude/skills/my-skill")
+            .symlink_metadata()
+            .is_ok()
+    );
+}
