@@ -333,6 +333,7 @@ impl AccountsFrame<'_> {
                 self.theme.heading(),
             ),
             Line::raw(""),
+            field("name", &form.name, Field::Name),
             field("label", &form.label, Field::Label),
             field("priority", &form.priority, Field::Priority),
             Line::styled("A lower priority is preferred first.", self.theme.muted()),

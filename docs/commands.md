@@ -112,10 +112,13 @@ asking.
 
 Starts the provider's login inside the account profile, then probes the account.
 
-## edit, enable, disable
+## edit, rename, enable, disable
 
-- `toly edit <ID> [--label <TEXT>] [--priority <0-255>]`; at least one option
-  is required.
+- `toly edit <ID> [--name <NEW_ID>] [--label <TEXT>] [--priority <0-255>] [--share-between-accounts <SPEC>]`;
+  at least one option is required.
+- `toly rename <ID> <NEW_ID>` renames the account identifier while keeping its
+  profile directory, saved login, and quota/cooldown state (refused if `<NEW_ID>`
+  already exists or if the account has an active session).
 - `toly enable <ID>` and `toly disable <ID>` include or exclude the account
   from automatic routing.
 

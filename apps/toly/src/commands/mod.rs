@@ -50,8 +50,10 @@ pub enum Command {
     Import(import::Import),
     /// Authenticate an existing account.
     Login(login::Login),
-    /// Change an account's label, priority or shared settings.
+    /// Change an account's name, label, priority or shared settings.
     Edit(account_ops::Edit),
+    /// Rename an account while keeping its profile and saved login.
+    Rename(account_ops::Rename),
     /// Include an account in automatic routing.
     Enable(account_ops::Enable),
     /// Pause automatic routing to an account while keeping its profile.
@@ -130,6 +132,7 @@ impl Execute for Command {
             Self::Dash(c) => c.execute(app, out),
             Self::Add(c) => c.execute(app, out),
             Self::Edit(c) => c.execute(app, out),
+            Self::Rename(c) => c.execute(app, out),
             Self::Enable(c) => c.execute(app, out),
             Self::Disable(c) => c.execute(app, out),
             Self::Rm(c) => c.execute(app, out),

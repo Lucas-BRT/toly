@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, AutocompactMode, AutocompactPreset, BrtConfig, ChainName,
+    AccountConfig, AccountId, AutocompactMode, AutocompactPreset, BrtConfig, ChainName, CoreError,
     DEFAULT_BRT_PAYBACK_TURNS, FallbackTarget, ModelName, ModelProfileOverride,
     ModelTelemetryProfile, ProviderKind, SelectionPolicy, Shade, default_model_profile,
     model_profile_key,
@@ -1497,6 +1497,46 @@ impl AppConfig {
         let before = self.accounts.len();
         self.accounts.retain(|existing| &existing.id != id);
         self.accounts.len() < before
+    }
+
+    /// Renames a configured account from `old_id` to `new_id`, preserving its order,
+    /// connection time, and shade while updating in-config references
+    /// (`opencode_copilot_account` links and per-account `autocompact` overrides).
+    ///
+    /// Returns `Ok(true)` when renamed, or `Ok(false)` when `old_id == new_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AccountNotFound`] when `old_id` is not registered, or
+    /// [`CoreError::AccountAlreadyExists`] when `new_id` already belongs to another account.
+    pub fn rename_account(
+        &mut self,
+        old_id: &AccountId,
+        new_id: &AccountId,
+    ) -> Result<bool, CoreError> {
+        let Some(index) = self
+            .accounts
+            .iter()
+            .position(|account| &account.id == old_id)
+        else {
+            return Err(CoreError::AccountNotFound { id: old_id.clone() });
+        };
+        if old_id == new_id {
+            return Ok(false);
+        }
+        if self.find_account(new_id).is_some() {
+            return Err(CoreError::AccountAlreadyExists { id: new_id.clone() });
+        }
+        self.accounts[index].id = new_id.clone();
+        for account in &mut self.accounts {
+            if account.opencode_copilot_account.as_ref() == Some(old_id) {
+                account.opencode_copilot_account = Some(new_id.clone());
+            }
+        }
+        if let Some(mode) = self.autocompact.accounts.remove(old_id) {
+            self.autocompact.accounts.insert(new_id.clone(), mode);
+        }
+        Ok(true)
     }
 }
 

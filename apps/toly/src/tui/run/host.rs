@@ -43,14 +43,17 @@ pub(crate) trait Host {
     /// Returns an error if the configuration cannot be read or saved.
     fn set_enabled(&mut self, account: &AccountId, enabled: bool) -> Result<()>;
 
-    /// Changes the label or priority of an account, saving the configuration.
+    /// Changes the identifier, label or priority of an account, saving the configuration
+    /// (and moving its profile directory when renamed).
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration cannot be read or saved.
+    /// Returns an error if the configuration cannot be read or saved, or if renaming is
+    /// refused (for example due to a duplicate name or active session).
     fn edit_account(
         &mut self,
         account: &AccountId,
+        new_id: Option<&AccountId>,
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()>;

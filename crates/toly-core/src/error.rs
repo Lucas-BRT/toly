@@ -117,6 +117,13 @@ pub enum CoreError {
         id: AccountId,
     },
 
+    /// Account identifier already belongs to a configured account.
+    #[error("account '{id}' already exists")]
+    AccountAlreadyExists {
+        /// Conflicting account identifier.
+        id: AccountId,
+    },
+
     /// Explicit account belongs to a different provider than the one requested.
     #[error("account '{id}' belongs to {actual}, not {expected}")]
     ProviderMismatch {
