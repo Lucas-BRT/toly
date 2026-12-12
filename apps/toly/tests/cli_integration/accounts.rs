@@ -1412,6 +1412,58 @@ fn rename_refuses_duplicate_account_id_and_existing_target_profile() {
 
 #[cfg(unix)]
 #[test]
+fn rename_keeps_account_and_profile_when_a_save_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for blocked_dir in ["state/toly", "config/toly"] {
+        let env = TestEnv::new();
+        env.run_ok(&["add", "agy", "old", "--no-login"]);
+        let config_path = env.dir.path().join("config/toly/config.toml");
+        let state_path = env.dir.path().join("state/toly/state.json");
+        let old_profile = env.dir.path().join("data/toly/profiles/agy/old");
+        let new_profile = env.dir.path().join("data/toly/profiles/agy/new");
+        fs::write(old_profile.join("marker"), "keep").expect("write profile marker");
+        toly_store::RuntimeState::update_locked(&state_path, |state| {
+            state
+                .status_for_mut(&"old".parse().expect("account ID"))
+                .set_probe_failure(toly_core::ProbeFailure::other("cached-status"));
+        })
+        .expect("seed state and create state lock");
+        let config_before = fs::read(&config_path).expect("read config");
+        let state_before = fs::read(&state_path).expect("read state");
+
+        let blocked_dir = env.dir.path().join(blocked_dir);
+        let permissions = fs::metadata(&blocked_dir)
+            .expect("stat directory")
+            .permissions();
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+        if tempfile::NamedTempFile::new_in(&blocked_dir).is_ok() {
+            // Elevated privileges can bypass directory permissions.
+            fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+            return;
+        }
+        let output = env.run_cli(&["rename", "old", "new"]);
+        fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("failed to save {}", blocked_dir.display())),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(&config_path).expect("read config"), config_before);
+        assert_eq!(fs::read(&state_path).expect("read state"), state_before);
+        assert_eq!(
+            fs::read_to_string(old_profile.join("marker")).expect("read profile marker"),
+            "keep"
+        );
+        assert!(!new_profile.exists());
+        env.run_ok(&["rename", "old", "new"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn rename_refuses_while_session_is_active_but_label_edit_still_works() {
     let env = TestEnv::new();
     let started = env.dir.path().join("started");

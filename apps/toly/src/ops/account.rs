@@ -12,7 +12,7 @@ use toly_core::{
 };
 use toly_mascot::Coat;
 use toly_providers::AdapterRegistry;
-use toly_store::RuntimeState;
+use toly_store::{AppConfig, RuntimeState};
 
 /// What is chosen about an account to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,10 +144,18 @@ pub(crate) fn edit(
         };
 
         let account = locked.account(id)?.clone();
-        if locked.config.find_account(&new_id).is_some() {
-            bail!("account '{new_id}' already exists");
-        }
-        rename_locked(locked, account, id, &new_id, patch, out)
+        let mut next_config = locked.config.clone();
+        next_config.rename_account(id, &new_id)?;
+        let updated = next_config
+            .find_account_mut(&new_id)
+            .with_context(|| format!("account '{new_id}' not found after renaming"))?;
+        apply_account_metadata(
+            updated,
+            patch.label,
+            patch.priority,
+            patch.share_between_accounts,
+        );
+        rename_locked(locked, account, id, &new_id, next_config, out)
     })
 }
 
@@ -156,7 +164,7 @@ fn rename_locked(
     account: AccountConfig,
     id: &AccountId,
     new_id: &AccountId,
-    patch: AccountPatch,
+    next_config: AppConfig,
     out: &mut dyn Write,
 ) -> Result<()> {
     let adapter = AdapterRegistry.adapter_for(account.provider);
@@ -164,9 +172,9 @@ fn rename_locked(
     let mut renamed_account = account;
     renamed_account.id = new_id.clone();
     let new_profile = adapter.build_environment(&renamed_account, &locked.paths.profiles_dir);
-    let state_file = locked.paths.state_file.clone();
-
-    let (state, outcome) = RuntimeState::update_locked(&state_file, |state| {
+    let state_file = &locked.paths.state_file;
+    let config_file = &locked.paths.config_file;
+    let state = RuntimeState::with_current_locked(state_file, |mut state| {
         if state.status_for(id).is_some()
             && let Some(active) = ActiveSessions::prune(state.status_for_mut(id))
         {
@@ -216,30 +224,43 @@ fn rename_locked(
             }
         };
 
-        let mut next_config = locked.config.clone();
-        next_config.rename_account(id, new_id)?;
-        if let Some(updated) = next_config.find_account_mut(new_id) {
-            apply_account_metadata(
-                updated,
-                patch.label,
-                patch.priority,
-                patch.share_between_accounts,
-            );
-        }
-        if let Err(err) = next_config.save_atomic(&locked.paths.config_file) {
-            if moved_profile {
-                let _ = fs::rename(&new_profile.profile_dir, &old_profile.profile_dir);
-            }
-            return Err(err).with_context(|| {
-                format!("failed to save {}", locked.paths.config_file.display())
+        let mut next_state = state.clone();
+        next_state.rename_account(id, new_id);
+        // Publish the account ID only after the new state is on disk.
+        let save = next_state
+            .save_atomic(state_file)
+            .with_context(|| format!("failed to save {}", state_file.display()))
+            .and_then(|()| {
+                if let Err(error) = next_config
+                    .save_atomic(config_file)
+                    .with_context(|| format!("failed to save {}", config_file.display()))
+                {
+                    if let Err(rollback) = state.save_atomic(state_file) {
+                        return Err(error.context(format!(
+                            "could not restore {}: {rollback}",
+                            state_file.display()
+                        )));
+                    }
+                    return Err(error);
+                }
+                Ok(())
             });
+        if let Err(mut error) = save {
+            if moved_profile
+                && let Err(rollback) =
+                    fs::rename(&new_profile.profile_dir, &old_profile.profile_dir)
+            {
+                error = error.context(format!(
+                    "could not move profile {} back to {}: {rollback}",
+                    new_profile.profile_dir.display(),
+                    old_profile.profile_dir.display()
+                ));
+            }
+            return Err(error);
         }
-        locked.config = next_config;
-        state.rename_account(id, new_id);
-        Ok(())
-    })
-    .with_context(|| format!("failed to save {}", state_file.display()))?;
-    outcome?;
+        Ok(next_state)
+    })?;
+    locked.config = next_config;
     locked.state = state;
     writeln!(out, "Renamed account '{id}' to '{new_id}'")?;
     Ok(())

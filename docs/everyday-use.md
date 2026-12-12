@@ -582,8 +582,11 @@ toly rename claude-work work    # rename the account id, keeping its login and s
 toly edit work --label "Work" --priority 5
 ```
 
-`toly run claude-work` still starts a disabled account, because naming it
+`toly run work` still starts a disabled account, because naming it
 overrides routing.
+
+After a rename, update the old ID in each project's `.toly.toml` if it
+appears in `[preferred_accounts]` or `[autocompact.accounts]`.
 
 In the dashboard, open an account and press `e` to edit its name, label,
 and priority there. `tab` changes field, `enter` saves and `esc` discards. It
