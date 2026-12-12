@@ -243,6 +243,52 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
 }
 
 #[test]
+fn account_quota_shows_exact_openrouter_requests_and_marks_expired_counts() {
+    use std::num::NonZeroU64;
+    use toly_core::{Metric, MetricReading, MetricRole, MetricScope, RequestCount, RequestQuota};
+
+    let mut world = World::new().account("open", ProviderKind::Opencode).window(
+        "free-requests-daily",
+        "openrouter-free",
+        Some(1),
+    );
+    let reset = world.now + TimeDelta::hours(1);
+    world.status().metrics.push(Metric {
+        scope: MetricScope::Account,
+        period: None,
+        reading: MetricReading::Requests {
+            meter: RequestQuota::OpenRouterFree,
+            limit: NonZeroU64::new(1000).expect("nonzero limit"),
+            count: Some(RequestCount::Remaining(1)),
+            resets_at: Some(reset),
+        },
+        role: MetricRole::Informational,
+    });
+    let theme = Theme::default();
+    let lines = |at| {
+        quota_view_lines(
+            Some(ProviderKind::Opencode),
+            world.statuses.first(),
+            at,
+            false,
+            0,
+            &theme,
+        )
+    };
+    let summary = "OpenRouter free daily requests: 1 of 1000 remaining";
+    assert!(
+        lines(world.now)
+            .iter()
+            .any(|line| line.to_string() == summary)
+    );
+    assert!(
+        lines(reset)
+            .iter()
+            .any(|line| line.to_string() == format!("{summary} (stale)"))
+    );
+}
+
+#[test]
 fn the_strip_keeps_every_bucket_cooldown_and_budget() {
     let mut world =
         World::new()
