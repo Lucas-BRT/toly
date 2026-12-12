@@ -1,6 +1,7 @@
 use crate::{QuotaServer, UsageError, wait};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -16,10 +17,22 @@ const INITIALIZE_ID: u64 = 1;
 const QUOTA_ID: u64 = 2;
 
 pub(crate) fn read_quota(
-    mut command: Command,
+    command: Command,
     server: QuotaServer,
     caller: &dyn Caller,
 ) -> Result<Value, UsageError> {
+    read_quota_series(command, server, caller, NonZeroU32::MIN, |_, _| Ok(()))
+}
+
+/// Reads consecutive quota replies from one initialized process. The normal probe requests one.
+pub(crate) fn read_quota_series(
+    mut command: Command,
+    server: QuotaServer,
+    caller: &dyn Caller,
+    samples: NonZeroU32,
+    mut sample: impl FnMut(&Value, Duration) -> Result<(), UsageError>,
+) -> Result<Value, UsageError> {
+    let last_id = QUOTA_ID + u64::from(samples.get() - 1);
     let framed = server == QuotaServer::CopilotServer;
     if framed {
         command.args(["--server", "--stdio"]);
@@ -49,7 +62,7 @@ pub(crate) fn read_quota(
                 match read_frame(&mut reader, framed) {
                     Ok(value) if value.get("id").is_none() => {}
                     Ok(value) => {
-                        let done = value["id"] == QUOTA_ID;
+                        let done = value["id"] == last_id;
                         if sender.send(Ok(value)).is_err() || done {
                             break;
                         }
@@ -78,13 +91,20 @@ pub(crate) fn read_quota(
         } else {
             "account/rateLimits/read"
         };
-        let request = if framed {
-            json!({"jsonrpc": "2.0", "id": QUOTA_ID, "method": method, "params": {}})
-        } else {
-            json!({"id": QUOTA_ID, "method": method})
-        };
-        send(&mut input, &request, framed)?;
-        receive(&receiver, QUOTA_ID, start, caller)
+        let mut value = Value::Null;
+        let mut requested_at = start;
+        for id in QUOTA_ID..=last_id {
+            let request = if framed {
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}})
+            } else {
+                json!({"id": id, "method": method})
+            };
+            send(&mut input, &request, framed)?;
+            value = receive(&receiver, id, requested_at, caller)?;
+            sample(&value, requested_at.elapsed())?;
+            requested_at = Instant::now();
+        }
+        Ok(value)
     })();
     let _ = child.kill();
     child
@@ -244,6 +264,39 @@ mod tests {
             format!("{:#}", anyhow::Error::from(error)),
             "failed to start quota server: No such file or directory (os error 2)"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_successive_quota_requests_after_one_codex_initialization() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"
+                IFS= read -r request && case "$request" in *'"method":"initialize"'*) ;; *) exit 1;; esac
+                printf '%s\n' '{"id":1,"result":{}}'
+                IFS= read -r request && case "$request" in *'"method":"initialized"'*) ;; *) exit 1;; esac
+                for id in 2 3; do
+                    IFS= read -r request || exit 1
+                    case "$request" in *"\"id\":$id"*'"method":"account/rateLimits/read"'*) ;; *) exit 1;; esac
+                    printf '{"id":%s,"result":{"sample":%s}}\n' "$id" "$id"
+                done
+            "#,
+        ]);
+        let mut replies = Vec::new();
+        let last = read_quota_series(
+            command,
+            QuotaServer::CodexAppServer,
+            &crate::tests::Silent,
+            NonZeroU32::new(2).expect("two samples"),
+            |value, _| {
+                replies.push(value.clone());
+                Ok(())
+            },
+        )
+        .expect("both replies from one server");
+        assert_eq!(replies, [json!({"sample": 2}), json!({"sample": 3})]);
+        assert_eq!(last, replies[1]);
     }
 
     #[test]

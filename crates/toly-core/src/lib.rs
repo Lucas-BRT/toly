@@ -74,6 +74,7 @@ pub use telemetry_provenance::{
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,
+    RequestCount, RequestQuota,
 };
 
 #[cfg(test)]
