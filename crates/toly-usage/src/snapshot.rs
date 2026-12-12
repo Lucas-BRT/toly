@@ -4,7 +4,11 @@ use crate::claude::statusline as claude;
 use crate::{ProbeOutput, UsageError};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow, RemainingPercent};
+use std::num::NonZeroU64;
+use toly_core::{
+    MAX_REMAINING_PERCENT, Metric, MetricReading, MetricRole, MetricScope, ModelBucket,
+    ProviderKind, QuotaWindow, RemainingPercent, RequestCount, RequestQuota,
+};
 
 /// Converts a structured quota response to quota windows for routing.
 ///
@@ -15,21 +19,22 @@ pub fn parse_quota_snapshot(
     provider: ProviderKind,
     snapshot: &Value,
 ) -> Result<ProbeOutput, UsageError> {
+    let mut metrics = Vec::new();
     let windows = match provider {
         ProviderKind::Claude => claude::windows(snapshot),
         ProviderKind::Codex => codex_windows(snapshot),
-        ProviderKind::Copilot => copilot_windows(snapshot),
+        ProviderKind::Copilot => copilot_windows(snapshot, &mut metrics),
         _ => Err("provider has no quota RPC"),
     }
     .map_err(|reason| UsageError::ParseUsage {
         provider,
         reason: reason.to_owned(),
     })?;
-    let metrics = match provider {
-        ProviderKind::Claude => claude::metrics(snapshot),
-        ProviderKind::Codex => codex::metrics(snapshot),
-        _ => Vec::new(),
-    };
+    match provider {
+        ProviderKind::Claude => metrics = claude::metrics(snapshot),
+        ProviderKind::Codex => metrics = codex::metrics(snapshot),
+        _ => {}
+    }
     Ok(ProbeOutput {
         windows,
         metrics,
@@ -100,14 +105,20 @@ fn append_codex_windows(
     Ok(())
 }
 
-fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
+fn copilot_windows(
+    snapshot: &Value,
+    metrics: &mut Vec<Metric>,
+) -> Result<Vec<QuotaWindow>, &'static str> {
     let snapshots = snapshot["quotaSnapshots"]
         .as_object()
         .ok_or("missing Copilot quota snapshots")?;
     // An entitlement of zero indicates this plan does not use that meter; -1 means unlimited.
     // Completion entitlement applies to editor completions rather than CLI conversations.
     let mut windows = Vec::new();
-    for name in ["premium_interactions", "chat"] {
+    for (name, quota) in [
+        ("premium_interactions", RequestQuota::CopilotPremium),
+        ("chat", RequestQuota::CopilotChat),
+    ] {
         let Some(meter) = snapshots.get(name) else {
             continue;
         };
@@ -134,6 +145,22 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
                 remaining_hundredths: None,
             });
             continue;
+        }
+        if let Some(limit) = meter["entitlementRequests"]
+            .as_u64()
+            .and_then(NonZeroU64::new)
+        {
+            metrics.push(Metric {
+                scope: MetricScope::Account,
+                period: None,
+                reading: MetricReading::Requests {
+                    meter: quota,
+                    limit,
+                    count: meter["usedRequests"].as_u64().map(RequestCount::Used),
+                    resets_at,
+                },
+                role: MetricRole::Informational,
+            });
         }
         if entitlement == Some(0) || meter["remainingPercentage"].is_null() {
             continue;
@@ -189,16 +216,25 @@ mod tests {
 
     #[test]
     fn copilot_retains_remaining_percent_and_does_not_invent_unlimited_quota() {
-        let result = parse_quota_snapshot(ProviderKind::Copilot, &json!({
-            "quotaSnapshots": {
-                "premium_interactions": {
-                    "remainingPercentage": 0.2, "entitlementRequests": 300, "resetDate": "2099-01-01T00:00:00Z"
+        let result = parse_quota_snapshot(
+            ProviderKind::Copilot,
+            &json!({
+                "quotaSnapshots": {
+                    "premium_interactions": {
+                        "remainingPercentage": 0.2, "entitlementRequests": 300,
+                        "usedRequests": 299, "resetDate": "2099-01-01T00:00:00Z"
+                    }
                 }
-            }
-        })).expect("valid quota");
+            }),
+        )
+        .expect("valid quota");
         assert_eq!(
             result.windows[0].remaining.map(RemainingPercent::value),
             Some(1)
+        );
+        assert_eq!(
+            result.metrics[0].summary_line(false),
+            "Copilot premium requests: 299 of 300 used"
         );
         let unlimited = parse_quota_snapshot(ProviderKind::Copilot, &json!({
             "quotaSnapshots": { "premium_interactions": { "remainingPercentage": 100, "entitlementRequests": -1 } }
@@ -206,6 +242,7 @@ mod tests {
         assert_eq!(unlimited.windows.len(), 1);
         assert!(unlimited.windows[0].is_unlimited());
         assert_eq!(unlimited.windows[0].remaining, None);
+        assert_eq!(unlimited.metrics, Vec::new());
     }
     #[test]
     fn copilot_uses_chat_when_premium_entitlement_is_zero() {
@@ -221,6 +258,10 @@ mod tests {
         )
         .expect("valid snapshots");
         assert_eq!(result.windows[0].window_name, "chat");
+        assert_eq!(
+            result.metrics[0].summary_line(false),
+            "Copilot chat requests: 200 included"
+        );
         assert_eq!(
             result.windows[0].remaining.map(RemainingPercent::value),
             Some(25)

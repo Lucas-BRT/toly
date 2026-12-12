@@ -115,8 +115,10 @@ pub(crate) fn probe(
 
         let adapter_result = match id {
             COPILOT if connections.len() == 1 => {
-                linked_copilot(account, configured_accounts, paths, caller)
-                    .map(|windows| result.windows.extend(windows))
+                linked_copilot(account, configured_accounts, paths, caller).map(|linked| {
+                    result.windows.extend(linked.windows);
+                    result.metrics.extend(linked.metrics);
+                })
             }
             GO | OPENROUTER => api_key_usage(id, executable, profile, &mut result, caller),
             _ => Ok(()),
@@ -136,9 +138,9 @@ fn linked_copilot(
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
     caller: &dyn Caller,
-) -> Result<Vec<QuotaWindow>, UsageError> {
+) -> Result<ProbeOutput, UsageError> {
     let Some(link) = &account.opencode_copilot_account else {
-        return Ok(Vec::new());
+        return Ok(ProbeOutput::default());
     };
     let linked = configured_accounts
         .iter()
@@ -159,12 +161,12 @@ fn linked_copilot(
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
     let snapshot = rpc::read_quota(command, crate::QuotaServer::CopilotServer, caller)?;
-    let mut windows = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
+    let mut probe = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?;
     let bucket: ModelBucket = COPILOT.parse()?;
-    for window in &mut windows {
+    for window in &mut probe.windows {
         window.bucket = bucket.clone();
     }
-    Ok(windows)
+    Ok(probe)
 }
 
 fn api_key_usage(

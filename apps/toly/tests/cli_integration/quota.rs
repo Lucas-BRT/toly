@@ -217,7 +217,7 @@ IFS= read -r empty
 length="${header#Content-Length: }"
 IFS= read -r -N "${length//$'\r'/}" request
 [[ "$request" == *'account.getQuota'* ]] || exit 2
-response='{"jsonrpc":"2.0","id":2,"result":{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":300,"remainingPercentage":42,"resetDate":"2099-01-01T00:00:00Z"}}}}'
+response='{"jsonrpc":"2.0","id":2,"result":{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":300,"usedRequests":174,"remainingPercentage":42,"resetDate":"2099-01-01T00:00:00Z"}}}}'
 printf 'Content-Length: %s\r\n\r\n%s' "${#response}" "$response"
 "#,
     );
@@ -250,6 +250,12 @@ printf 'Content-Length: %s\r\n\r\n%s' "${#response}" "$response"
     let models = env.run_ok(&["ls", "opencode", "--list-models"]);
     assert!(models.contains("github-copilot/gpt-test 42% github-copilot"));
     assert!(models.contains("google/gemini-test unknown google"));
+    let quota = "Copilot premium requests: 174 of 300 used";
+    let linked = env.run_ok(&["ls", "opencode"]);
+    assert!(linked.contains(quota), "{linked}");
+    env.run_ok(&["probe", "copilot"]);
+    let direct = env.run_ok(&["ls", "copilot"]);
+    assert!(direct.contains(quota), "{direct}");
     let unavailable = env.run_cli(&[
         "run",
         "opencode",
