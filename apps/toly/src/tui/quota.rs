@@ -93,7 +93,9 @@ pub(super) fn quota_view_lines(
         }
         let stale = status.last_probe_error.is_some();
         for metric in &status.metrics {
-            entries.push(Line::from(metric.summary_line(stale)));
+            entries.push(Line::from(
+                metric.summary_line(stale || metric.request_quota_expired_at(now)),
+            ));
         }
         if entries.is_empty() {
             if status.has_confirmed_auth() {
@@ -227,7 +229,7 @@ pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Ut
         lines.push(budget.compact_label(stale));
     }
     for metric in &st.metrics {
-        lines.push(metric.compact_label(stale));
+        lines.push(metric.compact_label(stale || metric.request_quota_expired_at(now)));
     }
     if lines.is_empty() {
         return vec!["unknown".to_owned()];
