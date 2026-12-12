@@ -300,7 +300,7 @@ fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<(), Usa
     Ok(())
 }
 
-fn opencode_output(
+pub(crate) fn opencode_output(
     executable: &Path,
     profile: &ProfileEnvironment,
     args: &[&str],

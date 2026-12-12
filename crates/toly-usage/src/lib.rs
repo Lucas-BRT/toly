@@ -1,6 +1,8 @@
 //! Reads how much of each account's plan is left, in the way each provider allows.
 
 mod agy;
+#[cfg(test)]
+mod benchmark;
 mod claude;
 mod codex;
 mod collect;
