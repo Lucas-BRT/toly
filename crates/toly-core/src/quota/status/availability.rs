@@ -74,9 +74,11 @@ impl AccountStatus {
             return None;
         }
         self.metrics.iter().find_map(|metric| {
-            let MetricRole::Reserve { usable: true } = metric.role else {
+            if metric.role != (MetricRole::Reserve { usable: true })
+                || matches!(metric.reading, crate::MetricReading::Requests { .. })
+            {
                 return None;
-            };
+            }
             Some(PaidUsageOffer {
                 reading: metric.reading.clone(),
                 resets_at: self.next_available_at(bucket, now),
