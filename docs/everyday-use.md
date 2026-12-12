@@ -578,15 +578,19 @@ shell.
 ```bash
 toly disable claude-work        # keep it, but skip it in automatic routing
 toly enable claude-work
-toly edit claude-work --label "Work" --priority 5
+toly rename claude-work work    # rename the account id, keeping its login and state
+toly edit work --label "Work" --priority 5
 ```
 
-`toly run claude-work` still starts a disabled account, because naming it
+`toly run work` still starts a disabled account, because naming it
 overrides routing.
 
-In the dashboard, open an account and press `e` to edit its label
+After a rename, update the old ID in each project's `.toly.toml` if it
+appears in `[preferred_accounts]` or `[autocompact.accounts]`.
+
+In the dashboard, open an account and press `e` to edit its name, label,
 and priority there. `tab` changes field, `enter` saves and `esc` discards. It
-changes the same configuration as `toly edit`.
+changes the same configuration as `toly edit` / `toly rename`.
 
 ### Removing an account
 

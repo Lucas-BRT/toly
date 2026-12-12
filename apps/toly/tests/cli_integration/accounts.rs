@@ -1283,3 +1283,235 @@ fn a_hook_removed_at_home_leaves_the_profile_and_its_own_permission_stays() {
     let plan = env.run_ok(&["config", "sync"]);
     assert!(plan.contains("keep    permissions.allow"), "{plan}");
 }
+
+#[test]
+fn rename_and_edit_name_move_profile_and_update_config_and_state() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "agy", "agy-2", "--no-login", "--label", "Agy Two"]);
+    env.run_ok(&["add", "opencode", "oc-main", "--no-login"]);
+
+    let old_profile = env.dir.path().join("data/toly/profiles/agy/agy-2");
+    let new_profile = env.dir.path().join("data/toly/profiles/agy/trabalho");
+    let final_profile = env.dir.path().join("data/toly/profiles/agy/trabalho-2");
+    let marker = "saved-login-marker";
+    fs::write(old_profile.join(marker), "secret-session").expect("write marker");
+
+    let config_path = env.dir.path().join("config/toly/config.toml");
+    let mut cfg = toly_store::AppConfig::load(&config_path).expect("load cfg");
+    cfg.find_account_mut(&"oc-main".parse().expect("id"))
+        .expect("opencode")
+        .opencode_copilot_account = Some("agy-2".parse().expect("id"));
+    cfg.autocompact.accounts.insert(
+        "agy-2".parse().expect("id"),
+        toly_core::AutocompactMode::Adaptive,
+    );
+    cfg.save_atomic(&config_path).expect("save cfg");
+
+    let state_path = env.dir.path().join("state/toly/state.json");
+    let repo_dir = env.dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).expect("mkdir repo");
+    toly_store::RuntimeState::update_locked(&state_path, |state| {
+        let old_id: toly_core::AccountId = "agy-2".parse().expect("id");
+        state
+            .status_for_mut(&old_id)
+            .set_probe_failure(toly_core::ProbeFailure::other("cached-status"));
+        state.record_cwd_account(&repo_dir, toly_core::ProviderKind::Agy, old_id);
+    })
+    .expect("seed state");
+
+    let renamed = env.run_ok(&["rename", "agy-2", "trabalho"]);
+    assert!(renamed.contains("Renamed account 'agy-2' to 'trabalho'"));
+    assert!(!old_profile.exists());
+    assert_eq!(
+        fs::read_to_string(new_profile.join(marker)).expect("moved marker"),
+        "secret-session"
+    );
+
+    let cfg = toly_store::AppConfig::load(&config_path).expect("reload cfg");
+    assert!(cfg.find_account(&"agy-2".parse().expect("id")).is_none());
+    assert!(cfg.find_account(&"trabalho".parse().expect("id")).is_some());
+    assert_eq!(
+        cfg.find_account(&"oc-main".parse().expect("id"))
+            .expect("opencode")
+            .opencode_copilot_account
+            .as_ref()
+            .map(toly_core::AccountId::as_str),
+        Some("trabalho")
+    );
+    assert_eq!(
+        cfg.autocompact
+            .accounts
+            .get(&"trabalho".parse().expect("id"))
+            .copied(),
+        Some(toly_core::AutocompactMode::Adaptive)
+    );
+
+    let state = toly_store::RuntimeState::load(&state_path).expect("reload state");
+    assert!(state.status_for(&"agy-2".parse().expect("id")).is_none());
+    assert!(state.status_for(&"trabalho".parse().expect("id")).is_some());
+    assert_eq!(
+        state
+            .last_cwd_account(&repo_dir, toly_core::ProviderKind::Agy)
+            .map(toly_core::AccountId::as_str),
+        Some("trabalho")
+    );
+
+    let ls_out = env.run_ok(&["ls"]);
+    assert!(ls_out.contains("trabalho"));
+    assert!(!ls_out.contains("agy-2"));
+
+    let edited = env.run_ok(&[
+        "edit",
+        "trabalho",
+        "--name",
+        "trabalho-2",
+        "--label",
+        "Trabalho",
+        "--priority",
+        "5",
+    ]);
+    assert!(edited.contains("Renamed account 'trabalho' to 'trabalho-2'"));
+    assert!(!new_profile.exists());
+    assert_eq!(
+        fs::read_to_string(final_profile.join(marker)).expect("final marker"),
+        "secret-session"
+    );
+    let cfg = toly_store::AppConfig::load(&config_path).expect("reload cfg 2");
+    let acc = cfg
+        .find_account(&"trabalho-2".parse().expect("id"))
+        .expect("renamed account");
+    assert_eq!(acc.label.as_str(), "Trabalho");
+    assert_eq!(acc.priority.value(), 5);
+}
+
+#[test]
+fn rename_refuses_duplicate_account_id_and_existing_target_profile() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "a", "--no-login"]);
+    env.run_ok(&["add", "claude", "b", "--no-login"]);
+
+    let dup = env.run_cli(&["rename", "a", "b"]);
+    assert!(!dup.status.success(), "{dup:?}");
+    let dup_err = String::from_utf8_lossy(&dup.stderr);
+    assert!(dup_err.contains("already exists"), "{dup_err}");
+
+    let orphan_profile = env.dir.path().join("data/toly/profiles/claude/orphan");
+    fs::create_dir_all(&orphan_profile).expect("mkdir orphan");
+    fs::write(orphan_profile.join("marker"), "keep").expect("write orphan marker");
+
+    let conflict = env.run_cli(&["rename", "a", "orphan"]);
+    assert!(!conflict.status.success(), "{conflict:?}");
+    let conflict_err = String::from_utf8_lossy(&conflict.stderr);
+    assert!(conflict_err.contains("already exists"), "{conflict_err}");
+    assert!(env.dir.path().join("data/toly/profiles/claude/a").is_dir());
+    assert_eq!(
+        fs::read_to_string(orphan_profile.join("marker")).expect("orphan marker"),
+        "keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_keeps_account_and_profile_when_a_save_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for blocked_dir in ["state/toly", "config/toly"] {
+        let env = TestEnv::new();
+        env.run_ok(&["add", "agy", "old", "--no-login"]);
+        let config_path = env.dir.path().join("config/toly/config.toml");
+        let state_path = env.dir.path().join("state/toly/state.json");
+        let old_profile = env.dir.path().join("data/toly/profiles/agy/old");
+        let new_profile = env.dir.path().join("data/toly/profiles/agy/new");
+        fs::write(old_profile.join("marker"), "keep").expect("write profile marker");
+        toly_store::RuntimeState::update_locked(&state_path, |state| {
+            state
+                .status_for_mut(&"old".parse().expect("account ID"))
+                .set_probe_failure(toly_core::ProbeFailure::other("cached-status"));
+        })
+        .expect("seed state and create state lock");
+        let config_before = fs::read(&config_path).expect("read config");
+        let state_before = fs::read(&state_path).expect("read state");
+
+        let blocked_dir = env.dir.path().join(blocked_dir);
+        let permissions = fs::metadata(&blocked_dir)
+            .expect("stat directory")
+            .permissions();
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+        if tempfile::NamedTempFile::new_in(&blocked_dir).is_ok() {
+            // Elevated privileges can bypass directory permissions.
+            fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+            return;
+        }
+        let output = env.run_cli(&["rename", "old", "new"]);
+        fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("failed to save {}", blocked_dir.display())),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(&config_path).expect("read config"), config_before);
+        assert_eq!(fs::read(&state_path).expect("read state"), state_before);
+        assert_eq!(
+            fs::read_to_string(old_profile.join("marker")).expect("read profile marker"),
+            "keep"
+        );
+        assert!(!new_profile.exists());
+        env.run_ok(&["rename", "old", "new"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_refuses_while_session_is_active_but_label_edit_still_works() {
+    let env = TestEnv::new();
+    let started = env.dir.path().join("started");
+    let release = env.dir.path().join("release");
+    let agent = env.write_mock_script(
+        "agent.sh",
+        &format!(
+            "#!/bin/sh\n: > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
+    );
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+    let old_profile = env.dir.path().join("data/toly/profiles/codex/work");
+    let new_profile = env.dir.path().join("data/toly/profiles/codex/renamed");
+
+    let mut run = env
+        .command()
+        .args(["run", "--account", "work"])
+        .spawn()
+        .expect("spawn run");
+    wait_until("the agent to start", || started.exists());
+
+    for args in [
+        &["rename", "work", "renamed"][..],
+        &["edit", "work", "--name", "renamed"],
+    ] {
+        let output = env.run_cli(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "account 'work' has 1 active session(s) (toly PID {})",
+                run.id()
+            )),
+            "{stderr}"
+        );
+        assert!(old_profile.is_dir());
+        assert!(!new_profile.exists());
+    }
+
+    // Editing metadata without renaming remains allowed during an active session.
+    env.run_ok(&["edit", "work", "--label", "Still editable"]);
+
+    fs::write(&release, "").expect("release agent");
+    assert!(run.wait().expect("wait for run").success());
+
+    env.run_ok(&["rename", "work", "renamed"]);
+    assert!(!old_profile.exists());
+    assert!(new_profile.is_dir());
+}

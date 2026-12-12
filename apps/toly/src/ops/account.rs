@@ -12,7 +12,7 @@ use toly_core::{
 };
 use toly_mascot::Coat;
 use toly_providers::AdapterRegistry;
-use toly_store::RuntimeState;
+use toly_store::{AppConfig, RuntimeState};
 
 /// What is chosen about an account to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,33 +102,203 @@ pub(crate) fn register(
     added.context("no account was added")
 }
 
-/// Changes the values given for `id` and saves the configuration.
+/// Changes requested for an existing account; `None` leaves a field as it is.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct AccountPatch {
+    pub(crate) name: Option<AccountId>,
+    pub(crate) label: Option<AccountLabel>,
+    pub(crate) priority: Option<Priority>,
+    pub(crate) share_between_accounts: Option<ShareBetweenAccounts>,
+}
+
+/// Applies `patch` to `id` and saves the configuration (and state/profile when renamed).
 pub(crate) fn edit(
     app: &mut App,
     id: &AccountId,
-    label: Option<AccountLabel>,
-    priority: Option<Priority>,
-    share_between_accounts: Option<ShareBetweenAccounts>,
+    patch: AccountPatch,
     out: &mut dyn Write,
 ) -> Result<()> {
     app.with_current_config(|locked| {
-        let account = locked
-            .config
-            .find_account_mut(id)
-            .with_context(|| format!("account '{id}' not found"))?;
-        if let Some(label) = label {
-            account.label = label;
-        }
-        if let Some(priority) = priority {
-            account.priority = priority;
-        }
-        if let Some(share_between_accounts) = share_between_accounts {
-            account.share_between_accounts = share_between_accounts;
-        }
-        locked.save_config()?;
-        writeln!(out, "Updated account '{id}'")?;
-        Ok(())
+        let target_id = patch.name.as_ref().filter(|new_id| *new_id != id).cloned();
+        let Some(new_id) = target_id else {
+            let account = locked
+                .config
+                .find_account_mut(id)
+                .with_context(|| format!("account '{id}' not found"))?;
+            if patch.label.is_none()
+                && patch.priority.is_none()
+                && patch.share_between_accounts.is_none()
+            {
+                writeln!(out, "Account '{id}' already has that name")?;
+                return Ok(());
+            }
+            apply_account_metadata(
+                account,
+                patch.label,
+                patch.priority,
+                patch.share_between_accounts,
+            );
+            locked.save_config()?;
+            writeln!(out, "Updated account '{id}'")?;
+            return Ok(());
+        };
+
+        let account = locked.account(id)?.clone();
+        let mut next_config = locked.config.clone();
+        next_config.rename_account(id, &new_id)?;
+        let updated = next_config
+            .find_account_mut(&new_id)
+            .with_context(|| format!("account '{new_id}' not found after renaming"))?;
+        apply_account_metadata(
+            updated,
+            patch.label,
+            patch.priority,
+            patch.share_between_accounts,
+        );
+        rename_locked(locked, account, id, &new_id, next_config, out)
     })
+}
+
+fn rename_locked(
+    locked: &mut App,
+    account: AccountConfig,
+    id: &AccountId,
+    new_id: &AccountId,
+    next_config: AppConfig,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let adapter = AdapterRegistry.adapter_for(account.provider);
+    let old_profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
+    let mut renamed_account = account;
+    renamed_account.id = new_id.clone();
+    let new_profile = adapter.build_environment(&renamed_account, &locked.paths.profiles_dir);
+    let state_file = &locked.paths.state_file;
+    let config_file = &locked.paths.config_file;
+    let state = RuntimeState::with_current_locked(state_file, |mut state| {
+        if state.status_for(id).is_some()
+            && let Some(active) = ActiveSessions::prune(state.status_for_mut(id))
+        {
+            bail!("{active}; close them before renaming it");
+        }
+        match new_profile.profile_dir.symlink_metadata() {
+            Ok(_) => bail!(
+                "profile directory {} already exists; remove or move it before renaming '{id}' to '{new_id}'",
+                new_profile.profile_dir.display()
+            ),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to inspect target profile directory {}",
+                        new_profile.profile_dir.display()
+                    )
+                });
+            }
+        }
+        let moved_profile = match old_profile.profile_dir.symlink_metadata() {
+            Ok(_) => {
+                if let Some(parent) = new_profile.profile_dir.parent() {
+                    fs::create_dir_all(parent).with_context(|| {
+                        format!("failed to create profile parent {}", parent.display())
+                    })?;
+                }
+                fs::rename(&old_profile.profile_dir, &new_profile.profile_dir).with_context(
+                    || {
+                        format!(
+                            "failed to move profile directory {} to {}",
+                            old_profile.profile_dir.display(),
+                            new_profile.profile_dir.display()
+                        )
+                    },
+                )?;
+                true
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => false,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to inspect profile directory {}",
+                        old_profile.profile_dir.display()
+                    )
+                });
+            }
+        };
+
+        let mut next_state = state.clone();
+        next_state.rename_account(id, new_id);
+        // Publish the account ID only after the new state is on disk.
+        let save = next_state
+            .save_atomic(state_file)
+            .with_context(|| format!("failed to save {}", state_file.display()))
+            .and_then(|()| {
+                if let Err(error) = next_config
+                    .save_atomic(config_file)
+                    .with_context(|| format!("failed to save {}", config_file.display()))
+                {
+                    if let Err(rollback) = state.save_atomic(state_file) {
+                        return Err(error.context(format!(
+                            "could not restore {}: {rollback}",
+                            state_file.display()
+                        )));
+                    }
+                    return Err(error);
+                }
+                Ok(())
+            });
+        if let Err(mut error) = save {
+            if moved_profile
+                && let Err(rollback) =
+                    fs::rename(&new_profile.profile_dir, &old_profile.profile_dir)
+            {
+                error = error.context(format!(
+                    "could not move profile {} back to {}: {rollback}",
+                    new_profile.profile_dir.display(),
+                    old_profile.profile_dir.display()
+                ));
+            }
+            return Err(error);
+        }
+        Ok(next_state)
+    })?;
+    locked.config = next_config;
+    locked.state = state;
+    writeln!(out, "Renamed account '{id}' to '{new_id}'")?;
+    Ok(())
+}
+
+/// Renames `id` to `new_id`, moving its profile directory and updating config and state.
+pub(crate) fn rename(
+    app: &mut App,
+    id: &AccountId,
+    new_id: &AccountId,
+    out: &mut dyn Write,
+) -> Result<()> {
+    edit(
+        app,
+        id,
+        AccountPatch {
+            name: Some(new_id.clone()),
+            ..AccountPatch::default()
+        },
+        out,
+    )
+}
+
+fn apply_account_metadata(
+    account: &mut AccountConfig,
+    label: Option<AccountLabel>,
+    priority: Option<Priority>,
+    share_between_accounts: Option<ShareBetweenAccounts>,
+) {
+    if let Some(label) = label {
+        account.label = label;
+    }
+    if let Some(priority) = priority {
+        account.priority = priority;
+    }
+    if let Some(share_between_accounts) = share_between_accounts {
+        account.share_between_accounts = share_between_accounts;
+    }
 }
 
 /// Includes an account in automatic routing, or leaves it out.

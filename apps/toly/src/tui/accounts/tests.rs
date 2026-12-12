@@ -515,6 +515,7 @@ fn editing_in_the_detail_saves_only_what_changed() {
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
 
     // Keys that act on the detail are text while the form is open.
     typed(&world, &mut state, " qejk?");
@@ -530,6 +531,7 @@ fn editing_in_the_detail_saves_only_what_changed() {
         saved,
         AccountsEffect::Edit(AccountChange {
             account: "alpha".parse().expect("id"),
+            new_id: None,
             label: Some("alpha qejk?".to_owned().parse().expect("label")),
             priority: None,
         })
@@ -538,11 +540,75 @@ fn editing_in_the_detail_saves_only_what_changed() {
 }
 
 #[test]
+fn renaming_in_the_detail_validates_and_normalizes_the_new_id() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('e'));
+
+    // Clearing the name or typing disallowed characters keeps the form open with a notice.
+    for _ in 0..5 {
+        world.press(&mut state, KeyCode::Backspace);
+    }
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("The name cannot be used")
+    );
+
+    typed(&world, &mut state, "bad/id");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+
+    // Changing only case normalizes to the same id, so saving cancels as a no-op.
+    for _ in 0..6 {
+        world.press(&mut state, KeyCode::Backspace);
+    }
+    typed(&world, &mut state, "ALPHA");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_none());
+
+    // Typing a valid new id emits AccountChange with new_id set.
+    world.press(&mut state, KeyCode::Char('e'));
+    typed(&world, &mut state, "-work");
+    let saved = world.press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        saved,
+        AccountsEffect::Edit(AccountChange {
+            account: "alpha".parse().expect("id"),
+            new_id: Some("alpha-work".parse().expect("new id")),
+            label: None,
+            priority: None,
+        })
+    );
+    state.renamed(
+        &"alpha".parse().expect("old"),
+        &"alpha-work".parse().expect("new"),
+    );
+    assert_eq!(state.selected, Some("alpha-work".parse().expect("id")));
+    assert_eq!(state.detail, Some("alpha-work".parse().expect("id")));
+}
+
+#[test]
 fn an_invalid_priority_keeps_the_form_open_and_escape_discards_it() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
     world.press(&mut state, KeyCode::Tab);
     // The priority opens as 10; letters and a fourth digit are not typed.
     typed(&world, &mut state, "x99");
@@ -581,6 +647,7 @@ fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view()
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
 
     assert!(world.screen(&state, None).contains("long end_]"));
     assert_eq!(

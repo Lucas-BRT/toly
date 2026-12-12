@@ -2,21 +2,24 @@ use crate::app::{App, Execute};
 use crate::integrations::shell::{
     account_candidates, disabled_account_candidates, enabled_account_candidates,
 };
-use crate::ops::account::{edit, set_enabled};
+use crate::ops::account::{AccountPatch, edit, rename, set_enabled};
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{AccountId, AccountLabel, Priority, ShareBetweenAccounts};
 
-/// Edit an account's label or selection priority.
+/// Edit an account's name, label, selection priority, or shared settings.
 #[derive(Debug, Args)]
 pub struct Edit {
     /// Account identifier.
     #[arg(add = ArgValueCandidates::new(account_candidates))]
     id: AccountId,
+    /// New account identifier.
+    #[arg(long, value_name = "NEW_ID")]
+    name: Option<AccountId>,
     /// New display label.
-    #[arg(long, required_unless_present_any = ["priority", "share_between_accounts"])]
+    #[arg(long, required_unless_present_any = ["name", "priority", "share_between_accounts"])]
     label: Option<AccountLabel>,
     /// New selection priority (lower values are preferred).
     #[arg(long)]
@@ -32,11 +35,30 @@ impl Execute for Edit {
         edit(
             app,
             &self.id,
-            self.label,
-            self.priority,
-            self.share_between_accounts,
+            AccountPatch {
+                name: self.name,
+                label: self.label,
+                priority: self.priority,
+                share_between_accounts: self.share_between_accounts,
+            },
             out,
         )
+    }
+}
+
+/// Rename an account identifier while keeping its profile and saved login.
+#[derive(Debug, Args)]
+pub struct Rename {
+    /// Existing account identifier.
+    #[arg(add = ArgValueCandidates::new(account_candidates))]
+    id: AccountId,
+    /// New account identifier.
+    new_id: AccountId,
+}
+
+impl Execute for Rename {
+    fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
+        rename(app, &self.id, &self.new_id, out)
     }
 }
 

@@ -11,7 +11,7 @@ impl Interface {
     pub(in crate::tui::run) fn manage(
         &mut self,
         host: &mut impl Host,
-        state: &RuntimeState,
+        state: &mut RuntimeState,
         change: Manage,
     ) {
         match change {
@@ -26,7 +26,7 @@ impl Interface {
             Manage::ReadRouting => self.read_routing(host, state),
             Manage::Route(change) => self.route(host, state, &change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
-            Manage::Edit(change) => self.edit(host, change),
+            Manage::Edit(change) => self.edit(host, state, change),
             Manage::MeasureProfile(account) => self.measure_profile(host, &account),
             Manage::Remove(removal) => self.remove(host, &removal),
             Manage::PreviewAdd(provider, id) => {
@@ -79,12 +79,31 @@ impl Interface {
         });
     }
 
-    fn edit(&mut self, host: &mut impl Host, change: AccountChange) {
-        let account = &change.account;
-        let result = host.edit_account(account, change.label, change.priority);
-        self.accounts.set_notice(match result {
-            Ok(()) => format!("Updated account '{account}'"),
-            Err(error) => format!("Could not save: {error:#}"),
-        });
+    fn edit(&mut self, host: &mut impl Host, state: &mut RuntimeState, change: AccountChange) {
+        let account = change.account;
+        let new_id = change.new_id;
+        let result = host.edit_account(&account, new_id.as_ref(), change.label, change.priority);
+        match result {
+            Ok(()) => {
+                if let Some(new_id) = new_id {
+                    state.rename_account(&account, &new_id);
+                    self.accounts.renamed(&account, &new_id);
+                    if let Some(mut summary) = self.account_telemetry.remove(&account) {
+                        summary.account_id = new_id.clone();
+                        self.account_telemetry.insert(new_id.clone(), summary);
+                    }
+                    self.sessions_cache.clear();
+                    self.accounts
+                        .set_notice(format!("Renamed account '{account}' to '{new_id}'"));
+                } else {
+                    self.accounts
+                        .set_notice(format!("Updated account '{account}'"));
+                }
+            }
+            Err(error) => {
+                self.accounts
+                    .set_notice(format!("Could not save: {error:#}"));
+            }
+        }
     }
 }

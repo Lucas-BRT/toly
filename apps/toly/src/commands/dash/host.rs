@@ -6,7 +6,7 @@ use crate::commands::dash::location::{branch_of, from_home, shorten_home};
 use crate::commands::dash::routing::{apply_to_project, delete_chain, routing_view, save_chain};
 use crate::commands::{update, use_};
 use crate::doctor::{CheckItem, DoctorReport};
-use crate::ops::account::NewAccount;
+use crate::ops::account::{AccountPatch, NewAccount};
 use crate::ops::autocompact::{
     CALIBRATION_SCAN_SESSIONS, CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration,
     calibrate_all,
@@ -63,10 +63,21 @@ impl tui::Host for DashHost<'_> {
     fn edit_account(
         &mut self,
         account: &AccountId,
+        new_id: Option<&AccountId>,
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()> {
-        account::edit(self.app, account, label, priority, None, &mut io::sink())
+        account::edit(
+            self.app,
+            account,
+            AccountPatch {
+                name: new_id.cloned(),
+                label,
+                priority,
+                share_between_accounts: None,
+            },
+            &mut io::sink(),
+        )
     }
 
     fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {

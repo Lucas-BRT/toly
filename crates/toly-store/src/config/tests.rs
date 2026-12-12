@@ -515,3 +515,64 @@ fn runtime_state_persists_last_calibrated_at() {
     let decoded: RuntimeState = serde_json::from_str(&json).expect("deserialize state");
     assert_eq!(decoded.last_calibrated_at, Some(now));
 }
+
+#[test]
+fn rename_account_updates_id_and_in_config_references() {
+    use toly_core::{AutocompactMode, CoreError};
+
+    let mut config = AppConfig::default();
+    connect(&mut config, "copilot-old", ProviderKind::Copilot);
+    let connected_at = config.accounts[0].connected_at;
+    let shade = config.accounts[0].shade;
+
+    let mut opencode = account("opencode-main", ProviderKind::Opencode);
+    opencode.opencode_copilot_account = Some("copilot-old".parse().expect("id"));
+    config.connect_account(opencode, Utc::now(), test_shades);
+    config.autocompact.accounts.insert(
+        "copilot-old".parse().expect("id"),
+        AutocompactMode::Adaptive,
+    );
+
+    let old_id: AccountId = "copilot-old".parse().expect("id");
+    let new_id: AccountId = "copilot-work".parse().expect("id");
+    let other_id: AccountId = "opencode-main".parse().expect("id");
+    let missing_id: AccountId = "missing".parse().expect("id");
+
+    assert_eq!(
+        config.rename_account(&old_id, &old_id),
+        Ok(false),
+        "same id is a no-op"
+    );
+    assert_eq!(
+        config.rename_account(&missing_id, &new_id),
+        Err(CoreError::AccountNotFound {
+            id: missing_id.clone()
+        })
+    );
+    assert_eq!(
+        config.rename_account(&old_id, &other_id),
+        Err(CoreError::AccountAlreadyExists {
+            id: other_id.clone()
+        })
+    );
+
+    assert_eq!(config.rename_account(&old_id, &new_id), Ok(true));
+    assert!(config.find_account(&old_id).is_none());
+    let renamed = config.find_account(&new_id).expect("renamed account");
+    assert_eq!(config.accounts[0].id, new_id);
+    assert_eq!(renamed.connected_at, connected_at);
+    assert_eq!(renamed.shade, shade);
+    assert_eq!(
+        config
+            .find_account(&other_id)
+            .expect("opencode")
+            .opencode_copilot_account
+            .as_ref(),
+        Some(&new_id)
+    );
+    assert!(!config.autocompact.accounts.contains_key(&old_id));
+    assert_eq!(
+        config.autocompact.accounts.get(&new_id).copied(),
+        Some(AutocompactMode::Adaptive)
+    );
+}
