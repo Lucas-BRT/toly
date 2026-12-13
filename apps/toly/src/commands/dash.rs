@@ -53,7 +53,7 @@ fn run_tui(app: &mut App, initial_sessions: Option<tui::InitialSessions>) -> Res
         update: app
             .config
             .update_check
-            .then(|| UpdateNotifier::cached_newer_version(&paths.state_file))
+            .then(|| UpdateNotifier::cached_newer_version(&paths.update_check_file))
             .flatten()
             .map(|version| version.to_string()),
     };

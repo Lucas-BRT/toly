@@ -7,9 +7,6 @@ use std::io::Write;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
-/// Advisory lock file inside each profile directory serializing `prepare()` mutations.
-pub(in crate::isolation) const PROFILE_LOCK_FILE: &str = ".toly-profile.lock";
-
 /// Restrictive Unix directory mode (`rwx------`) applied to newly created profile directories.
 #[cfg(unix)]
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -37,6 +34,9 @@ pub(crate) fn create_private_dir_all(dir: &Path) -> Result<(), ProviderError> {
 pub(in crate::isolation) fn acquire_profile_lock(
     lock_path: &Path,
 ) -> Result<fs::File, ProviderError> {
+    if let Some(parent) = lock_path.parent() {
+        create_private_dir_all(parent)?;
+    }
     let file = OpenOptions::new()
         .create(true)
         .read(true)

@@ -4,16 +4,11 @@ use crate::error::ProviderError;
 use crate::isolation::files::{create_private_dir_all, write_bytes_atomic};
 use crate::isolation::strategy::SharedLink;
 use crate::mirror::BACKUP_SUFFIX;
+use crate::profile_files::{LINKS_FILE, toly_file};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use toly_core::RelativeLink;
-
-/// Manifest tracking symlinks created by `toly` so removed config entries are cleaned up.
-const MANAGED_LINKS_MANIFEST: &str = ".toly-links.json";
-
-/// The same manifest as written while the application was called `tayassu`.
-const LEGACY_LINKS_MANIFEST: &str = ".tayassu-links.json";
 
 pub(in crate::isolation) fn reconcile_symlinks(
     profile_dir: &Path,
@@ -24,10 +19,9 @@ pub(in crate::isolation) fn reconcile_symlinks(
     declared: &BTreeSet<String>,
     notices: &mut Vec<String>,
 ) -> Result<(), ProviderError> {
-    let manifest_path = profile_dir.join(MANAGED_LINKS_MANIFEST);
-    let legacy_manifest = profile_dir.join(LEGACY_LINKS_MANIFEST);
+    // The manifest tracks the symlinks `toly` created, so removed config entries are cleaned up.
+    let manifest_path = toly_file(profile_dir, LINKS_FILE);
     let previous: BTreeSet<String> = fs::read_to_string(&manifest_path)
-        .or_else(|_| fs::read_to_string(&legacy_manifest))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();

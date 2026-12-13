@@ -44,3 +44,8 @@ cargo run --locked --release -p toly-mascot-preview
 - Never leave bare magic literals: declare documented `const` values in the file that uses them and build limit messages from those constants.
 - Use `thiserror` in library crates, `anyhow` with `.context(...)` in binaries, and `tracing` for logging. No `Box<dyn Error>` plumbing and no `println!` logging.
 - Always pass `--locked` to `cargo` commands in hooks and CI.
+
+## Testing
+
+- Every significant code change (a new feature, a bug fix, a behaviour change) ships with tests that validate it, written test-first (TDD): add a failing test that states the expected behaviour, make it pass, then refactor. For a bug fix, the test reproduces the bug first.
+- Run the tests through their normal entry point (`just check`, or `just test`, which runs `cargo nextest run --locked --workspace`; plain `cargo test` shares one process between tests, and a test that changes the working directory breaks the others) and report what passed before calling the change done.

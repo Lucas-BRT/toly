@@ -160,7 +160,7 @@ impl Execute for Command {
             Self::StatuslineJson(c) => c.run(out),
             Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache_for(
                 &crate::release::registry::GitHubReleases::new(),
-                &app.paths.state_file,
+                &app.paths.update_check_file,
                 app.config.update_channel,
                 chrono::Utc::now(),
             ),
