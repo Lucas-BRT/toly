@@ -19,16 +19,14 @@ use crate::mcp_drift::{
     is_nested, json_container, json_servers, read_json, read_regular_json, read_regular_toml,
     read_toml, replace_with_backup,
 };
+use crate::profile_files::{SYNC_BASE_FILE, toly_file};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use toly_core::RelativeLink;
 
-/// File in a profile holding its base: the real home's synced values as of the last sync.
-pub const BASE_FILE: &str = ".toly-sync-base.json";
-
-/// Mode of [`BASE_FILE`]: it holds what the settings files hold, MCP tokens included.
+/// Mode of the sync base file: it holds what the settings files hold, MCP tokens included.
 #[cfg(unix)]
 const BASE_MODE: u32 = 0o600;
 
@@ -99,7 +97,7 @@ pub fn sync_profile(
         return Ok(changes);
     }
     let _lock = env.lock()?;
-    let base_path = env.profile_dir.join(BASE_FILE);
+    let base_path = toly_file(&env.profile_dir, SYNC_BASE_FILE);
     let mut base: Base = fs::read(&base_path)
         .ok()
         .and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -466,7 +464,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&file).expect("unchanged"), mine);
         assert!(
-            !env.profile_dir.join(BASE_FILE).exists(),
+            !toly_file(&env.profile_dir, SYNC_BASE_FILE).exists(),
             "a plan writes nothing"
         );
 
@@ -485,7 +483,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(env.profile_dir.join(BASE_FILE))
+            let mode = fs::metadata(toly_file(&env.profile_dir, SYNC_BASE_FILE))
                 .expect("base")
                 .permissions()
                 .mode();
@@ -616,7 +614,7 @@ mod tests {
             read(&env.state_root().join("settings.json"))["autoMode"],
             json!("mine")
         );
-        let base = read(&env.profile_dir.join(BASE_FILE));
+        let base = read(&toly_file(&env.profile_dir, SYNC_BASE_FILE));
         assert_eq!(base["settings.json"]["autoMode"], json!("host"));
     }
 

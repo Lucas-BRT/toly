@@ -250,3 +250,33 @@ fn isolate_keyring_disables_dbus_and_strips_gnome_keyring() {
         "isolate_keyring must strip GNOME_KEYRING_CONTROL"
     );
 }
+
+#[test]
+fn bookkeeping_lives_in_one_toly_directory_of_the_profile() {
+    let real_home = TempDir::new().expect("real home");
+    let profiles_root = TempDir::new().expect("profiles root");
+    fs::write(real_home.path().join(".gitconfig"), "[user]\n").expect("write gitconfig");
+    let account = AccountConfig::new(
+        "agy-student".parse().expect("id"),
+        ProviderKind::Agy,
+        "Student".parse().expect("label"),
+    );
+    let env = AdapterRegistry
+        .adapter_for(ProviderKind::Agy)
+        .build_environment(&account, profiles_root.path());
+
+    env.prepare(real_home.path()).expect("prepare profile");
+
+    let toly_dir = env.profile_dir.join(crate::profile_files::TOLY_DIR);
+    assert!(toly_dir.join(crate::profile_files::LINKS_FILE).is_file());
+    assert!(toly_dir.join(crate::profile_files::LOCK_FILE).is_file());
+    let strays: Vec<_> = fs::read_dir(&env.profile_dir)
+        .expect("read profile")
+        .map(|entry| entry.expect("entry").file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".toly-"))
+        .collect();
+    assert!(
+        strays.is_empty(),
+        "files left at the profile root: {strays:?}"
+    );
+}

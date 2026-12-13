@@ -419,6 +419,7 @@ fn read_with(
         state_file: dir.path().join("state.json"),
         telemetry_file: dir.path().join("telemetry.json"),
         profiles_dir: dir.path().join("profiles"),
+        update_check_file: dir.path().join("update-check.json"),
     };
     fs::create_dir_all(&paths.home_dir).expect("home");
     read_account(&account, &[], &paths, Utc::now(), caller)

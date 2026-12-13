@@ -380,6 +380,7 @@ mod tests {
             state_file: root.join("state/state.json"),
             telemetry_file: root.join("state/telemetry.json"),
             profiles_dir: root.join("profiles"),
+            update_check_file: root.join("cache/update-check.json"),
         };
         App {
             config,

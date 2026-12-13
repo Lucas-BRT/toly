@@ -10,11 +10,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use toly_providers::ProviderError;
 use toly_providers::isolation::write_bytes_atomic;
+use toly_providers::profile_files::{STATUSLINE_SAVED_FILE, toly_file};
 
 /// Settings file of Copilot CLI, relative to `$COPILOT_HOME` (`profile_dir`).
 const SETTINGS_FILE: &str = "settings.json";
-/// File in the profile directory holding the entry toly replaced.
-const SAVED_FILE: &str = ".toly-statusline.json";
 const STATUS_LINE_KEY: &str = "statusLine";
 const SAVED_KEY: &str = "previous";
 
@@ -33,7 +32,7 @@ impl CopilotStatusLine {
     pub fn new(profile_dir: &Path, marker: &'static str) -> Self {
         Self {
             settings: profile_dir.join(SETTINGS_FILE),
-            saved: profile_dir.join(SAVED_FILE),
+            saved: toly_file(profile_dir, STATUSLINE_SAVED_FILE),
             marker,
         }
     }
@@ -207,7 +206,7 @@ mod tests {
         assert_eq!(profile.line.users_command().as_deref(), Some("mine.sh"));
         profile.line.restore().expect("restore");
         assert_eq!(profile.settings(), before);
-        assert!(!profile.dir.path().join(SAVED_FILE).exists());
+        assert!(!toly_file(profile.dir.path(), STATUSLINE_SAVED_FILE).exists());
     }
 
     #[test]
@@ -223,7 +222,7 @@ mod tests {
 
         profile.line.restore().expect("restore");
         assert_eq!(profile.settings(), json!({}));
-        assert!(!profile.dir.path().join(SAVED_FILE).exists());
+        assert!(!toly_file(profile.dir.path(), STATUSLINE_SAVED_FILE).exists());
     }
 
     #[test]

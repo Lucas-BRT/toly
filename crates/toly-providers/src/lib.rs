@@ -12,6 +12,7 @@ pub mod migration;
 pub mod mirror;
 pub mod process;
 mod process_scan;
+pub mod profile_files;
 pub mod provider;
 mod session_util;
 pub mod skills;
