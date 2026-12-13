@@ -20,6 +20,9 @@ pub const TELEMETRY_FILE_NAME: &str = "telemetry.json";
 /// Profiles subdirectory stored under `$XDG_DATA_HOME/toly/`.
 pub const PROFILES_DIR_NAME: &str = "profiles";
 
+/// Directory under `$XDG_DATA_HOME/toly/` holding toly's helper programs.
+pub const SHIM_DIR_NAME: &str = "bin";
+
 /// Internal env var preserving the real host `$HOME` across isolated `FakeHome` child sessions.
 pub const ENV_HOST_HOME: &str = "TOLY_HOST_HOME";
 
@@ -102,6 +105,16 @@ impl XdgPaths {
         ]
     }
 
+    /// Directory of toly's own helper programs, shared by every profile: `bin/` beside
+    /// `profiles/` under the data directory.
+    #[must_use]
+    pub fn shim_dir(&self) -> PathBuf {
+        self.profiles_dir
+            .parent()
+            .unwrap_or(&self.profiles_dir)
+            .join(SHIM_DIR_NAME)
+    }
+
     /// Builds an isolated [`XdgPaths`] rooted at `base_dir` (useful for tests).
     #[must_use]
     pub fn under(base_dir: &Path) -> Self {
@@ -123,4 +136,15 @@ fn non_empty_env_path(var: &str) -> Option<PathBuf> {
 
 fn env_path_or(var: &str, fallback: &Path) -> PathBuf {
     non_empty_env_path(var).unwrap_or_else(|| fallback.to_path_buf())
+}
+
+#[cfg(test)]
+mod shim_dir_tests {
+    use super::*;
+
+    #[test]
+    fn shim_dir_sits_beside_the_profiles_directory() {
+        let paths = XdgPaths::under(Path::new("/data/toly"));
+        assert_eq!(paths.shim_dir(), Path::new("/data/toly/bin"));
+    }
 }
