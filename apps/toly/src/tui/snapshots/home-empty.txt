@@ -1,24 +1,24 @@
-╭ toly ─────────────────────────────────────────────────────────── no accounts ╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│           ( No accounts yet. Import an installed CLI or add one. )           │
-│      > Import installed CLIs         copy existing CLI logins                │
-│        Add account                   new isolated profile                    │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│ ~/Projects/demo, main, policy most-quota (project)                           │
-│──────────────────────────────────────────────────────────────────────────────│
-│ 1-6 tabs  ↑↓ choose  enter import  a add  i import  / commands  ? help  q qui│
-╰──────────────────────────────────────────────────────────────────────────────╯
+  Toly / Launch
+  ~/Projects/demo · main · policy most-quota (project)
+
+  No accounts configured
+  Import an existing CLI login or add an isolated account.
+
+
+  > Import installed CLIs
+    Add account
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Import  a Add  i Import  / Menu  ? Help

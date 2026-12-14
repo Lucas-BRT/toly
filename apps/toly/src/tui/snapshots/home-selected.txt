@@ -1,24 +1,24 @@
-╭ toly ────────────────────────────────────────────────────────────── 12 ready ╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│     ▄▄▀▜▛▀▜█▄                                                                │
-│   █▄█▐█▌▐█▌███▄    ▄ ▄▀▜▜▄                                                   │
-│ ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄                                                 │
-│▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██                                                  │
-│    claude-0       claude-11                                                  │
-│    ████░ 72%      ████░ 72%                                                  │
-│                  ▀▀▀▀▀▀▀▀▀▀▀                                                 │
-│        ★ RUN claude-11 · 5h 72% left, week 72% left [3/3]                    │
-│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
-│        ACCOUNTS                                                              │
-│        Account details               quotas, login, profile                  │
-│        Add account                   new isolated profile                    │
-│        Import installed CLIs         copy existing CLI logins                │
-│        Probe quotas                  checked 12m ago                         │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│ ~/Projects/demo, main, policy most-quota (project)                           │
-│──────────────────────────────────────────────────────────────────────────────│
-│ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │
-╰──────────────────────────────────────────────────────────────────────────────╯
+  Toly / Menu
+  From Launch
+
+  Find  claude-11_
+
+    ACCOUNTS
+  > claude-11                     Claude Code, Ready
+
+    ACTIONS
+    Log in to claude-11           re-authenticate (leaves toly)
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Type Find  Up/Down Choose  Enter Open  Esc Back
