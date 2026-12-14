@@ -1,13 +1,14 @@
 use super::*;
-use crate::tui::testing::{rows_drawn, with_single_spaces};
-use crate::tui::theme::Theme;
+use crate::tui::testing::fixtures::{
+    SAMPLE_COMBINING_TEXT, SAMPLE_LONG_PATH, SAMPLE_WIDE_TEXT, fixed_now,
+};
+use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
 use chrono::{Duration, Utc};
 use std::path::Path;
 use toly_core::{ProviderKind, ResumeMode};
 use toly_providers::{ProviderSession, SessionState};
 
-fn sample_report() -> SessionScanReport {
-    let now = Utc::now();
+fn sample_report_at(now: DateTime<Utc>) -> SessionScanReport {
     SessionScanReport {
         sessions: vec![
             ListedSession {
@@ -51,61 +52,87 @@ fn sample_report() -> SessionScanReport {
     }
 }
 
-fn screen(state: &SessionsState) -> String {
-    let theme = Theme::default();
-    with_single_spaces(&rows_drawn(|frame| {
+fn sample_report() -> SessionScanReport {
+    sample_report_at(Utc::now())
+}
+
+fn assert_local_snapshot(name: &str, actual: &str) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tui/snapshots")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, actual).expect("write snapshot");
+    }
+    let expected = std::fs::read_to_string(&path).expect("read snapshot");
+    assert_eq!(actual, expected, "snapshot {name} changed");
+}
+
+fn render_mono(state: &SessionsState, viewport: Viewport) -> RenderedFrame {
+    let theme = ColorCapability::Monochrome.native_theme();
+    RenderedFrame::draw(viewport, |frame| {
         SessionsFrame {
             state,
             theme: &theme,
         }
         .render(frame, frame.area());
-    }))
+    })
+}
+
+fn screen(state: &SessionsState) -> String {
+    render_mono(state, Viewport::MINIMUM).single_spaced_text()
 }
 
 #[test]
-fn renders_active_and_open_sessions_and_filters_with_slash() {
+fn renders_active_and_open_sessions_and_filters_with_f() {
+    let now = fixed_now();
     let mut state = SessionsState::new(
         PathBuf::from("/repo/toly"),
         SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
         vec![],
     );
-    assert!(screen(&state).contains("Scanning provider profiles"));
+    state.set_test_clock(now, None);
+    let loading = screen(&state);
+    assert!(loading.contains("Scanning provider profiles"));
+    assert!(loading.contains("Scanning..."));
 
-    state.set_report(sample_report());
+    state.set_report(sample_report_at(now));
+    state.set_test_clock(now, Some(12));
     let rendered = screen(&state);
-    assert!(rendered.contains("Sessions · recovery"));
-    assert!(rendered.contains("Scope: folder toly"));
-    assert!(rendered.contains("up to 20 recent/acct"));
-    assert!(rendered.contains("Session recovery: resumes on the account that owns it"));
-    assert!(rendered.contains("▾ /repo/toly (this folder) · 2"));
-    assert!(rendered.contains("codex codex-work ● active"));
+    assert!(rendered.contains("Toly / Sessions"));
+    assert!(rendered.contains("Current folder Updated 12s ago"));
+    assert!(rendered.contains("[-] /repo/toly (current) · 2"));
     assert!(rendered.contains("Fix MCP auth"));
-    assert!(rendered.contains("claude claude-main saved"));
+    assert!(rendered.contains("codex-work"));
+    assert!(rendered.contains("active · 5m ago"));
     assert!(rendered.contains("Refactor routing"));
-    // Non-current folder starts collapsed with ▸ and expands on Enter.
-    assert!(rendered.contains("▸ other / no folder · 1"));
+    assert!(rendered.contains("claude-main"));
+    assert!(rendered.contains("2h ago"));
+    // Non-current folder starts collapsed with [+] and expands on Enter.
+    assert!(rendered.contains("[+] other / no folder · 1"));
     assert!(!rendered.contains("Investigate locks"));
 
-    // Move to the collapsed folder row (index 3) and press Enter to expand it.
-    state.handle_key(KeyCode::End, KeyModifiers::NONE);
+    // Move from first session (index 1) -> second session (index 2) -> collapsed folder (index 3).
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
         SessionsEffect::None
     );
     let expanded = screen(&state);
-    assert!(expanded.contains("▾ other / no folder · 1"));
-    assert!(expanded.contains("agy agy-work ◐ recent"));
+    assert!(expanded.contains("[-] other / no folder · 1"));
     assert!(expanded.contains("Investigate locks"));
+    assert!(expanded.contains("agy-work"));
 
     // Press Enter on the folder header again to collapse it.
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
         SessionsEffect::None
     );
-    assert!(screen(&state).contains("▸ other / no folder · 1"));
+    assert!(screen(&state).contains("[+] other / no folder · 1"));
 
+    // Press `f` to enter Find mode, filter for "Refactor", and accept with Enter.
     assert_eq!(
-        state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE),
+        state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE),
         SessionsEffect::None
     );
     for ch in "Refactor".chars() {
@@ -113,7 +140,7 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     }
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
     let filtered = screen(&state);
-    assert!(filtered.contains("Search loaded scope: /Refactor"));
+    assert!(filtered.contains("Find Refactor (1 of 3)"));
     assert!(filtered.contains("Refactor routing"));
     assert!(!filtered.contains("Fix MCP auth"));
 
@@ -165,8 +192,7 @@ fn load_more_raises_recent_cap_and_clear_scope_resets_filters() {
     );
     state.set_report(sample_report());
     let rendered = screen(&state);
-    assert!(rendered.contains("claude · claude-main"));
-    assert!(rendered.contains("up to 20 recent/acct"));
+    assert!(rendered.contains("Current folder · claude · claude-main"));
 
     assert_eq!(
         state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE),
@@ -176,10 +202,11 @@ fn load_more_raises_recent_cap_and_clear_scope_resets_filters() {
         state.filter().limit_per_account,
         DEFAULT_SESSION_LIMIT + LOAD_MORE_STEP
     );
+    state.set_report(sample_report());
+    assert!(screen(&state).contains("cap 40/acct"));
 
     // Clear scope drops folder, provider, account, and active query.
-    state.set_report(sample_report());
-    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
     state.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(
@@ -204,11 +231,255 @@ fn ctrl_c_quits_even_while_help_or_search_is_open() {
     state.handle_key(KeyCode::Char('q'), KeyModifiers::NONE);
     assert!(!state.help);
 
-    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
     assert_eq!(
         state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
         SessionsEffect::Quit
     );
+}
+
+#[test]
+fn find_allows_up_down_pick_and_esc_restores_previous_query() {
+    let now = fixed_now();
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    state.set_report(sample_report_at(now));
+
+    // Apply initial filter matching both sessions in /repo/toly via folder/repo text.
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
+    for ch in "toly".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(state.query_text(), "toly");
+
+    // Re-enter Find, edit query, then Esc restores previous "toly" query.
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Char('z'), KeyModifiers::NONE);
+    assert_eq!(state.query_text(), "tolyz");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!state.is_searching());
+    assert_eq!(state.query_text(), "toly");
+
+    // Enter Find again, move Down to pick the second matching session, Enter keeps that pick.
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    let SessionsEffect::Launch(boxed) = state.handle_key(KeyCode::Enter, KeyModifiers::NONE) else {
+        panic!("expected Launch on picked search result");
+    };
+    assert_eq!(
+        boxed.1.resume,
+        Some(ResumeMode::Id(
+            "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid")
+        ))
+    );
+}
+
+#[test]
+fn empty_current_folder_offers_all_folders_and_activates_on_enter() {
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/empty"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/empty"))),
+        vec![],
+    );
+    state.set_report(SessionScanReport::default());
+    let frame = render_mono(&state, Viewport::MINIMUM);
+    frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Enter All folders", "Esc Back", "/ Menu", "? Help"],
+        SELECTION_MARKER,
+        &["No sessions in current folder.", "Show all folders"],
+    );
+
+    // Default focused row in empty current folder is "Show all folders".
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert!(state.filter().directory.is_none());
+}
+
+#[test]
+fn partial_scan_error_shows_warning_while_keeping_sessions() {
+    let now = fixed_now();
+    let mut report = sample_report_at(now);
+    report.warnings.push((
+        "codex-home".parse().expect("id"),
+        "profile directory missing".to_owned(),
+    ));
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    state.set_test_clock(now, Some(5));
+    state.set_report(report);
+
+    let text = screen(&state);
+    assert!(text.contains("Fix MCP auth"));
+    assert!(text.contains("codex-home: profile directory missing"));
+}
+
+#[test]
+fn help_renders_here_and_everywhere_and_closes_on_esc_q_or_question() {
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    state.set_report(sample_report());
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(state.is_help());
+
+    for viewport in Viewport::ALL {
+        let frame = render_mono(&state, viewport);
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_reserved_footer(&["Up/Down Scroll", "Esc Close"]);
+        let text = frame.single_spaced_text();
+        assert!(text.contains("Toly / Sessions / Help"), "{text}");
+        assert!(text.contains("Here"), "{text}");
+        assert!(text.contains("Everywhere"), "{text}");
+    }
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!state.is_help());
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(!state.is_help());
+}
+
+#[test]
+fn accept_at_80x24_and_128x38_with_no_color_including_wide_and_long_paths() {
+    let now = fixed_now();
+    let long_dir = PathBuf::from(SAMPLE_LONG_PATH);
+    let mut state = SessionsState::new(
+        long_dir.clone(),
+        SessionFilter::for_directory(Some(long_dir.clone())),
+        vec!["--model".to_owned(), "opus".to_owned()],
+    );
+    state.set_test_clock(now, Some(12));
+    state.set_report(SessionScanReport {
+        sessions: vec![ListedSession {
+            account_id: "claude-work".parse().expect("id"),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid"),
+                title: Some(format!("{SAMPLE_WIDE_TEXT} {SAMPLE_COMBINING_TEXT}")),
+                directory: Some(long_dir),
+                updated_at: now - Duration::minutes(4),
+                state: SessionState::Active,
+            },
+            account_active_pids: 1,
+        }],
+        warnings: vec![],
+    });
+
+    for viewport in Viewport::ALL {
+        let frame = render_mono(&state, viewport);
+        let text = frame.assert_layout_invariants(
+            ColorCapability::Monochrome,
+            &["Enter Resume", "Esc Back", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &["Toly / Sessions", "claude-work", "subscription_renewal.rs"],
+        );
+        if viewport == Viewport::WIDE {
+            assert!(
+                text.contains("Selected session"),
+                "128x38 wide mode must render passive preview:\n{text}"
+            );
+            assert!(
+                text.contains("Forwarded args: --model opus"),
+                "wide preview should show forwarded args:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sessions_list_and_sessions_empty_goldens() {
+    let now = fixed_now();
+    let cwd = PathBuf::from("/repo/demo");
+    let mut list_state = SessionsState::new(
+        cwd.clone(),
+        SessionFilter::for_directory(Some(cwd.clone())),
+        vec![],
+    );
+    list_state.set_test_clock(now, Some(12));
+    list_state.set_report(SessionScanReport {
+        sessions: vec![
+            ListedSession {
+                account_id: "claude-work".parse().expect("id"),
+                provider: ProviderKind::Claude,
+                session: ProviderSession {
+                    id: "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid"),
+                    title: Some("Fix reset display".to_owned()),
+                    directory: Some(cwd.clone()),
+                    updated_at: "2026-01-14T16:40:00Z".parse().expect("ts"),
+                    state: SessionState::Saved,
+                },
+                account_active_pids: 0,
+            },
+            ListedSession {
+                account_id: "codex-home".parse().expect("id"),
+                provider: ProviderKind::Codex,
+                session: ProviderSession {
+                    id: "01a2343b-7a3b-7bf0-a1cc-4d02cf6075e5".parse().expect("sid"),
+                    title: Some("Review defaults".to_owned()),
+                    directory: Some(cwd.clone()),
+                    updated_at: "2026-01-12T09:10:00Z".parse().expect("ts"),
+                    state: SessionState::Saved,
+                },
+                account_active_pids: 0,
+            },
+        ],
+        warnings: vec![],
+    });
+    let list_frame = render_mono(&list_state, Viewport::MINIMUM);
+    list_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &[
+            "Enter Resume",
+            "f Find",
+            "a Folders",
+            "Esc Back",
+            "/ Menu",
+            "? Help",
+        ],
+        SELECTION_MARKER,
+        &[
+            "Toly / Sessions",
+            "Current folder Updated 12s ago",
+            "Fix reset display",
+            "claude-work",
+            "Yesterday 16:40",
+            "Review defaults",
+            "codex-home",
+            "Mon 09:10",
+        ],
+    );
+    assert_local_snapshot("sessions-list", &list_frame.text());
+
+    let mut empty_state =
+        SessionsState::new(cwd.clone(), SessionFilter::for_directory(Some(cwd)), vec![]);
+    empty_state.set_test_clock(now, Some(12));
+    empty_state.set_report(SessionScanReport::default());
+    let empty_frame = render_mono(&empty_state, Viewport::MINIMUM);
+    empty_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Enter All folders", "Esc Back", "/ Menu", "? Help"],
+        SELECTION_MARKER,
+        &[
+            "Toly / Sessions",
+            "No sessions in current folder.",
+            "Show all folders",
+        ],
+    );
+    assert_local_snapshot("sessions-empty", &empty_frame.text());
 }
 
 proptest::proptest! {
@@ -216,12 +487,10 @@ proptest::proptest! {
 
     #[test]
     fn sessions_navigation_filter_scope_and_focus_invariants_hold(
-        keys in proptest::collection::vec(0usize..18, 0..48),
+        keys in proptest::collection::vec(0usize..20, 0..48),
         viewport_idx in 0usize..2,
         scoped_account in proptest::bool::ANY,
     ) {
-        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
-
         let filter = if scoped_account {
             SessionFilter {
                 provider: Some(ProviderKind::Codex),
@@ -239,18 +508,20 @@ proptest::proptest! {
             (KeyCode::Up, KeyModifiers::NONE),
             (KeyCode::Home, KeyModifiers::NONE),
             (KeyCode::End, KeyModifiers::NONE),
+            (KeyCode::PageUp, KeyModifiers::NONE),
+            (KeyCode::PageDown, KeyModifiers::NONE),
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::BackTab, KeyModifiers::NONE),
             (KeyCode::Char('j'), KeyModifiers::NONE),
             (KeyCode::Char('k'), KeyModifiers::NONE),
             (KeyCode::Char('a'), KeyModifiers::NONE),
             (KeyCode::Char('c'), KeyModifiers::NONE),
             (KeyCode::Char('m'), KeyModifiers::NONE),
-            (KeyCode::Char('/'), KeyModifiers::NONE),
+            (KeyCode::Char('f'), KeyModifiers::NONE),
             (KeyCode::Char('r'), KeyModifiers::NONE),
             (KeyCode::Char('?'), KeyModifiers::NONE),
             (KeyCode::Esc, KeyModifiers::NONE),
             (KeyCode::Enter, KeyModifiers::NONE),
-            (KeyCode::Left, KeyModifiers::NONE),
-            (KeyCode::Right, KeyModifiers::NONE),
             (KeyCode::Backspace, KeyModifiers::NONE),
             (KeyCode::Char('u'), KeyModifiers::CONTROL),
         ];
@@ -265,7 +536,7 @@ proptest::proptest! {
             // Cap bounds.
             proptest::prop_assert!(state.filter().limit_per_account >= DEFAULT_SESSION_LIMIT);
             proptest::prop_assert!(state.filter().limit_per_account <= MAX_SESSION_LIMIT);
-            // Cursor bounds against visible folder + session display rows.
+            // Cursor bounds against visible folder + session + action display rows.
             let rows = state.display_rows();
             if rows.is_empty() {
                 proptest::prop_assert_eq!(state.cursor, 0);
@@ -282,14 +553,151 @@ proptest::proptest! {
             SessionsEffect::Quit
         );
 
-        let theme = Theme::default();
-        let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Sessions"], |frame| {
-            SessionsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        });
+        let viewport = Viewport::ALL[viewport_idx];
+        let captured = render_mono(&state, viewport);
+        captured.assert_bounds();
+        captured.assert_monochrome();
+        if state.is_help() {
+            captured.assert_reserved_footer(&["Esc Close"]);
+        } else {
+            captured.assert_unique_marker(SELECTION_MARKER);
+            captured.assert_reserved_footer(&["Esc"]);
+        }
     }
+}
+
+#[test]
+fn resume_keeps_owner_and_forwarded_arguments() {
+    let forwarded = vec![
+        "--model".to_owned(),
+        "claude-opus-4".to_owned(),
+        "--verbose".to_owned(),
+    ];
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        forwarded.clone(),
+    );
+    state.set_report(sample_report());
+
+    let frame = render_mono(&state, Viewport::MINIMUM);
+    let text = frame.single_spaced_text();
+    assert!(text.contains("Toly / Sessions"), "missing header:\n{text}");
+    assert!(text.contains("[-] "), "missing collapsible folder:\n{text}");
+    assert!(
+        text.contains("claude-main"),
+        "owner must be visible before Enter:\n{text}"
+    );
+    assert!(
+        text.contains("Refactor routing"),
+        "title must be visible before Enter:\n{text}"
+    );
+
+    // Move to the second session in /repo/toly (claude-main) and press Enter.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    let SessionsEffect::Launch(boxed) = state.handle_key(KeyCode::Enter, KeyModifiers::NONE) else {
+        panic!("expected Launch on session row");
+    };
+    let (asked, req) = *boxed;
+    assert_eq!(asked, "claude (claude-main)");
+    assert_eq!(req.account, Some("claude-main".parse().expect("id")));
+    assert_eq!(req.provider, Some(ProviderKind::Claude));
+    assert_eq!(
+        req.resume,
+        Some(ResumeMode::Id(
+            "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid")
+        ))
+    );
+    assert_eq!(req.args, forwarded);
+}
+
+#[test]
+fn cached_session_selection_survives_refresh() {
+    let cwd = PathBuf::from("/repo/toly");
+    let filter = SessionFilter::for_directory(Some(cwd.clone()));
+    let cached_at = Instant::now()
+        .checked_sub(std::time::Duration::from_secs(30))
+        .unwrap_or_else(Instant::now);
+    let mut state = SessionsState::default();
+    state.open_cached(cwd, filter, vec![], Some((sample_report(), cached_at)));
+    assert!(state.is_refreshing());
+
+    // Select the second session (claude-main) while cached results are refreshing.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    let target_sid = "52b5f9f1-87f7-41c9-a126-08096f396a66";
+
+    // A fresh scan adds a newer session at the top, shifting claude-main down.
+    let mut refreshed = sample_report();
+    refreshed.sessions.insert(
+        0,
+        ListedSession {
+            account_id: "codex-home".parse().expect("id"),
+            provider: ProviderKind::Codex,
+            session: ProviderSession {
+                id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".parse().expect("sid"),
+                title: Some("Newest session".to_owned()),
+                directory: Some(PathBuf::from("/repo/toly")),
+                updated_at: Utc::now(),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        },
+    );
+    state.set_report(refreshed);
+    assert!(!state.is_refreshing());
+
+    // A subsequent failed scan retains prior results, cached age, selection, and error notice.
+    state.set_report(SessionScanReport {
+        sessions: vec![],
+        warnings: vec![(
+            "codex-work".parse().expect("id"),
+            "scan timed out".to_owned(),
+        )],
+    });
+    assert!(
+        !state.visible().is_empty(),
+        "failed refresh must retain prior cached sessions"
+    );
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("scan timed out")),
+        "failed refresh must retain error cause"
+    );
+    let SessionsEffect::Launch(boxed) = state.handle_key(KeyCode::Enter, KeyModifiers::NONE) else {
+        panic!("selection must stay on claude-main session");
+    };
+    assert_eq!(
+        boxed.1.resume,
+        Some(ResumeMode::Id(target_sid.parse().expect("sid")))
+    );
+}
+
+#[test]
+fn late_filter_result_cannot_replace_scope() {
+    let cwd = PathBuf::from("/repo/toly");
+    let current_filter = SessionFilter::for_directory(Some(cwd.clone()));
+    let mut state = SessionsState::new(cwd, current_filter.clone(), vec![]);
+    state.set_report(sample_report());
+
+    // User switches scope to all folders (`a`), triggering a new scan.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('a'), KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert!(state.filter().directory.is_none());
+
+    // Late response for the previous current-folder filter must be rejected.
+    let stale_report = SessionScanReport {
+        sessions: vec![],
+        warnings: vec![("codex-work".parse().expect("id"), "stale".to_owned())],
+    };
+    assert!(
+        !state.apply_report_for(&current_filter, stale_report),
+        "stale filter result must be rejected"
+    );
+    assert!(state.filter().directory.is_none());
+    assert!(state.is_refreshing());
+    assert!(state.notice.is_none());
 }
