@@ -1,56 +1,67 @@
-//! Drawing the accounts screens inside the 80x24 minimum.
+//! Top-level render dispatch, Help view, and shared column helpers for Accounts screens.
 
-use super::{AccountsData, AccountsState};
-use crate::tui::theme::Theme;
-use crate::tui::view::{MainTab, panel, render_footer, render_keys, render_tab_bar};
+use super::{AccountState, AccountsData, AccountsState};
+use crate::tui::theme::{Theme, ThemeRole};
+use crate::tui::view::{
+    ShellHints, ShellSpec, ShellSplit, UNSELECTED_PREFIX, display_width, fit_cells, group_gap,
+    render_shell, wrap_cells,
+};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 use std::collections::{BTreeMap, HashSet};
-use toly_core::{AccountId, AccountTelemetrySummary};
+use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary};
 
-/// Rows of the answer to a choice or the progress of a probe.
-const NOTICE_ROWS: u16 = 2;
-/// Rows of the rule above the footer and the footer.
-const BOTTOM_ROWS: u16 = 2;
+/// Width of the key binding column in the Help view.
+const HELP_KEY_COL_WIDTH: usize = 14;
 
-/// Every key of the list.
-const LIST_KEYS: &[(&str, &str)] = &[
-    ("1-6", "jump to a top tab"),
-    ("↑↓ / j k", "select an account"),
-    ("Home / End", "first or last account"),
-    ("→ / enter", "open account details"),
-    ("← / esc", "focus top tabs"),
-    ("l", "log in, leaving toly"),
-    ("space", "enable or disable"),
-    ("r", "probe every account"),
-    ("s / f / p", "sort / filter state / filter provider"),
-    ("a / i", "add account / import installed CLIs"),
-    ("/", "command palette"),
-    ("? / esc", "close this help"),
-    ("q / ctrl+c", "quit"),
+/// Local shortcuts shown under "Here" when viewing the Accounts list.
+const LIST_HERE_KEYS: &[(&str, &str)] = &[
+    ("Enter", "Open account details"),
+    ("f", "Filters and sort"),
+    ("a", "Add account"),
+    ("i", "Import installed CLIs"),
+    ("l", "Log in to selected account"),
+    ("r", "Probe all accounts"),
+    ("Space", "Enable or disable selected account"),
+    ("s / p", "Cycle sort order / provider filter"),
 ];
 
-/// Every key of the detail.
-const DETAIL_KEYS: &[(&str, &str)] = &[
-    ("1-6", "jump to a top tab"),
+/// Local shortcuts shown under "Here" when viewing Account Detail or a subview.
+const DETAIL_HERE_KEYS: &[(&str, &str)] = &[
     (
-        "←→ / tab",
-        "switch inner tab (Quota, Sessions, Profile, Stats)",
+        "Enter",
+        "Open selected row (Quota, Sessions, Profile, Stats, Models)",
     ),
-    ("← / esc", "back to accounts list"),
-    ("enter", "run on this account"),
-    ("l", "log in, leaving toly"),
-    ("e", "edit name, label and priority"),
-    ("d / space", "enable or disable in routing"),
-    ("x", "remove account"),
-    ("r", "probe every account"),
-    ("m / g", "switch quota vs models / next model scope"),
-    ("PgUp / PgDn", "page quota or model lines"),
-    ("T", "open 4 Usage focused on this account"),
-    ("? / esc", "close this help"),
-    ("q / ctrl+c", "quit"),
+    ("o", "Run with options for this account"),
+    ("e", "Edit account ID, label, and priority"),
+    ("l", "Log in to this account"),
+    ("d / Space", "Enable or disable account in routing"),
+    ("x", "Remove or purge account"),
+    ("r", "Probe accounts"),
+    ("T", "Open Usage focused on this account"),
+];
+
+/// Local shortcuts shown under "Here" when viewing Probe progress.
+const PROGRESS_HERE_KEYS: &[(&str, &str)] = &[
+    ("Enter / Esc", "Return while probe continues in background"),
+    ("Up / Down", "Scroll or select Retry after a failure"),
+];
+
+/// Global shortcuts shown under "Everywhere" in Help.
+const EVERYWHERE_KEYS: &[(&str, &str)] = &[
+    ("Up / Down", "Move selection or scroll"),
+    ("PgUp / PgDn", "Scroll page"),
+    ("/", "Open Menu and search"),
+    (
+        "1-6",
+        "Jump to Launch, Accounts, Sessions, Usage, Settings, Doctor",
+    ),
+    ("Esc", "Go back one level"),
+    ("?", "Close this help"),
+    ("q / Ctrl+C", "Quit"),
 ];
 
 /// Everything one frame of the accounts screens is drawn from.
@@ -61,7 +72,7 @@ pub(in crate::tui) struct AccountsFrame<'a> {
     /// While a probe runs, the accounts it has already measured.
     pub(in crate::tui) probed: Option<&'a HashSet<AccountId>>,
     /// Where the profile of the account in detail is.
-    pub(in crate::tui) profile: &'a dyn Fn(&toly_core::AccountConfig) -> String,
+    pub(in crate::tui) profile: &'a dyn Fn(&AccountConfig) -> String,
     /// Progress or result of a probe.
     pub(in crate::tui) status: Option<&'a str>,
     /// Cached per-account telemetry for the optional side-by-side detail panel.
@@ -69,112 +80,193 @@ pub(in crate::tui) struct AccountsFrame<'a> {
 }
 
 impl AccountsFrame<'_> {
-    #[allow(clippy::too_many_lines)]
+    /// Draws the active Accounts screen, subview, probe progress, help, or legacy form.
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let detail = self
             .state
             .detail
             .as_ref()
             .and_then(|id| self.data.accounts.iter().find(|a| &a.id == id));
-        let title = match detail {
-            _ if self.state.add.is_some() => " Accounts > add ".to_owned(),
-            _ if self.state.import.is_some() => " Accounts > import ".to_owned(),
-            _ if self.state.progress => " Accounts > probe ".to_owned(),
-            Some(account) => format!(" Accounts > {} ", account.id),
-            None => " Accounts ".to_owned(),
-        };
-        let count = format!(" {} accounts ", self.data.accounts.len());
-        let block = panel(title, true, self.theme)
-            .title(Line::raw(count).alignment(Alignment::Right))
-            .border_style(self.theme.line());
-        let inner = render_tab_bar(frame, block.inner(area), MainTab::Accounts, self.theme);
-        frame.render_widget(block, area);
-        let [body, notice, bottom] = Layout::vertical([
-            Constraint::Min(0),
-            Constraint::Length(NOTICE_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
 
-        let keys: Vec<(&str, &str)> = if self.state.progress {
-            self.render_progress(frame, body);
-            vec![("esc", "back, the probe continues")]
-        } else if let Some(list) = &self.state.import {
-            self.render_import(frame, body, list);
-            vec![
-                ("↑↓", "move"),
-                ("space", "mark"),
-                ("enter", "import"),
-                ("esc", "cancel"),
-            ]
-        } else if let Some(form) = &self.state.add {
-            self.render_add(frame, body, form);
-            vec![
-                ("↑↓/tab", "field"),
-                ("space/←→", "change"),
-                ("enter", "add"),
-                ("esc", "cancel"),
-            ]
-        } else if let Some((account, form)) = detail.zip(self.state.edit.as_ref()) {
-            self.render_edit(frame, body, account, form);
-            vec![("tab", "next field"), ("enter", "save"), ("esc", "cancel")]
-        } else if let Some((account, form)) = detail.zip(self.state.removal.as_ref()) {
-            self.render_removal(frame, body, account, form);
-            if form.typed.is_some() {
-                vec![("enter", "delete"), ("esc", "back")]
-            } else {
-                vec![("↑↓", "choose"), ("enter", "select"), ("esc", "cancel")]
-            }
-        } else if let Some(account) = detail {
-            self.render_detail(frame, body, account);
-            let toggle_verb = if account.enabled { "disable" } else { "enable" };
-            vec![
-                ("l", "log in"),
-                ("enter", "run here"),
-                ("e", "edit"),
-                ("d", toggle_verb),
-                ("x", "remove"),
-                ("←→", "tab"),
-                ("?", "help"),
-                ("esc", "list"),
-            ]
-        } else {
-            self.render_list(frame, body);
-            vec![
-                ("enter", "details"),
-                ("a", "add"),
-                ("i", "import"),
-                ("l", "login"),
-                ("r", "probe"),
-                ("?", "help"),
-                ("esc", "tabs"),
-            ]
-        };
-
-        self.render_notice(frame, notice);
-        render_footer(frame, bottom, &keys, self.theme);
-        if self.state.help {
-            let help = if detail.is_some() {
-                DETAIL_KEYS
-            } else {
-                LIST_KEYS
-            };
-            render_keys(frame, area, help, self.theme);
+        if self.try_render_form(frame, area, detail) {
+            return;
         }
+        if self.state.help {
+            self.render_help(frame, area, detail);
+            return;
+        }
+        if self.state.progress {
+            self.render_progress(frame, area);
+            return;
+        }
+        if let Some(id) = &self.state.detail {
+            if let Some(account) = detail {
+                self.render_detail(frame, area, account);
+            } else {
+                self.render_missing_detail(frame, area, id);
+            }
+            return;
+        }
+        self.render_list(frame, area);
     }
 
-    fn render_notice(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(text) = self.state.notice.as_deref().or(self.status) else {
+    fn render_help(&self, frame: &mut Frame<'_>, area: Rect, detail: Option<&AccountConfig>) {
+        let (title, context, here_keys) = if self.state.progress {
+            (
+                "Toly / Accounts / Probe / Help".to_owned(),
+                "Probe shortcuts",
+                PROGRESS_HERE_KEYS,
+            )
+        } else if let Some(account) = detail {
+            let sub = self
+                .state
+                .detail_subview_title()
+                .map_or_else(String::new, |name| format!(" / {name}"));
+            (
+                format!("Toly / Accounts / {}{sub} / Help", account.id),
+                "Account shortcuts",
+                DETAIL_HERE_KEYS,
+            )
+        } else {
+            (
+                "Toly / Accounts / Help".to_owned(),
+                "Accounts list shortcuts",
+                LIST_HERE_KEYS,
+            )
+        };
+
+        let spec = ShellSpec {
+            title: &title,
+            title_right: None,
+            context,
+            selected_action: None,
+            hints: ShellHints {
+                esc_label: Some("Close"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(&[
+                    ("Up/Down", "Scroll"),
+                    ("Esc", "Close"),
+                    ("?", "Close"),
+                    ("q", "Close"),
+                ]),
+            },
+            status: None,
+            split: ShellSplit::SingleColumn,
+        };
+        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
             return;
         };
-        let paragraph = Paragraph::new(Line::styled(text.to_owned(), self.theme.ink()))
-            .wrap(Wrap { trim: true });
-        let padded = Rect::new(
-            area.x + 1,
-            area.y,
-            area.width.saturating_sub(2),
-            area.height,
-        );
-        frame.render_widget(paragraph, padded);
+
+        let width = usize::from(regions.primary.width);
+        let desc_w = width.saturating_sub(2 + HELP_KEY_COL_WIDTH + 1).max(8);
+        let indent = format!("{UNSELECTED_PREFIX}{}", " ".repeat(HELP_KEY_COL_WIDTH + 1));
+
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for (heading, entries) in [("Here", here_keys), ("Everywhere", EVERYWHERE_KEYS)] {
+            if !lines.is_empty() {
+                lines.push(group_gap());
+            }
+            lines.push(Line::styled(
+                format!("{UNSELECTED_PREFIX}{heading}"),
+                self.theme
+                    .role(ThemeRole::Heading)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            for &(key, desc) in entries {
+                let wrapped = wrap_cells(desc, desc_w);
+                for (idx, chunk) in wrapped.into_iter().enumerate() {
+                    if idx == 0 {
+                        lines.push(Line::from(vec![
+                            Span::styled(UNSELECTED_PREFIX, self.theme.role(ThemeRole::Ink)),
+                            Span::styled(
+                                fit_with_pad(key, HELP_KEY_COL_WIDTH),
+                                self.theme.role(ThemeRole::Heading),
+                            ),
+                            Span::raw(" "),
+                            Span::styled(chunk, self.theme.role(ThemeRole::Ink)),
+                        ]));
+                    } else {
+                        lines.push(Line::styled(
+                            format!("{indent}{chunk}"),
+                            self.theme.role(ThemeRole::Ink),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let height = usize::from(regions.primary.height);
+        let max_scroll = lines.len().saturating_sub(height);
+        let scroll = self.state.help_scroll.min(max_scroll);
+        let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+        frame.render_widget(Paragraph::new(visible), regions.primary);
     }
+}
+
+/// Fits `text` to at most `width` display cells and right-pads with ASCII spaces to `width`.
+pub(super) fn fit_with_pad(text: &str, width: usize) -> String {
+    let fitted = fit_cells(text, width);
+    let pad = width.saturating_sub(display_width(&fitted));
+    if pad == 0 {
+        fitted
+    } else {
+        format!("{fitted}{}", " ".repeat(pad))
+    }
+}
+
+/// Formats exact per-state account counts without rounding or hiding any category.
+pub(super) fn account_counts_summary(data: AccountsData<'_>) -> String {
+    if data.accounts.is_empty() {
+        return String::new();
+    }
+    let (mut ready, mut partial, mut unknown) = (0usize, 0usize, 0usize);
+    let (mut unavailable, mut failed, mut disabled) = (0usize, 0usize, 0usize);
+    for account in data.accounts {
+        match data.state_of(account) {
+            AccountState::Ready => ready += 1,
+            AccountState::Unknown => unknown += 1,
+            AccountState::Partial => partial += 1,
+            AccountState::Cooling(_) | AccountState::Exhausted => unavailable += 1,
+            AccountState::AuthRequired | AccountState::ProbeError => failed += 1,
+            AccountState::Disabled => disabled += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if ready > 0 {
+        parts.push(format!("{ready} ready"));
+    }
+    if partial > 0 {
+        parts.push(format!("{partial} partial"));
+    }
+    if unknown > 0 {
+        parts.push(format!("{unknown} unknown"));
+    }
+    if unavailable > 0 {
+        parts.push(format!("{unavailable} unavailable"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if disabled > 0 {
+        parts.push(format!("{disabled} off"));
+    }
+    parts.join(", ")
+}
+
+/// Windows `lines` to `height` keeping `focus_line` inside the viewport.
+pub(super) fn render_scrollable_lines(
+    lines: Vec<Line<'static>>,
+    focus_line: usize,
+    height: usize,
+) -> Vec<Line<'static>> {
+    if height == 0 || lines.len() <= height {
+        return lines;
+    }
+    let max_start = lines.len().saturating_sub(height);
+    let start = focus_line
+        .saturating_sub(height.saturating_sub(1))
+        .min(max_start);
+    lines.into_iter().skip(start).take(height).collect()
 }

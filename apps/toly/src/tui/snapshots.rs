@@ -197,23 +197,31 @@ fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
     let done = HashSet::from([accounts[0].id.clone()]);
     let mut state = AccountsState::default();
     state.show_progress();
-    let profile = |_: &AccountConfig| String::new();
-    assert_centred(3..19, |frame, theme| {
-        AccountsFrame {
-            state: &state,
-            data: AccountsData {
-                accounts: &accounts,
-                statuses: &statuses,
-                now,
-            },
-            theme,
-            probed: Some(&done),
-            profile: &profile,
-            status: None,
-            telemetry: None,
-        }
-        .render(frame, frame.area());
-    });
+    let rendered = render(
+        &state,
+        AccountsData {
+            accounts: &accounts,
+            statuses: &statuses,
+            now,
+        },
+        Some(&done),
+        LARGE,
+    );
+    let rows: Vec<&str> = rendered.lines().collect();
+    let title_row = rows.first().expect("title row");
+    // 160-column terminal centers a 120-cell surface with 20 left cells + 2-cell inset.
+    assert!(
+        title_row.starts_with(&format!("{}Toly / Accounts / Probe", " ".repeat(22))),
+        "surface not centered at 160x45:\n{rendered}"
+    );
+    assert!(rendered.contains("Back to Accounts"), "{rendered}");
+}
+
+#[test]
+fn the_filters_sheet_at_the_minimum_size() {
+    let mut state = AccountsState::default();
+    assert_eq!(press(&mut state, KeyCode::Char('f')), AccountsEffect::None);
+    assert_snapshot("account-filters", &screen(&state, MINIMUM));
 }
 
 #[test]

@@ -1,50 +1,46 @@
-//! The accounts screens: the list, one account in detail and the progress of a probe.
-mod modes;
+//! The accounts screens: the list, one account in detail, filters, and probe progress.
 
 mod add;
-
 mod add_view;
-
 mod detail;
-
 mod edit;
-
+mod forms;
 pub(in crate::tui) mod import;
-
 mod list;
-
+mod modes;
 mod progress;
-
 mod remove;
-
 #[cfg(test)]
 mod tests;
-
 mod view;
 
 use crate::tui::quota::account_state;
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKind, StatusLookup};
 
 pub(crate) use add::AddPreview;
 pub(in crate::tui) use add::Addition;
-pub(in crate::tui) use detail::DetailTab;
+pub(in crate::tui) use detail::{DetailSubview, DetailTab};
 pub(in crate::tui) use edit::AccountChange;
+pub(in crate::tui) use list::{FiltersDraft, ListAction};
 pub(in crate::tui) use modes::{AccountState, FilterMode, SortMode};
 pub(crate) use remove::FolderSize;
 pub(in crate::tui) use remove::Removal;
 pub(in crate::tui) use view::AccountsFrame;
 
-/// Most quota or model lines shown at once in the detail of an account.
+/// Most quota or model lines shown at once in legacy detail paging.
+#[cfg(test)]
 pub(in crate::tui) const QUOTA_PAGE_SIZE: usize = 5;
+/// Lines scrolled per PageUp/PageDown in Help or read-only detail subviews.
+const HELP_PAGE_STEP: usize = 8;
 
 /// What a key on these screens asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) enum AccountsEffect {
     None,
-    /// Return to the home.
+    /// Return to the previous screen on the visit stack.
     Back,
     Quit,
     Probe,
@@ -63,10 +59,16 @@ pub(in crate::tui) enum AccountsEffect {
     /// Look for the installed CLIs to import.
     ReadImport,
     Import(Vec<ProviderKind>),
-    /// Load local telemetry for one account's optional side panel.
+    /// Load local telemetry for one account's stats view or optional side panel.
     LoadTelemetry(AccountId),
     /// Open the full telemetry observer focused on `AccountId`.
     OpenTelemetry(AccountId),
+    /// Open run options pre-selected to `AccountId`.
+    Options(AccountId),
+    /// Continue the most recent session on `AccountId` in the current folder.
+    ResumeLast(AccountId),
+    /// Open the sessions browser scoped to `AccountId`.
+    OpenSessions(AccountId),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -78,11 +80,14 @@ pub(in crate::tui) struct AccountsData<'a> {
 }
 
 impl<'a> AccountsData<'a> {
-    fn status(&self, account: &AccountConfig) -> Option<&'a AccountStatus> {
+    pub(in crate::tui::accounts) fn status(
+        &self,
+        account: &AccountConfig,
+    ) -> Option<&'a AccountStatus> {
         self.statuses.status_for(&account.id)
     }
 
-    fn state_of(&self, account: &AccountConfig) -> AccountState {
+    pub(in crate::tui::accounts) fn state_of(&self, account: &AccountConfig) -> AccountState {
         account_state(
             account,
             self.status(account),
@@ -92,27 +97,50 @@ impl<'a> AccountsData<'a> {
     }
 }
 
-/// What the user has chosen on the accounts screens. The selection follows an account,
-/// not a row, so that a probe that reorders the list does not move it elsewhere.
+/// What the user has chosen on the accounts screens. The selection follows an account ID,
+/// not a row index, so a background probe that reorders the list keeps the same account.
 #[derive(Debug, Clone, Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub(in crate::tui) struct AccountsState {
     selected: Option<AccountId>,
+    /// Last focused account ID, used to pick the next surviving neighbor after removal.
+    last_account: Option<AccountId>,
+    /// Implicit initial account ID pinned before the user moves or after refresh.
+    pinned_selected: RefCell<Option<AccountId>>,
+    /// Last rendered visible account order for neighbor selection after removal.
+    last_order: RefCell<Vec<AccountId>>,
+    /// Focused non-account action row in the list, if any.
+    list_action: Option<ListAction>,
+    /// Open Filters and sort sheet, holding pre-edit values for Esc restore.
+    filters: Option<FiltersDraft>,
     /// The account whose detail is open.
     detail: Option<AccountId>,
+    /// Focused row inside Account Detail.
+    detail_cursor: usize,
+    /// Active read-only subview inside Account Detail (`Quota`, `Models`, `Profile`, `Stats`).
+    detail_subview: Option<DetailSubview>,
+    /// Focused row inside a detail subview (e.g. `Open in Usage` inside `Stats`).
+    subview_cursor: usize,
+    /// Vertical scroll offset inside a detail subview.
+    subview_scroll: usize,
+    /// Maximum scroll offset observed in the last rendered detail subview.
+    last_subview_max_scroll: Cell<usize>,
     /// The progress of a probe covers the screen.
     progress: bool,
+    /// Focused action row inside Probe progress (`0` = Back, `1` = Retry if failed).
+    progress_cursor: usize,
+    /// Vertical scroll offset inside Probe progress.
+    progress_scroll: usize,
     sort: SortMode,
     filter: FilterMode,
     provider_filter: Option<ProviderKind>,
     detail_tab: DetailTab,
     quota_page: usize,
-    /// The last page of the quota as last drawn, which depends on the rows left for it.
-    last_quota_page: Cell<usize>,
     show_models: bool,
     scope_index: usize,
     show_telemetry: bool,
     help: bool,
+    help_scroll: usize,
     /// The open edit of the account in detail.
     edit: Option<edit::EditForm>,
     /// The open question about removing the account in detail.
@@ -139,7 +167,12 @@ impl AccountsState {
     /// Opens the list, or the detail of `account` when one is named.
     pub(in crate::tui) fn open(&mut self, account: Option<AccountId>) {
         self.progress = false;
+        self.progress_cursor = 0;
+        self.progress_scroll = 0;
         self.help = false;
+        self.help_scroll = 0;
+        self.filters = None;
+        self.list_action = None;
         self.edit = None;
         self.removal = None;
         self.add = None;
@@ -149,13 +182,26 @@ impl AccountsState {
             self.open_detail(account);
         } else {
             self.detail = None;
+            self.detail_cursor = 0;
+            self.detail_subview = None;
+            self.subview_cursor = 0;
+            self.subview_scroll = 0;
+            self.last_account = None;
+            *self.pinned_selected.borrow_mut() = None;
         }
     }
 
     fn open_detail(&mut self, account: AccountId) {
         self.selected = Some(account.clone());
+        self.last_account = Some(account.clone());
+        *self.pinned_selected.borrow_mut() = Some(account.clone());
+        self.list_action = None;
         self.detail = Some(account);
         self.detail_tab = DetailTab::Quota;
+        self.detail_cursor = 0;
+        self.detail_subview = None;
+        self.subview_cursor = 0;
+        self.subview_scroll = 0;
         self.quota_page = 0;
         self.show_models = false;
         self.scope_index = 0;
@@ -164,6 +210,9 @@ impl AccountsState {
     /// Shows the progress of a probe over the current screen.
     pub(in crate::tui) fn show_progress(&mut self) {
         self.progress = true;
+        self.progress_cursor = 0;
+        self.progress_scroll = 0;
+        self.help = false;
         self.notice = None;
     }
 
@@ -172,14 +221,33 @@ impl AccountsState {
         self.notice = Some(notice.into());
     }
 
-    /// Whether a form, overlay, or probe screen currently owns digit keys.
+    /// Whether a form, overlay, filter sheet, or probe screen currently owns digit keys.
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.has_open_form() || self.filters.is_some() || self.help || self.progress
+    }
+
+    /// Whether the active state captures text literals (text edit fields or typed purge prompt).
+    pub(in crate::tui) fn is_text_edit(&self) -> bool {
         self.edit.is_some()
             || self.add.is_some()
-            || self.import.is_some()
-            || self.removal.is_some()
-            || self.help
-            || self.progress
+            || self
+                .removal
+                .as_ref()
+                .is_some_and(|form| form.typed.is_some())
+    }
+
+    /// Returns the active account ID for visit-stack identity and Menu origin tracking.
+    pub(in crate::tui) fn selected_account_id(&self, data: AccountsData<'_>) -> Option<AccountId> {
+        if let Some(id) = &self.detail {
+            return data
+                .accounts
+                .iter()
+                .find(|account| &account.id == id)
+                .map(|account| account.id.clone());
+        }
+        let visible = self.visible(data);
+        self.resolve_selected_account(&visible)
+            .map(|account| account.id.clone())
     }
 
     /// Handles one key.
@@ -196,179 +264,46 @@ impl AccountsState {
                 AccountsEffect::None
             };
         }
-        if self.edit.is_some() {
-            return self.handle_edit_key(code);
+        if let Some(effect) = self.handle_form_key(code) {
+            return effect;
         }
-        if self.import.is_some() {
-            return self.handle_import_key(code);
-        }
-        if self.add.is_some() {
-            return self.handle_add_key(code);
-        }
-        if self.removal.is_some() {
-            return self.handle_removal_key(code);
-        }
-        let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
-            self.help = !(closes || code == KeyCode::Char('?'));
-            return AccountsEffect::None;
+            return self.handle_help_key(code);
         }
         if self.progress {
-            // The probe goes on behind the screen that is returned to.
-            self.progress = !closes;
-            return AccountsEffect::None;
+            return self.handle_progress_key(code, data);
+        }
+        if self.filters.is_some() {
+            return self.handle_filters_key(code, data);
         }
         if code == KeyCode::Char('q') {
             return AccountsEffect::Quit;
         }
-        let current = self.current(data);
         if self.detail.is_some() {
-            return self.handle_open_detail_key(code, current, data);
+            return self.handle_open_detail_key(code, data);
         }
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => self.step(true, data),
-            KeyCode::Up | KeyCode::Char('k') => self.step(false, data),
-            KeyCode::Char('?') => self.help = true,
-            KeyCode::Char('r') => return AccountsEffect::Probe,
-            KeyCode::Char('l') => {
-                if let Some(account) = current {
-                    return AccountsEffect::Login(account.id.clone());
-                }
-            }
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
-                self.notice = None;
-                return AccountsEffect::Back;
-            }
-            KeyCode::Right | KeyCode::Enter => {
-                if let Some(account) = current {
-                    self.notice = None;
-                    self.open_detail(account.id.clone());
-                }
-            }
-            _ => return self.handle_list_key(code, current, data),
-        }
-        AccountsEffect::None
+        self.handle_list_key(code, data)
     }
 
-    fn handle_open_detail_key(
-        &mut self,
-        code: KeyCode,
-        current: Option<&AccountConfig>,
-        data: AccountsData<'_>,
-    ) -> AccountsEffect {
+    fn handle_help_key(&mut self, code: KeyCode) -> AccountsEffect {
         match code {
-            KeyCode::Down | KeyCode::Char('j') => self.step(true, data),
-            KeyCode::Up | KeyCode::Char('k') => self.step(false, data),
-            KeyCode::Char('?') => self.help = true,
-            KeyCode::Char('r') => return AccountsEffect::Probe,
-            KeyCode::Char('l') => {
-                if let Some(account) = current {
-                    return AccountsEffect::Login(account.id.clone());
-                }
+            KeyCode::Esc | KeyCode::Char('q' | '?') => {
+                self.help = false;
+                self.help_scroll = 0;
             }
-            KeyCode::Esc => {
-                self.notice = None;
-                self.detail = None;
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.help_scroll = self.help_scroll.saturating_add(1);
             }
-            KeyCode::Left | KeyCode::Char('h') => {
-                self.notice = None;
-                if self.detail_tab == DetailTab::Quota {
-                    self.detail = None;
-                } else {
-                    self.detail_tab = self.detail_tab.step(false);
-                }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
             }
-            KeyCode::Right | KeyCode::Tab => return self.step_detail_tab(true, current),
-            KeyCode::BackTab => return self.step_detail_tab(false, current),
-            KeyCode::Enter => {
-                if let Some(account) = current {
-                    return if account.enabled {
-                        AccountsEffect::Run(account.id.clone())
-                    } else {
-                        self.notice = Some("Enable the account before running on it.".to_owned());
-                        AccountsEffect::None
-                    };
-                }
+            KeyCode::PageDown => {
+                self.help_scroll = self.help_scroll.saturating_add(HELP_PAGE_STEP);
             }
-            KeyCode::Char('e') => {
-                if let Some(account) = current {
-                    self.start_edit(account);
-                }
+            KeyCode::PageUp => {
+                self.help_scroll = self.help_scroll.saturating_sub(HELP_PAGE_STEP);
             }
-            KeyCode::Char('d' | ' ') => {
-                if let Some(account) = current {
-                    return Self::toggle(account);
-                }
-            }
-            KeyCode::Char('x') => {
-                if let Some(account) = current {
-                    self.notice = None;
-                    self.removal = Some(remove::RemoveForm::new(account.id.clone()));
-                    return AccountsEffect::MeasureProfile(account.id.clone());
-                }
-            }
-            KeyCode::Char('t') => {
-                self.detail_tab = if self.detail_tab == DetailTab::Stats {
-                    DetailTab::Quota
-                } else {
-                    DetailTab::Stats
-                };
-                self.show_telemetry = self.detail_tab == DetailTab::Stats;
-                if self.detail_tab == DetailTab::Stats
-                    && let Some(account) = current
-                {
-                    return AccountsEffect::LoadTelemetry(account.id.clone());
-                }
-            }
-            KeyCode::Char('T') => {
-                if let Some(account) = current {
-                    return AccountsEffect::OpenTelemetry(account.id.clone());
-                }
-            }
-            _ => self.handle_detail_key(code),
-        }
-        AccountsEffect::None
-    }
-
-    fn step_detail_tab(
-        &mut self,
-        forward: bool,
-        current: Option<&AccountConfig>,
-    ) -> AccountsEffect {
-        self.detail_tab = self.detail_tab.step(forward);
-        if matches!(self.detail_tab, DetailTab::Sessions | DetailTab::Stats)
-            && let Some(account) = current
-        {
-            return AccountsEffect::LoadTelemetry(account.id.clone());
-        }
-        AccountsEffect::None
-    }
-
-    fn handle_list_key(
-        &mut self,
-        code: KeyCode,
-        current: Option<&AccountConfig>,
-        data: AccountsData<'_>,
-    ) -> AccountsEffect {
-        match code {
-            KeyCode::Char(' ') => {
-                if let Some(account) = current {
-                    return Self::toggle(account);
-                }
-            }
-            KeyCode::Home => self.select_row(0, data),
-            KeyCode::End => {
-                let last = self.visible(data).len().saturating_sub(1);
-                self.select_row(last, data);
-            }
-            KeyCode::Char('s') => self.sort = self.sort.next(),
-            KeyCode::Char('f') => {
-                self.filter = self.filter.next();
-                self.selected = None;
-            }
-            KeyCode::Char('p') => self.next_provider(data.accounts),
-            KeyCode::Char('a') => return self.start_add(),
-            KeyCode::Char('i') => return self.start_import(),
+            KeyCode::Home => self.help_scroll = 0,
             _ => {}
         }
         AccountsEffect::None

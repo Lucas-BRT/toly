@@ -1,24 +1,24 @@
-╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
-│ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│  claude-work   claude   ● ready   priority 50   "Work"                       │
-│  [Quota]   Sessions (0)   Profile   Stats                                    │
-│  ─────────────────────────────────────────────────────────────────────────── │
-│  QUOTA  1-1 of 1, checked 0m ago                                             │
-│  5h                 █████████░░░░░░░░░░░ 47% left                            │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ l log in  enter run here  e edit  d disable  x remove  ←→ tab  ? help  esc li│
-╰──────────────────────────────────────────────────────────────────────────────╯
+  Toly / Accounts / claude-work
+  Claude Code  ·  Work  ·  Login ok  ·  Ready
+
+  > Quota         5h 47% left
+    Sessions      Current folder
+    Profile       Priority 50
+    Stats         Local session metrics
+
+    Run on claude-work
+    Continue last in this folder
+    Run with options
+
+    Log in
+    Edit account
+    Disable account
+    Remove account
+
+
+
+
+
+
+
+  Enter Quota  o Options  e Edit  l Log in  r Probe  Esc Back  / Menu  ? Help

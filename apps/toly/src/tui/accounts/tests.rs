@@ -148,26 +148,32 @@ fn problems_come_first_and_the_view_can_be_sorted_and_filtered() {
     world.press(&mut state, KeyCode::Char('s'));
     assert_eq!(world.order(&state), ["alpha", "zeta"]);
 
+    // Open Filters sheet and pick "Problems only".
     world.press(&mut state, KeyCode::Char('f'));
+    for _ in 0..5 {
+        world.press(&mut state, KeyCode::Down);
+    }
+    world.press(&mut state, KeyCode::Enter);
     assert_eq!(world.order(&state), ["alpha"]);
     let screen = world.screen(&state, None);
-    assert!(
-        screen.contains("sort ‹ priority ›   show ‹ problems ›"),
-        "{screen}"
-    );
+    assert!(screen.contains("Problems only"), "{screen}");
     assert!(screen.contains("1 failed"), "{screen}");
     assert!(
-        screen.contains("Sign-in needed. Press l to run provider login (leaves toly)."),
+        screen.contains("Sign-in needed for alpha. Press l to log in."),
         "{screen}"
     );
     assert!(
-        screen.contains("a add") && screen.contains("i import"),
+        screen.contains("Add account") && screen.contains("Import installed CLIs"),
         "accounts list must visibly advertise add/import even with existing accounts:\n{screen}"
     );
     assert!(!screen.contains("zeta"), "{screen}");
 
+    // Reset filter to All states via Filters sheet, then cycle provider filter with 'p'.
     world.press(&mut state, KeyCode::Char('f'));
-    world.press(&mut state, KeyCode::Char('f'));
+    for _ in 0..4 {
+        world.press(&mut state, KeyCode::Down);
+    }
+    world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('p'));
     assert_eq!(world.order(&state), ["alpha"]);
     world.press(&mut state, KeyCode::Char('p'));
@@ -216,16 +222,18 @@ fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
         .account("copilot-a", ProviderKind::Copilot)
         .window("premium-interactions-unlimited", "default", None);
     let screen = world.screen(&AccountsState::default(), None);
-    for (account, cells) in [
-        ("codex-a ", "72% 58%"),
-        ("claude-a ", "41% 80%"),
+    for (account, primary) in [
+        ("codex-a", "5h [###..] 72% left"),
+        ("claude-a", "5h [##...] 41% left"),
         // Without a default window, the one that limits most is shown.
-        ("agy-a ", "10% -"),
-        ("copilot-a ", "unlimited -"),
+        ("agy-a", "5h [.....] 10% left"),
+        ("copilot-a", "Unlimited"),
     ] {
         let line = World::line_with(&screen, account);
-        assert!(line.contains(cells), "{line}");
+        assert!(line.contains(primary), "{line}");
     }
+    assert!(screen.contains("Week 58% left"), "{screen}");
+    assert!(screen.contains("Week 80% left"), "{screen}");
 }
 
 #[test]
@@ -238,8 +246,14 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
         .status()
         .set_probe_failure(ProbeFailure::other("timed out"));
     let screen = world.screen(&AccountsState::default(), None);
-    assert!(World::line_with(&screen, "> codex-a").contains("probe error ~72%"));
-    assert!(screen.contains("Probe error: timed out"), "{screen}");
+    assert!(
+        World::line_with(&screen, "> codex-a").contains("Error 5h [###..] 72% left"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("timed out") && screen.contains("Stale"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -317,7 +331,7 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
     });
     let screen = world.screen(&AccountsState::default(), None);
     for text in [
-        "gemini:47%",
+        "47% left",
         "claude:unknown(1h30m)",
         "budget:$12.50",
         "cap:18.50/25.00",
@@ -332,9 +346,10 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
 
     let mut state = AccountsState::default();
     state.open(Some("agy-a".parse().expect("id")));
+    world.press(&mut state, KeyCode::Enter);
     let detail = world.screen(&state, None);
     assert!(
-        detail.contains("cooldown claude for 1h30m: probe"),
+        detail.contains("Cooldown claude for 1h30m: probe"),
         "{detail}"
     );
     assert!(detail.contains("5h gemini"), "{detail}");
@@ -396,18 +411,15 @@ fn the_detail_pages_quota_and_the_model_catalog() {
     }
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
-    world.press(&mut state, KeyCode::Char('m'));
-    // Paging follows the rows of the last frame, so there is one before each key.
-    world.screen(&state, None);
+    world.press(&mut state, KeyCode::Down);
+    world.press(&mut state, KeyCode::Enter);
+    let first = world.screen(&state, None);
+    assert!(first.contains("Scope: gemini"), "{first}");
+    assert!(first.contains("15 models"), "{first}");
+    assert!(first.contains("model-0"), "{first}");
     world.press(&mut state, KeyCode::PageDown);
-    let screen = world.screen(&state, None);
-    assert!(screen.contains("MODELS: gemini  6-10 of 15"), "{screen}");
-    // Paging past the end stays on the last page.
-    for _ in 0..5 {
-        world.screen(&state, None);
-        world.press(&mut state, KeyCode::PageDown);
-    }
-    assert!(world.screen(&state, None).contains("11-15 of 15"));
+    let second = world.screen(&state, None);
+    assert!(second.contains("model-14"), "{second}");
 }
 
 #[test]
@@ -425,7 +437,11 @@ fn keys_enable_disable_log_in_and_probe() {
     );
     world.accounts[1].enabled = false;
     state.open(Some(alpha.clone()));
-    assert!(world.screen(&state, None).contains("enable"));
+    assert!(world.screen(&state, None).contains("Enable account"));
+    // Move down to "Run on alpha" (Quota, Sessions, Profile, Stats, Run).
+    for _ in 0..4 {
+        world.press(&mut state, KeyCode::Down);
+    }
     // A disabled account cannot be run on.
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
@@ -445,6 +461,9 @@ fn keys_enable_disable_log_in_and_probe() {
     );
     world.accounts[1].enabled = true;
     state.open(Some(alpha.clone()));
+    for _ in 0..4 {
+        world.press(&mut state, KeyCode::Down);
+    }
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
         AccountsEffect::Run(alpha)
@@ -481,6 +500,10 @@ fn a_long_list_scrolls_to_keep_the_selection_in_view() {
     });
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::End);
+    // Step back from the 3 bottom action rows onto account-11.
+    for _ in 0..3 {
+        world.press(&mut state, KeyCode::Up);
+    }
     let screen = world.screen(&state, None);
     assert!(screen.contains("> account-11"), "{screen}");
     assert!(!screen.contains("account-03 "), "{screen}");
@@ -510,7 +533,7 @@ fn the_detail_says_what_an_account_shares() {
 
 #[test]
 fn paging_a_crowded_detail_skips_no_line() {
-    const WINDOWS: usize = 12;
+    const WINDOWS: usize = 16;
     let mut world = World::new().account("agy-a", ProviderKind::Agy);
     for index in 0..WINDOWS {
         world = world.window("weekly", &format!("bucket-{index:02}"), Some(50));
@@ -530,6 +553,7 @@ fn paging_a_crowded_detail_skips_no_line() {
         .set_probe_failure(ProbeFailure::other("timed out"));
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Enter);
 
     let mut seen = HashSet::new();
     let mut pages = Vec::new();
@@ -540,7 +564,6 @@ fn paging_a_crowded_detail_skips_no_line() {
         world.press(&mut state, KeyCode::PageDown);
     }
     assert_eq!(seen.len(), WINDOWS, "{}", pages[0]);
-    // One step back from past the end already shows the page before the last.
     let last = pages.last().expect("a page").clone();
     world.press(&mut state, KeyCode::PageUp);
     assert_ne!(world.screen(&state, None), last);
@@ -1076,7 +1099,7 @@ proptest::proptest! {
         keys in proptest::collection::vec(0usize..10, 0..32),
         viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+        use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport, assert_frame_invariants};
 
         let world = ready_and_logged_out();
         let mut state = AccountsState::default();
@@ -1085,7 +1108,7 @@ proptest::proptest! {
             KeyCode::Up,
             KeyCode::Enter,
             KeyCode::Char('t'),
-            KeyCode::Char('/'),
+            KeyCode::Char('f'),
             KeyCode::Char('a'),
             KeyCode::Char('i'),
             KeyCode::Char('?'),
@@ -1096,21 +1119,41 @@ proptest::proptest! {
             let _ = world.press(&mut state, palette[idx]);
         }
 
-        let theme = Theme::default();
+        let theme = ColorCapability::Monochrome.native_theme();
         let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
-        let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Accounts"], |frame| {
-            AccountsFrame {
-                state: &state,
-                data: world.data(),
-                theme: &theme,
-                probed: None,
-                profile: &profile,
-                status: None,
-                telemetry: None,
-            }
-            .render(frame, frame.area());
-        });
+        let viewport = Viewport::ALL[viewport_idx];
+        if state.has_open_form() {
+            assert_frame_invariants(viewport.columns, viewport.rows, &["Accounts"], |frame| {
+                AccountsFrame {
+                    state: &state,
+                    data: world.data(),
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: None,
+                }
+                .render(frame, frame.area());
+            });
+        } else {
+            let captured = RenderedFrame::draw(viewport, |frame| {
+                AccountsFrame {
+                    state: &state,
+                    data: world.data(),
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: None,
+                }
+                .render(frame, frame.area());
+            });
+            captured.assert_bounds();
+            captured.assert_monochrome();
+            captured.assert_reserved_footer(&["Esc"]);
+            let text = captured.single_spaced_text();
+            proptest::prop_assert!(text.contains("Accounts"), "{text}");
+        }
     }
 
     #[test]
@@ -1129,7 +1172,7 @@ proptest::proptest! {
             world.accounts[idx].priority = Priority::new(u8::try_from(100 - idx * 5).unwrap_or(10));
         }
         let mut state = AccountsState::default();
-        for _ in 0..moves {
+        for _ in 0..(moves % account_count) {
             let _ = world.press(&mut state, KeyCode::Down);
         }
         let chosen = state
@@ -1150,4 +1193,548 @@ proptest::proptest! {
             .expect("account after refresh");
         proptest::prop_assert_eq!(after, chosen);
     }
+}
+
+fn render_accounts_frame(
+    state: &AccountsState,
+    accounts: &[AccountConfig],
+    statuses: &[AccountStatus],
+    now: DateTime<Utc>,
+    probed: Option<&HashSet<AccountId>>,
+    viewport: crate::tui::testing::Viewport,
+) -> crate::tui::testing::RenderedFrame {
+    let theme = crate::tui::testing::ColorCapability::Monochrome.native_theme();
+    let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+    let data = AccountsData {
+        accounts,
+        statuses,
+        now,
+    };
+    crate::tui::testing::RenderedFrame::draw(viewport, |frame| {
+        AccountsFrame {
+            state,
+            data,
+            theme: &theme,
+            probed,
+            profile: &profile,
+            status: None,
+            telemetry: None,
+        }
+        .render(frame, frame.area());
+    })
+}
+
+#[test]
+fn cooldown_puts_reset_beside_state() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let fixture =
+        FakeAccounts::default().add_cooling("codex-home", ProviderKind::Codex, "Home", 90);
+    let state = AccountsState::default();
+
+    for viewport in Viewport::ALL {
+        let frame = render_accounts_frame(
+            &state,
+            fixture.accounts(),
+            fixture.statuses(),
+            fixture.now(),
+            None,
+            viewport,
+        );
+        frame.assert_layout_invariants(
+            ColorCapability::Monochrome,
+            &["Enter Details", "Esc Back", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &[
+                "Toly / Accounts",
+                "codex-home",
+                "Cooldown",
+                "Resets in 1h30m",
+            ],
+        );
+        let rows = frame.rows();
+        let idx = rows
+            .iter()
+            .position(|row| row.contains("codex-home"))
+            .expect("codex-home row");
+        assert!(
+            rows[idx].contains("Cooldown") && rows[idx].contains("Resets in 1h30m"),
+            "cooldown row at {viewport} must put reset beside state:\n{}",
+            rows[idx]
+        );
+        assert!(
+            rows[idx + 1].contains("12m ago"),
+            "second line must show freshness age at {viewport}:\n{}",
+            rows[idx + 1]
+        );
+    }
+}
+
+#[test]
+fn refresh_keeps_selected_id() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{SELECTION_MARKER, Viewport};
+    use toly_core::Priority;
+
+    let mut fixture = FakeAccounts::default()
+        .add_ready("claude-work", ProviderKind::Claude, "Work", 72)
+        .add_ready("codex-home", ProviderKind::Codex, "Home", 60)
+        .add_ready("agy-lab", ProviderKind::Agy, "Lab", 80);
+    let mut accounts = fixture.accounts().to_vec();
+    accounts[0].priority = Priority::new(20);
+    accounts[1].priority = Priority::new(10);
+    accounts[2].priority = Priority::new(30);
+    let mut statuses = fixture.statuses().to_vec();
+
+    let mut state = AccountsState::default();
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now: fixture.now(),
+    };
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let picked = state.current(data).expect("selected").id.clone();
+    assert_eq!(picked.as_str(), "claude-work");
+
+    // Refresh flips claude-work to AuthRequired, moving it to row 0 under Problems first,
+    // and codex-home moves down; selection must follow claude-work's ID.
+    statuses[0].set_probe_failure(ProbeFailure::authentication("expired"));
+    let refreshed = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now: fixture.now(),
+    };
+    assert_eq!(state.current(refreshed).expect("after").id, picked);
+    let frame = render_accounts_frame(
+        &state,
+        &accounts,
+        &statuses,
+        fixture.now(),
+        None,
+        Viewport::MINIMUM,
+    );
+    let selected_row = frame
+        .rows()
+        .into_iter()
+        .find(|row| row.contains(SELECTION_MARKER))
+        .expect("selected row");
+    assert!(selected_row.contains("claude-work"), "{selected_row}");
+
+    // Removing the middle account selects its next surviving neighbor, not row 0.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, refreshed);
+    let middle = state.current(refreshed).expect("middle").id.clone();
+    assert_eq!(middle.as_str(), "codex-home");
+    state.open(Some(middle));
+    let _ = render_accounts_frame(
+        &state,
+        &accounts,
+        &statuses,
+        fixture.now(),
+        None,
+        Viewport::MINIMUM,
+    );
+    accounts.remove(1);
+    statuses.remove(1);
+    state.removed();
+    let after_remove = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now: fixture.now(),
+    };
+    assert_eq!(
+        state
+            .current(after_remove)
+            .expect("surviving neighbor")
+            .id
+            .as_str(),
+        "agy-lab"
+    );
+    let _ = &mut fixture;
+}
+
+#[test]
+fn filters_clear_when_empty() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let fixture =
+        FakeAccounts::default().add_ready("claude-work", ProviderKind::Claude, "Work", 72);
+    let data = AccountsData {
+        accounts: fixture.accounts(),
+        statuses: fixture.statuses(),
+        now: fixture.now(),
+    };
+    let mut state = AccountsState::default();
+
+    // Open Filters sheet with 'f'.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let filters_frame = render_accounts_frame(
+        &state,
+        fixture.accounts(),
+        fixture.statuses(),
+        fixture.now(),
+        None,
+        Viewport::MINIMUM,
+    );
+    let filters_text = filters_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Enter Apply", "Esc Cancel"],
+        SELECTION_MARKER,
+        &[
+            "Toly / Accounts / Filters",
+            "Problems first",
+            "Problems only",
+        ],
+    );
+    assert!(
+        filters_text.contains("All states (current)"),
+        "{filters_text}"
+    );
+
+    // Navigate to "Problems only" and commit with Enter.
+    for _ in 0..5 {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data);
+
+    // Filtered empty state focuses "Clear filters" and Enter clears it.
+    let empty_frame = render_accounts_frame(
+        &state,
+        fixture.accounts(),
+        fixture.statuses(),
+        fixture.now(),
+        None,
+        Viewport::MINIMUM,
+    );
+    empty_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Enter Clear", "Esc Back"],
+        SELECTION_MARKER,
+        &["Clear filters"],
+    );
+    assert!(
+        empty_frame
+            .rows()
+            .iter()
+            .any(|row| row.contains("> Clear filters")),
+        "filtered empty must focus Clear filters:\n{}",
+        empty_frame.text()
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data);
+    assert_eq!(state.visible(data).len(), 1);
+    assert_eq!(
+        state.current(data).expect("restored").id.as_str(),
+        "claude-work"
+    );
+}
+
+fn opencode_and_standard_accounts() -> (
+    Vec<AccountConfig>,
+    Vec<AccountStatus>,
+    DateTime<Utc>,
+    AccountId,
+) {
+    use crate::tui::testing::fixtures::FakeAccounts;
+
+    let fixture = FakeAccounts::standard_mix();
+    let mut accounts = fixture.accounts().to_vec();
+    let mut statuses = fixture.statuses().to_vec();
+    let open_id: AccountId = "open-work".parse().expect("id");
+    accounts.push(AccountConfig::new(
+        open_id.clone(),
+        ProviderKind::Opencode,
+        "OpenCode".parse().expect("label"),
+    ));
+    let mut open_status = AccountStatus::empty(open_id.clone());
+    open_status.last_probed_at = Some(fixture.now());
+    open_status.windows.push(QuotaWindow {
+        window_name: "auth".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: None,
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    open_status.model_buckets.insert(
+        "gemini/pro".parse().expect("model"),
+        "gemini".parse().expect("scope"),
+    );
+    statuses.push(open_status);
+    (accounts, statuses, fixture.now(), open_id)
+}
+
+#[test]
+fn account_actions_preserve_scope() {
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let (accounts, statuses, now, open_id) = opencode_and_standard_accounts();
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    let mut state = AccountsState::default();
+    state.open(Some("claude-work".parse().expect("id")));
+
+    for viewport in Viewport::ALL {
+        let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        frame.assert_layout_invariants(
+            ColorCapability::Monochrome,
+            &["Enter Quota", "Esc Back", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &[
+                "Toly / Accounts / claude-work",
+                "Quota",
+                "Sessions",
+                "Profile",
+                "Stats",
+                "Run on claude-work",
+                "Continue last in this folder",
+                "Run with options",
+                "Log in",
+                "Edit account",
+                "Disable account",
+                "Remove account",
+            ],
+        );
+    }
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let quota_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::MINIMUM);
+    assert!(
+        quota_frame
+            .text()
+            .contains("Toly / Accounts / claude-work / Quota"),
+        "{}",
+        quota_frame.text()
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, data);
+
+    let claude: AccountId = "claude-work".parse().expect("id");
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::NONE, data),
+        AccountsEffect::Options(claude.clone())
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('l'), KeyModifiers::NONE, data),
+        AccountsEffect::Login(claude.clone())
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('T'), KeyModifiers::SHIFT, data),
+        AccountsEffect::OpenTelemetry(claude)
+    );
+
+    state.open(Some(open_id));
+    let open_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::MINIMUM);
+    assert!(
+        open_frame.text().contains("Models"),
+        "{}",
+        open_frame.text()
+    );
+}
+
+#[test]
+fn dismissed_probe_keeps_running() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let fixture = FakeAccounts::default()
+        .add_ready("claude-work", ProviderKind::Claude, "Work", 72)
+        .add_cooling("codex-home", ProviderKind::Codex, "Home", 90);
+    let data = AccountsData {
+        accounts: fixture.accounts(),
+        statuses: fixture.statuses(),
+        now: fixture.now(),
+    };
+    let mut state = AccountsState::default();
+    assert_eq!(
+        state.handle_key(KeyCode::Char('r'), KeyModifiers::NONE, data),
+        AccountsEffect::Probe
+    );
+    state.show_progress();
+
+    let done = HashSet::from([fixture.accounts()[0].id.clone()]);
+    for viewport in Viewport::ALL {
+        let frame = render_accounts_frame(
+            &state,
+            fixture.accounts(),
+            fixture.statuses(),
+            fixture.now(),
+            Some(&done),
+            viewport,
+        );
+        let text = frame.assert_layout_invariants(
+            ColorCapability::Monochrome,
+            &["Enter Back", "Esc Back", "? Help"],
+            SELECTION_MARKER,
+            &[
+                "Toly / Accounts / Probe",
+                "1 of 2 checked",
+                "claude-work",
+                "Done",
+                "codex-home",
+                "Checking",
+                "Back to Accounts",
+            ],
+        );
+        assert!(text.contains("Last reading 12m ago"), "{text}");
+    }
+
+    // Esc dismisses progress while probe continues in background without blanking the list.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    assert!(!state.progress);
+    let list_frame = render_accounts_frame(
+        &state,
+        fixture.accounts(),
+        fixture.statuses(),
+        fixture.now(),
+        Some(&done),
+        Viewport::MINIMUM,
+    );
+    let list_text = list_frame.single_spaced_text();
+    assert!(list_text.contains("claude-work"), "{list_text}");
+    assert!(list_text.contains("codex-home"), "{list_text}");
+    assert!(list_text.contains("Checking"), "{list_text}");
+}
+
+#[test]
+fn unknown_and_stale_differ_in_monochrome() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let now = crate::tui::testing::fixtures::fixed_now();
+    let mut fixture = FakeAccounts::new(now)
+        .add_unmeasured("codex-new", ProviderKind::Codex, "New")
+        .add_ready("claude-stale", ProviderKind::Claude, "Stale", 62);
+    let mut statuses = fixture.statuses().to_vec();
+    statuses[1].last_probed_at = Some(now - TimeDelta::minutes(18));
+    let state = AccountsState::default();
+
+    for viewport in Viewport::ALL {
+        let frame =
+            render_accounts_frame(&state, fixture.accounts(), &statuses, now, None, viewport);
+        frame.assert_layout_invariants(
+            ColorCapability::Monochrome,
+            &["Enter Details", "Esc Back", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &["codex-new", "claude-stale"],
+        );
+        let rows = frame.rows();
+        let unknown_idx = rows
+            .iter()
+            .position(|row| row.contains("codex-new"))
+            .expect("unknown row");
+        assert!(
+            rows[unknown_idx].contains("Unknown")
+                && rows[unknown_idx].contains("Quota unknown")
+                && !rows[unknown_idx].contains('['),
+            "unknown row must not show a meter at {viewport}:\n{}",
+            rows[unknown_idx]
+        );
+        assert!(
+            rows[unknown_idx + 1].contains("Never checked"),
+            "unknown second line must say Never checked:\n{}",
+            rows[unknown_idx + 1]
+        );
+
+        let stale_idx = rows
+            .iter()
+            .position(|row| row.contains("claude-stale"))
+            .expect("stale row");
+        assert!(
+            rows[stale_idx].contains("[###..] ~62% left"),
+            "stale row must show ~62% left with track at {viewport}:\n{}",
+            rows[stale_idx]
+        );
+        assert!(
+            rows[stale_idx + 1].contains("Checked 18m ago")
+                && rows[stale_idx + 1].contains("Stale"),
+            "stale second line must say Stale and Checked 18m ago:\n{}",
+            rows[stale_idx + 1]
+        );
+    }
+    let _ = &mut fixture;
+}
+
+#[test]
+fn wide_passive_preview_has_no_focus_and_missing_detail_returns_to_list() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let fixture = FakeAccounts::standard_mix();
+    let mut state = AccountsState::default();
+    state.set_show_telemetry(true);
+    let mut telemetry = std::collections::BTreeMap::new();
+    // claude-backup (index 2) sorts first under Problems first.
+    let mut summary = toly_core::AccountTelemetrySummary::empty(
+        fixture.accounts()[2].id.clone(),
+        fixture.accounts()[2].provider,
+    );
+    summary.turns = 14;
+    telemetry.insert(fixture.accounts()[2].id.clone(), summary);
+
+    let theme = ColorCapability::Monochrome.native_theme();
+    let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+    let data = AccountsData {
+        accounts: fixture.accounts(),
+        statuses: fixture.statuses(),
+        now: fixture.now(),
+    };
+    let wide = crate::tui::testing::RenderedFrame::draw(Viewport::WIDE, |frame| {
+        AccountsFrame {
+            state: &state,
+            data,
+            theme: &theme,
+            probed: None,
+            profile: &profile,
+            status: None,
+            telemetry: Some(&telemetry),
+        }
+        .render(frame, frame.area());
+    });
+    wide.assert_bounds();
+    wide.assert_monochrome();
+    wide.assert_unique_marker(SELECTION_MARKER);
+    let wide_text = wide.single_spaced_text();
+    assert!(wide_text.contains("turns 14"), "{wide_text}");
+
+    // Missing account in Detail explains and returns to the list on Esc/Enter.
+    state.open(Some("missing-id".parse().expect("id")));
+    let missing = render_accounts_frame(
+        &state,
+        fixture.accounts(),
+        fixture.statuses(),
+        fixture.now(),
+        None,
+        Viewport::MINIMUM,
+    );
+    assert!(
+        missing
+            .single_spaced_text()
+            .contains("Account 'missing-id' is no longer configured."),
+        "{}",
+        missing.text()
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data);
+    assert!(state.detail.is_none());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("missing-id"))
+    );
 }
