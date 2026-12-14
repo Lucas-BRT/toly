@@ -628,12 +628,12 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"\x1b");
     tui.wait_for("DAILY SPEND");
 
-    // 4. Return to Home via tab bar, open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
+    // 4. Jump to Home, then open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
     tui.wait_all(&["claude-main", "★ RUN"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
-    tui.send(b"jjjj\r");
+    tui.send(b"jjj\r");
     tui.wait_all(&["Autocompact", "[ Calibrate ]"]);
 
     tui.send(b"\rl\r");
