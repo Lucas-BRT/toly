@@ -1,5 +1,22 @@
 //! Pieces every screen draws with.
 
+#[cfg(test)]
+mod foundation_tests;
+mod shell;
+mod text;
+
+#[allow(unused_imports)]
+pub(super) use shell::{
+    BudgetedHint, MAX_SURFACE_WIDTH, SIDE_INSET, SPLIT_GUTTER_WIDTH, SPLIT_LIST_WIDTH,
+    SPLIT_MIN_HEIGHT, SPLIT_MIN_WIDTH, ShellHints, ShellLayout, ShellRegions, ShellSpec,
+    ShellSplit, ShellStatus, budget_footer_hints, render_passive_preview, render_shell,
+};
+#[allow(unused_imports)]
+pub(super) use text::{
+    SELECTION_PREFIX, UNSELECTED_PREFIX, action_line, action_prefix, display_width, fit_cells,
+    fit_path_cells, group_gap, wrap_cells,
+};
+
 use super::theme::Theme;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
