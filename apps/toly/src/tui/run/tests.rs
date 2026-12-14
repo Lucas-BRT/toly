@@ -350,3 +350,337 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
         "reopening Doctor must render cached findings immediately"
     );
 }
+
+fn no_color_options() -> UiOptions {
+    let mut options = UiOptions::resolve(&toly_store::AppConfig::default(), |key| {
+        (key == "NO_COLOR").then(|| std::ffi::OsString::from("1"))
+    });
+    options.first_run = false;
+    options
+}
+
+struct NavFixture {
+    accounts: Vec<AccountConfig>,
+    routes: Vec<AgentRoute>,
+    state: RuntimeState,
+    surroundings: Surroundings<'static>,
+}
+
+impl NavFixture {
+    fn new() -> Self {
+        let claude = AccountConfig::new(
+            "claude-work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        );
+        let codex = AccountConfig::new(
+            "codex-home".parse().expect("id"),
+            ProviderKind::Codex,
+            "Home".parse().expect("label"),
+        );
+        let route = AgentRoute {
+            target: AgentTarget::Provider(ProviderKind::Claude),
+            selection: Ok(crate::run::decision::Selection {
+                account: claude.clone(),
+                bucket: toly_core::ModelBucket::default_bucket(),
+                reason: crate::run::decision::SelectionReason::Policy,
+            }),
+        };
+        Self {
+            accounts: vec![claude, codex],
+            routes: vec![route],
+            state: RuntimeState::default(),
+            surroundings: Surroundings {
+                state_file: Path::new("state.json"),
+                project: "~/demo".to_owned(),
+                default_policy: "most-quota".to_owned(),
+                chains: Vec::new(),
+                update: None,
+            },
+        }
+    }
+
+    fn model(&self) -> HomeModel {
+        HomeModel::new(HomeData {
+            accounts: &self.accounts,
+            statuses: &self.state.statuses,
+            routes: &self.routes,
+            probed: None,
+            update: None,
+            now: Utc::now(),
+        })
+    }
+
+    fn shown<'a>(
+        &'a self,
+        model: &'a HomeModel,
+        profile: &'a dyn Fn(&AccountConfig) -> String,
+    ) -> Shown<'a> {
+        Shown {
+            surroundings: &self.surroundings,
+            routes: &self.routes,
+            preview: None,
+            model,
+            data: AccountsData {
+                accounts: &self.accounts,
+                statuses: &self.state.statuses,
+                now: Utc::now(),
+            },
+            probed: None,
+            profile,
+        }
+    }
+}
+
+fn format_hints(hints: &[crate::tui::run::screen::ActionHint]) -> String {
+    hints
+        .iter()
+        .map(|h| format!("{} {}", h.key, h.label))
+        .collect::<Vec<_>>()
+        .join("   ")
+}
+
+fn draw_interface_text(
+    interface: &Interface,
+    shown: Shown<'_>,
+    cols: u16,
+    rows: u16,
+) -> (
+    Vec<String>,
+    Vec<(ratatui::style::Color, ratatui::style::Color)>,
+) {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::time::Duration;
+
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("test terminal");
+    interface
+        .draw(&mut terminal, shown, Duration::ZERO)
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let colors = buf.content().iter().map(|c| (c.fg, c.bg)).collect();
+    let lines = buf
+        .content()
+        .chunks(usize::from(cols))
+        .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+        .collect();
+    (lines, colors)
+}
+
+fn render_text_snapshot(cols: u16, rows: u16, body: String) -> String {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::widgets::Paragraph;
+
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Paragraph::new(body), frame.area());
+        })
+        .expect("draw");
+    let rendered: Vec<String> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(usize::from(cols))
+        .map(|row| {
+            let line: String = row.iter().map(ratatui::buffer::Cell::symbol).collect();
+            line.trim_end().to_owned()
+        })
+        .collect();
+    format!("{}\n", rendered.join("\n"))
+}
+
+#[test]
+fn startup_renders_without_tab_cursor_at_80x24_and_128x38_no_color() {
+    use crate::tui::testing::{VIEWPORTS, with_single_spaces};
+    use ratatui::style::Color;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+
+    for (cols, rows) in VIEWPORTS {
+        let (lines, colors) = draw_interface_text(&interface, shown, cols, rows);
+        for (fg, bg) in colors {
+            assert_eq!(fg, Color::Reset, "NO_COLOR must not emit fg color");
+            assert_eq!(bg, Color::Reset, "NO_COLOR must not emit bg color");
+        }
+        let text = with_single_spaces(&lines);
+        assert!(
+            !text.contains('\u{25b8}'),
+            "no top-level tab cursor on startup at {cols}x{rows}:\n{text}"
+        );
+        assert!(
+            text.contains("enter run") && text.contains("q quit"),
+            "startup footer missing named action or exit at {cols}x{rows}:\n{text}"
+        );
+        assert!(
+            text.contains("RUN claude-work"),
+            "recommended launch target missing at {cols}x{rows}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn interaction_uses_isolated_home_xdg_and_cache_first_feed() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::ffi::OsString;
+    use std::time::Duration;
+
+    let temp = tempfile::TempDir::new().expect("isolated temp root");
+    let home_dir = temp.path().join("home");
+    let xdg_config = temp.path().join("xdg-config");
+    let xdg_data = temp.path().join("xdg-data");
+    let xdg_cache = temp.path().join("xdg-cache");
+    for dir in [&home_dir, &xdg_config, &xdg_data, &xdg_cache] {
+        std::fs::create_dir_all(dir).expect("create isolated dir");
+    }
+
+    let fixture = NavFixture::new();
+    let state_file = xdg_data.join("state.json");
+    let host = Probing {
+        accounts: fixture.accounts.clone(),
+        state_file: state_file.clone(),
+        asked: Arc::default(),
+    };
+    let config = toly_store::AppConfig {
+        accounts: fixture.accounts.clone(),
+        ..Default::default()
+    };
+    let mut options = UiOptions::resolve(&config, |key| match key {
+        "HOME" => Some(OsString::from(&home_dir)),
+        "XDG_CONFIG_HOME" => Some(OsString::from(&xdg_config)),
+        "XDG_DATA_HOME" => Some(OsString::from(&xdg_data)),
+        "XDG_CACHE_HOME" => Some(OsString::from(&xdg_cache)),
+        "NO_COLOR" => Some(OsString::from("1")),
+        _ => None,
+    });
+    options.first_run = false;
+
+    let _feed = Feed::new(&state_file, options.refresh);
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let mut interface = Interface::new(options, temp.path().to_path_buf());
+    assert_eq!(
+        interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO),
+        crate::tui::run::screen::Step::Stay
+    );
+    assert!(matches!(
+        interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO),
+        crate::tui::run::screen::Step::Launch(_)
+    ));
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('2'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        crate::tui::run::screen::Step::Stay
+    );
+    assert_eq!(interface.screen, Screen::Accounts);
+    assert!(host.asked.lock().expect("lock").is_empty());
+}
+
+#[test]
+fn navigation_origin_snapshot() {
+    use crate::tui::snapshots::assert_snapshot;
+    use crate::tui::testing::{VIEWPORTS, with_single_spaces};
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::time::Duration;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let mut interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+
+    let start_crumb = interface.visits.breadcrumb();
+    let start_mode = format!("{:?}", interface.capture_mode());
+    let start_hints = format_hints(&interface.action_hints(shown));
+
+    interface.on_key(
+        KeyCode::Char('2'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    );
+    interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+    let accounts_crumb = interface.visits.breadcrumb();
+
+    interface.on_key(
+        KeyCode::Char('/'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    );
+    let menu_origin_label = interface
+        .menu_origin
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), |m| m.origin.screen.label().to_owned());
+    let menu_mode = format!("{:?}", interface.capture_mode());
+
+    for (cols, rows) in VIEWPORTS {
+        let (menu_lines, _) = draw_interface_text(&interface, shown, cols, rows);
+        let menu_text = with_single_spaces(&menu_lines);
+        assert!(
+            menu_text.contains("Toly / Accounts / codex-home / Menu")
+                && menu_text.contains("From Accounts"),
+            "menu origin bar missing at {cols}x{rows}:\n{menu_text}"
+        );
+    }
+
+    for ch in "doctor".chars() {
+        interface.on_key(KeyCode::Char(ch), KeyModifiers::NONE, shown, Duration::ZERO);
+    }
+    interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+    let doctor_crumb = interface.visits.breadcrumb();
+    let doctor_hints = format_hints(&interface.action_hints(shown));
+
+    interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    let return_crumb = interface.visits.breadcrumb();
+    let return_login = interface.on_key(
+        KeyCode::Char('l'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    );
+
+    interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+    interface.on_key(
+        KeyCode::Char('T'),
+        KeyModifiers::SHIFT,
+        shown,
+        Duration::ZERO,
+    );
+    let usage_crumb = interface.visits.breadcrumb();
+    let stack_depth = interface.visits.entries().len();
+
+    let lines = [
+        format!("  {usage_crumb}"),
+        format!(
+            "  Stack depth: {stack_depth}   Active screen: {}",
+            interface.screen.label()
+        ),
+        String::new(),
+        format!("  Startup       {start_crumb} [{start_mode}]"),
+        format!("  Startup keys  {start_hints}"),
+        String::new(),
+        format!("  Digit 2       {accounts_crumb} -> row: codex-home"),
+        format!("  Menu /        origin: {menu_origin_label} [{menu_mode}]"),
+        format!("  Menu -> Doc   {doctor_crumb}"),
+        format!("  Doctor keys   {doctor_hints}"),
+        String::new(),
+        format!("  Esc Back      {return_crumb} -> {return_login:?}"),
+        format!("  Detail -> T   {usage_crumb}"),
+    ];
+    assert_snapshot(
+        "navigation-origin",
+        &render_text_snapshot(80, 24, lines.join("\n")),
+    );
+}
