@@ -1,22 +1,27 @@
-//! Input routing and legacy effect adapter for the Accounts screen.
+//! Input routing and effect adapter for the Accounts screens.
 
+use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
+use crate::run::routing::RunRequest;
 use crate::tui::accounts::{AccountsData, AccountsEffect};
-use crate::tui::run::Interface;
+use crate::tui::home::OptionsStart;
 use crate::tui::run::screen::{
     ActionHint, CaptureMode, Manage, Screen, Shown, Step, SubjectId, Visit, ordered_browse_hints,
     run_on,
 };
+use crate::tui::run::{Interface, sessions_cache_key};
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::{AccountConfig, AccountId};
+use toly_core::{AccountConfig, AccountId, ResumeMode};
 
 /// Local key binding descriptions owned by Accounts.
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Details"),
+    ActionHint::new("f", "Filters"),
     ActionHint::new("a", "Add"),
     ActionHint::new("i", "Import"),
     ActionHint::new("l", "Log in"),
     ActionHint::new("r", "Probe"),
     ActionHint::new("Space", "Enable/disable"),
+    ActionHint::new("o", "Options"),
     ActionHint::new("e", "Edit"),
     ActionHint::new("x", "Remove"),
     ActionHint::new("T", "Usage"),
@@ -27,9 +32,11 @@ pub(super) const fn bindings() -> &'static [ActionHint] {
     BINDINGS
 }
 
-/// Classifies input ownership for Accounts (modal/editor overlays capture global shortcuts).
-pub(super) const fn capture_mode(interface: &Interface) -> CaptureMode {
-    if interface.accounts.captures_digits() {
+/// Classifies input ownership for Accounts (text editors and modals capture global shortcuts).
+pub(super) fn capture_mode(interface: &Interface) -> CaptureMode {
+    if interface.accounts.is_text_edit() {
+        CaptureMode::TextEdit
+    } else if interface.accounts.captures_digits() {
         CaptureMode::Modal
     } else {
         CaptureMode::Browse
@@ -38,6 +45,13 @@ pub(super) const fn capture_mode(interface: &Interface) -> CaptureMode {
 
 /// Returns ordered contextual action hints for Accounts.
 pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
+    if interface.accounts.is_text_edit() {
+        return vec![
+            ActionHint::new("Type", "Edit"),
+            ActionHint::new("Enter", "Save"),
+            ActionHint::new("Esc", "Cancel"),
+        ];
+    }
     if interface.accounts.captures_digits() {
         return vec![
             ActionHint::new("Enter", "Confirm"),
@@ -46,7 +60,7 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
     }
     ordered_browse_hints(
         ActionHint::new("Enter", "Details"),
-        &[ActionHint::new("a", "Add"), ActionHint::new("l", "Log in")],
+        &[ActionHint::new("f", "Filters"), ActionHint::new("a", "Add")],
         !interface.visits.is_at_root(),
         true,
     )
@@ -58,6 +72,9 @@ pub(super) fn selected_subject(interface: &Interface, data: AccountsData<'_>) ->
 }
 
 fn selected_account_id(interface: &Interface, data: AccountsData<'_>) -> Option<AccountId> {
+    if let Some(id) = interface.accounts.selected_account_id(data) {
+        return Some(id);
+    }
     let visible = interface.accounts.visible(data);
     if let Some(id) = &interface.accounts_selected
         && visible.iter().any(|account| &account.id == id)
@@ -67,81 +84,47 @@ fn selected_account_id(interface: &Interface, data: AccountsData<'_>) -> Option<
     visible.first().map(|account| account.id.clone())
 }
 
-fn sync_selection_after_key(
-    interface: &mut Interface,
-    code: KeyCode,
-    modifiers: KeyModifiers,
-    data: AccountsData<'_>,
-) {
-    if modifiers.contains(KeyModifiers::CONTROL) || interface.accounts.captures_digits() {
-        return;
-    }
-    let visible = interface.accounts.visible(data);
-    let count = visible.len();
-    if count == 0 {
-        interface.accounts_selected = None;
-        return;
-    }
-    let row = interface
-        .accounts_selected
-        .as_ref()
-        .and_then(|id| visible.iter().position(|account| &account.id == id))
-        .unwrap_or(0);
-    match code {
-        KeyCode::Down | KeyCode::Char('j') => {
-            interface.accounts_selected = visible
-                .get((row + 1) % count)
-                .map(|account| account.id.clone());
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            interface.accounts_selected = visible
-                .get((row + count - 1) % count)
-                .map(|account| account.id.clone());
-        }
-        KeyCode::Home => {
-            interface.accounts_selected = visible.first().map(|account| account.id.clone());
-        }
-        KeyCode::End => {
-            interface.accounts_selected = visible.last().map(|account| account.id.clone());
-        }
-        KeyCode::Char('f' | 'p') => {
-            interface.accounts_selected = None;
-        }
-        _ => {}
-    }
-}
-
-/// Handles one key on Accounts via the screen's legacy handler.
+/// Handles one key on Accounts via the screen's handler.
 pub(super) fn handle_key(
     interface: &mut Interface,
     code: KeyCode,
     modifiers: KeyModifiers,
     shown: Shown<'_>,
 ) -> Step {
-    sync_selection_after_key(interface, code, modifiers, shown.data);
     let effect = interface.accounts.handle_key(code, modifiers, shown.data);
     match &effect {
-        AccountsEffect::Login(id) | AccountsEffect::Run(id) | AccountsEffect::OpenTelemetry(id) => {
+        AccountsEffect::Login(id)
+        | AccountsEffect::Run(id)
+        | AccountsEffect::OpenTelemetry(id)
+        | AccountsEffect::Options(id)
+        | AccountsEffect::ResumeLast(id)
+        | AccountsEffect::OpenSessions(id) => {
             interface.accounts_selected = Some(id.clone());
         }
-        _ => {}
+        _ => {
+            interface.accounts_selected = interface.accounts.selected_account_id(shown.data);
+        }
     }
     if interface.visits.current().screen == Screen::Accounts {
         let subj = selected_subject(interface, shown.data);
         let top = Visit::new(Screen::Accounts, subj.clone());
         interface.visits.push(subj, top);
     }
+    if let AccountsEffect::Options(id) = effect {
+        super::options::open(interface, OptionsStart::Account(id), shown);
+        return Step::Stay;
+    }
     on_effect(interface, effect, shown.data.accounts)
 }
 
-/// Translates a legacy [`AccountsEffect`] into a loop [`Step`] and visit stack transition.
+/// Translates an [`AccountsEffect`] into a loop [`Step`] and visit stack transition.
 pub(super) fn on_effect(
     interface: &mut Interface,
     effect: AccountsEffect,
     accounts: &[AccountConfig],
 ) -> Step {
     match effect {
-        AccountsEffect::None => Step::Stay,
+        AccountsEffect::None | AccountsEffect::Options(_) => Step::Stay,
         AccountsEffect::Back => interface.pop_visit(),
         AccountsEffect::Quit => Step::Quit,
         AccountsEffect::Probe => {
@@ -150,6 +133,41 @@ pub(super) fn on_effect(
         }
         AccountsEffect::Login(account) => Step::Login(account),
         AccountsEffect::Run(id) => run_on(id, accounts),
+        AccountsEffect::ResumeLast(id) => {
+            let mut request = RunRequest::on_account(id.clone());
+            request.resume = Some(ResumeMode::Last);
+            let asked = accounts
+                .iter()
+                .find(|account| account.id == id)
+                .map_or_else(
+                    || id.to_string(),
+                    |account| format!("{} ({id})", account.provider),
+                );
+            Step::Launch(Box::new((asked, request)))
+        }
+        AccountsEffect::OpenSessions(id) => {
+            let provider = accounts
+                .iter()
+                .find(|account| account.id == id)
+                .map(|account| account.provider);
+            let filter = SessionFilter {
+                provider,
+                account: Some(id.clone()),
+                directory: Some(interface.cwd.clone()),
+                limit_per_account: DEFAULT_SESSION_LIMIT,
+            };
+            let key = sessions_cache_key(&filter);
+            let cached = interface.sessions_cache.get(&key).cloned();
+            interface
+                .sessions
+                .open_cached(interface.cwd.clone(), filter, vec![], cached);
+            interface.push_visit(
+                Some(SubjectId::Account(id.clone())),
+                Screen::Sessions,
+                Some(SubjectId::Account(id)),
+            );
+            Step::LoadSessions
+        }
         AccountsEffect::SetEnabled(account, enabled) => {
             Step::Manage(Manage::SetEnabled(account, enabled))
         }
@@ -168,6 +186,133 @@ pub(super) fn on_effect(
                 Some(SubjectId::Account(account.clone())),
             );
             Step::LoadTelemetry(Some(account))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tui::accounts::{AccountsData, AccountsFrame};
+    use crate::tui::home::{HomeData, HomeModel};
+    use crate::tui::run::screen::{Screen, Shown, Step};
+    use crate::tui::run::{Interface, Surroundings, UiOptions};
+    use crate::tui::testing::fixtures::{FakeAccounts, IsolatedTestPaths};
+    use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::time::Duration;
+    use toly_core::{AccountConfig, AccountId, ResumeMode};
+    use toly_store::AppConfig;
+
+    #[test]
+    fn isolated_env_account_actions_preserve_scope_through_key_adapter() {
+        let paths = IsolatedTestPaths::new();
+        let env = paths.env_map();
+        let mut cfg = AppConfig::default();
+        let fixture = FakeAccounts::standard_mix();
+        cfg.accounts = fixture.accounts().to_vec();
+
+        let options = UiOptions::resolve(&cfg, |key| {
+            if key == "NO_COLOR" {
+                Some(std::ffi::OsString::from("1"))
+            } else {
+                env.get(key).cloned()
+            }
+        });
+        let mut iface = Interface::new(options, paths.home().to_path_buf());
+        iface.screen = Screen::Accounts;
+        iface.visits.sync_screen(iface.screen);
+
+        let model = HomeModel::new(HomeData {
+            accounts: fixture.accounts(),
+            statuses: fixture.statuses(),
+            routes: &[],
+            probed: None,
+            update: None,
+            now: fixture.now(),
+        });
+        let state_file = paths.xdg_config_home().join("state.json");
+        let surroundings = Surroundings {
+            state_file: &state_file,
+            project: "~/demo".to_owned(),
+            default_policy: "most-quota".to_owned(),
+            chains: Vec::new(),
+            update: None,
+        };
+        let profile =
+            |account: &AccountConfig| format!("{}/{}", paths.home().display(), account.id);
+        let data = AccountsData {
+            accounts: fixture.accounts(),
+            statuses: fixture.statuses(),
+            now: fixture.now(),
+        };
+        let shown = Shown {
+            model: &model,
+            routes: &[],
+            data,
+            probed: None,
+            profile: &profile,
+            surroundings: &surroundings,
+            preview: None,
+        };
+
+        let target_id: AccountId = "claude-work".parse().expect("id");
+        iface.accounts.open(Some(target_id.clone()));
+        iface.accounts_selected = Some(target_id.clone());
+
+        // Continue last in this folder -> Step::Launch with ResumeMode::Last on claude-work.
+        for _ in 0..5 {
+            iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+        }
+        let step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert!(
+            matches!(
+                step,
+                Step::Launch(ref box_req)
+                    if box_req.1.account.as_ref() == Some(&target_id)
+                    && box_req.1.resume == Some(ResumeMode::Last)
+            ),
+            "expected scoped ResumeLast Launch on {target_id}, got {step:?}"
+        );
+
+        // Options ('o') opens Run Options scoped to claude-work.
+        let step = iface.on_key(
+            KeyCode::Char('o'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO,
+        );
+        assert_eq!(step, Step::Stay);
+        assert_eq!(iface.screen, Screen::Options);
+        iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(iface.screen, Screen::Accounts);
+
+        // Sessions row -> opens Screen::Sessions scoped to claude-work.
+        iface.accounts.open(Some(target_id.clone()));
+        iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+        let sess_step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(sess_step, Step::LoadSessions);
+        assert_eq!(iface.screen, Screen::Sessions);
+        assert_eq!(iface.sessions.filter().account.as_ref(), Some(&target_id));
+
+        // Return to Accounts and verify rendering at 80x24 and 128x38 under NO_COLOR.
+        iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(iface.screen, Screen::Accounts);
+        for viewport in Viewport::ALL {
+            let frame = RenderedFrame::draw(viewport, |frame| {
+                let theme = ColorCapability::Monochrome.native_theme();
+                AccountsFrame {
+                    state: &iface.accounts,
+                    data,
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: None,
+                }
+                .render(frame, frame.area());
+            });
+            frame.assert_bounds();
+            frame.assert_monochrome();
         }
     }
 }
