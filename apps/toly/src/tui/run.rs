@@ -26,7 +26,9 @@ use crate::tui::launch::flow::Handoff;
 use crate::tui::options::OptionsState;
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
-use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
+use crate::tui::run::screen::{
+    Ended, InputOwner, MenuOrigin, Preview, Screen, Shown, Step, VisitStack, is_quit, key_of,
+};
 use crate::tui::sessions::SessionsState;
 use crate::tui::settings::SettingsState;
 use crate::tui::telemetry::TelemetryState;
@@ -75,8 +77,14 @@ type TelemetryPayload = (
 /// The open screen and what each screen remembers.
 struct Interface {
     screen: Screen,
-    /// When true, Level 1 (the top tab bar) owns navigation (`←→` switches tab, `↓/enter` enters).
-    tab_focus: bool,
+    /// Single navigation stack recording each visit and its invoking subject.
+    visits: VisitStack,
+    /// Transient origin captured while `/` Menu (legacy palette) is open.
+    menu_origin: Option<MenuOrigin>,
+    /// Current terminal keyboard ownership (`Dashboard` or `Child`).
+    input_owner: InputOwner,
+    /// Legacy draw flag kept at `false` while F1/F2 migrate view callers; never activated by input.
+    legacy_tab_focus: bool,
     theme: Theme,
     /// Progress or result of a probe.
     status: String,
@@ -101,8 +109,12 @@ struct Interface {
     /// The settings behind [`Surroundings`] changed.
     redescribe: bool,
     accounts: AccountsState,
+    /// Stable mirror of the selected account ID in Accounts for visit/breadcrumb identity.
+    accounts_selected: Option<AccountId>,
     /// The choices of the options screen, while it is open.
     options: Option<OptionsState>,
+    /// Baseline request captured on entering Options to detect dirty unsaved drafts.
+    options_baseline: Option<Result<crate::run::routing::RunRequest, String>>,
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
@@ -112,18 +124,23 @@ impl Interface {
     fn new(options: UiOptions, cwd: std::path::PathBuf) -> Self {
         let mut accounts = AccountsState::default();
         accounts.set_show_telemetry(options.telemetry_panel);
+        let screen = if options.first_run {
+            Screen::Welcome
+        } else {
+            Screen::Home
+        };
         Self {
-            screen: if options.first_run {
-                Screen::Welcome
-            } else {
-                Screen::Home
-            },
-            tab_focus: !options.first_run,
+            screen,
+            visits: VisitStack::new(screen),
+            menu_origin: None,
+            input_owner: InputOwner::Dashboard,
+            legacy_tab_focus: false,
             welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),
             home: HomeState::default(),
             accounts,
+            accounts_selected: None,
             routing: RoutingState::default(),
             settings: SettingsState::default(),
             restyled: None,
@@ -140,6 +157,7 @@ impl Interface {
             searching: None,
             redescribe: false,
             options: None,
+            options_baseline: None,
             mascot: options.mascot(),
             ended: None,
         }
@@ -323,6 +341,9 @@ fn init_interface(
     }
     if let Some(initial) = initial_sessions {
         interface.screen = Screen::Sessions;
+        interface
+            .visits
+            .jump_from_root(crate::tui::run::screen::Visit::new(Screen::Sessions, None));
         interface
             .sessions
             .open_with(cwd, initial.filter, initial.extra_args);
