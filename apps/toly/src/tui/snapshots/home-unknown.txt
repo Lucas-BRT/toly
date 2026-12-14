@@ -1,0 +1,24 @@
+  Toly / Launch
+  ~/Projects/demo · main · policy most-quota (project)
+
+  Claude Code on claude-new                                       ▄▄▀▜▛▀▜█▄
+  Highest-ranked available account.                             █▄█▐█▌▐█▌███▄
+                                                              ▄▄▀█▀▙█▟▙█▟████▄
+  Quota unknown · not yet checked                            ▀▀▀ ▄▀▀     ██▄ ▀
+
+  > Run Claude Code
+    Continue last on claude-new in demo
+    Run with options
+
+    Accounts (1)
+    Sessions in demo
+
+
+
+
+
+
+
+
+
+  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help

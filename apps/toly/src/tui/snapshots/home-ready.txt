@@ -1,24 +1,24 @@
-╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│                              ( Ready to roll. )                              │
-│                             ▄▄▀▜▛▀▜█▄                                        │
-│                           █▄█▐█▌▐█▌███▄    ▄ ▄▀▜▜▄                           │
-│                         ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄                         │
-│                        ▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██                          │
-│                           claude-work    codex-main                          │
-│                            ████░ 72%      ████░ 72%                          │
-│                        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                     │
-│        ★ RUN claude-work · 5h 72% left, week 72% left                        │
-│        [ > Run ]  [ Continue last ]  [ Options… ]                            │
-│        ACCOUNTS                                                              │
-│        Account details               quotas, login, profile                  │
-│        Add account                   new isolated profile                    │
-│        Import installed CLIs         copy existing CLI logins                │
-│        Probe quotas                  checked 12m ago                         │
-│                                                                              │
-│                                                                              │
-│ ~/Projects/demo, main, policy most-quota (project)                           │
-│──────────────────────────────────────────────────────────────────────────────│
-│ 1-6 tabs  ↑↓ choose  enter run  o options  / commands  ? help  q quit        │
-╰──────────────────────────────────────────────────────────────────────────────╯
+  Toly / Launch
+  ~/Projects/demo · main · policy most-quota (project)
+
+  Claude Code on claude-work                                      ▄▄▀▜▛▀▜█▄
+  Project preference for Claude in demo.                        █▄█▐█▌▐█▌███▄
+                                                              ▄▄▀█▀▙█▟▙█▟████▄
+  5h 72% left · week 72% left · Checked 12m ago              ▀▀▀ ▄▀▀     ██▄ ▀
+
+  > Run Claude Code
+    Continue last on claude-work in demo
+    Run with options
+
+    Accounts (2)
+    Sessions in demo
+
+
+
+
+
+
+
+
+
+  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help
