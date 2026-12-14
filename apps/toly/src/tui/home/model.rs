@@ -1,74 +1,118 @@
-//! What the home says about the accounts: armadillos, alert, suggestions and search.
+//! Launch decision model, single mascot state, and reusable Menu search entries.
 
 mod entry;
 use entry::login_entry;
-pub(in crate::tui::home) use entry::{Action, Entry};
+pub(in crate::tui) use entry::{Action, Entry};
 mod herd;
 mod search;
 mod suggestions;
+pub(in crate::tui::home) use suggestions::provider_short_name;
 
-use crate::run::agents::AgentRoute;
+use crate::run::agents::{AgentRoute, AgentTarget};
+use crate::run::decision::SelectionReason;
+use crate::tui::home::OptionsStart;
+use crate::tui::maintenance::MaintenanceStart;
+use crate::tui::quota::health_label;
+use crate::tui::theme::ThemeRole;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashSet;
-use toly_core::{AccountConfig, AccountHealth, AccountId, AccountStatus, ProviderKind};
+use toly_core::{AccountConfig, AccountHealth, AccountId, AccountStatus, ModelBucket};
 use toly_mascot::{Coat, Posture};
-
-/// Most suggestions listed under the prompt.
-pub(in crate::tui::home) const MAX_SUGGESTIONS: usize = 5;
 
 /// For how long after being connected an account rolls in.
 const JUST_CONNECTED: TimeDelta = TimeDelta::minutes(10);
 
-/// Prefix that opens the command palette.
+/// Prefix that opens the slash-command view inside Menu.
 pub(in crate::tui::home) const PALETTE_PREFIX: char = '/';
 
-/// Severity of a home banner or mascot balloon, ordered from calmest to most urgent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::tui::home) enum AlertLevel {
-    /// Passive status such as "Ready to roll.".
-    #[default]
-    Info,
-    /// Non-urgent guidance such as first-use prompt or newer release.
-    Notice,
-    /// Actionable warning such as login needed, cooldown or low quota.
-    Warn,
-    /// Blocking error such as failed probe, exhausted quota or no ready account.
-    Danger,
-}
-
-/// The armadillo of one account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::tui::home) struct Member {
-    pub(in crate::tui::home) id: AccountId,
-    /// The name under the armadillo: the id without a suffix every account shares.
-    pub(in crate::tui::home) name: String,
-    pub(in crate::tui::home) provider: ProviderKind,
+/// Coat and posture of the single Launch mascot beside the recommendation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui::home) struct LaunchMascot {
     pub(in crate::tui::home) coat: Coat,
     pub(in crate::tui::home) posture: Posture,
-    /// The state in words, so that it does not depend on the drawing or on colour.
-    pub(in crate::tui::home) state: &'static str,
-    /// Lowest active remaining quota percentage (`0..=100`) when measured.
-    pub(in crate::tui::home) quota_percent: Option<u8>,
-    /// Short plain-language state shown beneath the mascot (`45%`, `login!`, `ready`, `not used`).
-    pub(in crate::tui::home) compact_state: String,
-    /// Severity of `balloon`, so urgent alerts beat passive chatter.
-    pub(in crate::tui::home) balloon_level: AlertLevel,
-    /// What this armadillo says in the speech balloon while selected.
-    pub(in crate::tui::home) balloon: Option<String>,
-    /// Everything shown about the account while it is selected.
-    pub(in crate::tui::home) detail: String,
-    /// Quota or cooldown tail of `detail`, rendered separately for styling.
-    pub(in crate::tui::home) detail_extra: Option<String>,
-    /// The lines listed while it is selected.
-    pub(in crate::tui::home) actions: Vec<Entry>,
+    pub(in crate::tui::home) has_alert: bool,
 }
 
-impl Member {
-    /// The state, when the account needs attention.
-    pub(in crate::tui::home) fn alert(&self) -> Option<&'static str> {
-        let fine = [Posture::Open.label(), Posture::Rolling.label()];
-        Some(self.state).filter(|state| !fine.contains(state))
+/// Resolved runnable route displayed on Launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) struct PrimaryLaunch {
+    pub(in crate::tui::home) target: AgentTarget,
+    pub(in crate::tui::home) account: AccountConfig,
+    #[allow(dead_code)]
+    pub(in crate::tui::home) bucket: ModelBucket,
+    pub(in crate::tui::home) reason: SelectionReason,
+    pub(in crate::tui::home) headline: String,
+    pub(in crate::tui::home) quota_text: String,
+    pub(in crate::tui::home) quota_role: ThemeRole,
+}
+
+impl PrimaryLaunch {
+    /// Plain-language sentence explaining why this route was selected.
+    pub(in crate::tui::home) fn reason_sentence(&self, folder: &str) -> String {
+        match self.reason {
+            SelectionReason::Forced => "Explicit account selection.".to_owned(),
+            SelectionReason::Chain => match &self.target {
+                AgentTarget::Chain(name) => {
+                    format!("Fallback chain {name}, ranked by policy.")
+                }
+                AgentTarget::Provider(_) => {
+                    "First available fallback target, ranked by policy.".to_owned()
+                }
+            },
+            SelectionReason::Resume => "Previous account for this conversation.".to_owned(),
+            SelectionReason::ProjectPreference => format!(
+                "Project preference for {} in {folder}.",
+                provider_short_name(self.account.provider)
+            ),
+            SelectionReason::Policy => "Highest-ranked available account.".to_owned(),
+            SelectionReason::PaidUsage => {
+                "Paid usage fallback: included quota exhausted.".to_owned()
+            }
+        }
     }
+}
+
+/// Summary shown when no eligible route can run right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) struct RepairSummary {
+    pub(in crate::tui::home) headline: String,
+    pub(in crate::tui::home) reason: String,
+    pub(in crate::tui::home) quota_text: Option<String>,
+    pub(in crate::tui::home) quota_role: ThemeRole,
+}
+
+impl Default for RepairSummary {
+    fn default() -> Self {
+        Self {
+            headline: String::new(),
+            reason: String::new(),
+            quota_text: None,
+            quota_role: ThemeRole::Supporting,
+        }
+    }
+}
+
+/// Top-of-screen launch decision on Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) enum LaunchDecision {
+    Primary(PrimaryLaunch),
+    Repair(RepairSummary),
+}
+
+impl Default for LaunchDecision {
+    fn default() -> Self {
+        Self::Repair(RepairSummary::default())
+    }
+}
+
+/// Single highlighted problem with an optional one-key fix on Launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) struct HomeProblem {
+    pub(in crate::tui::home) text: String,
+    pub(in crate::tui::home) login_account: Option<AccountId>,
+    pub(in crate::tui::home) role: ThemeRole,
+    #[allow(dead_code)]
+    pub(in crate::tui::home) action: Action,
 }
 
 /// What the home is built from.
@@ -84,30 +128,21 @@ pub(in crate::tui) struct HomeData<'a> {
     pub(in crate::tui) now: DateTime<Utc>,
 }
 
-/// Single highlighted problem with an inline fix button on Home.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::tui::home) struct HomeProblem {
-    pub(in crate::tui::home) text: String,
-    pub(in crate::tui::home) button: &'static str,
-    pub(in crate::tui::home) action: Action,
-}
-
 /// The content of the home at one instant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::tui) struct HomeModel {
-    /// Counts shown in the title.
+    /// Counts summary retained for diagnostics/tests.
+    #[allow(dead_code)]
     pub(in crate::tui::home) summary: String,
-    /// Severity of `alert`.
-    pub(in crate::tui::home) alert_level: AlertLevel,
-    /// What the mascot says, one thing at a time.
-    pub(in crate::tui::home) alert: Option<String>,
-    /// First actionable problem across accounts with a direct fix button.
-    pub(in crate::tui::home) problem: Option<HomeProblem>,
-    /// Enabled accounts from the first connected, which is the main armadillo.
-    pub(in crate::tui::home) herd: Vec<Member>,
-    /// The armadillo of the account the first suggestion is about, else the main one.
-    pub(in crate::tui::home) recommended: usize,
-    pub(in crate::tui::home) suggestions: Vec<Entry>,
+    /// Top launch decision (eligible route or repair explanation).
+    pub(in crate::tui::home) decision: LaunchDecision,
+    /// Ordered actionable rows on Launch.
+    pub(in crate::tui::home) launch_rows: Vec<Entry>,
+    /// Single still/idle mascot beside the Launch decision.
+    pub(in crate::tui::home) mascot: Option<LaunchMascot>,
+    /// Single highest-priority issue for Row 22.
+    pub(in crate::tui::home) issue: Option<HomeProblem>,
+    destinations: Vec<Entry>,
     accounts: Vec<Entry>,
     actions: Vec<Entry>,
     commands: Vec<Entry>,
@@ -124,12 +159,20 @@ impl HomeModel {
     #[allow(clippy::too_many_lines)]
     pub(in crate::tui) fn new(data: HomeData<'_>) -> Self {
         let readings = data.readings();
-        let herd = data.herd(&readings);
+        let (decision, launch_rows, mascot_account) = data.launch_plan(&readings);
+        let mascot = data.mascot_for(mascot_account.as_ref(), &readings);
+        let primary_account = match &decision {
+            LaunchDecision::Primary(primary) => Some(&primary.account),
+            LaunchDecision::Repair(_) => None,
+        };
+        let issue = data.first_issue(&readings, primary_account);
+
         let logins: Vec<Entry> = readings
             .iter()
             .filter(|reading| reading.health == AccountHealth::AuthRequired)
             .map(|reading| login_entry(reading.account.id.clone()))
             .collect();
+
         let summary = if readings.is_empty() {
             "no accounts".to_owned()
         } else {
@@ -137,7 +180,6 @@ impl HomeModel {
                 .iter()
                 .filter(|r| matches!(r.health, AccountHealth::Ready | AccountHealth::Partial))
                 .count();
-            // "4 ready" beside 5 accounts reads like one went missing.
             let mut summary = if ready == readings.len() {
                 format!("{ready} ready")
             } else {
@@ -149,20 +191,22 @@ impl HomeModel {
             }
             summary
         };
-        let accounts = readings
+
+        let accounts: Vec<Entry> = readings
             .iter()
             .map(|reading| Entry {
                 section: "ACCOUNTS",
                 label: reading.account.id.to_string(),
                 detail: format!(
                     "{}, {}",
-                    reading.account.provider,
-                    plain_health_label(reading.health)
+                    suggestions::provider_display_name(reading.account.provider),
+                    health_label(reading.health)
                 ),
                 aliases: &[],
                 action: Action::Accounts(Some(reading.account.id.clone())),
             })
             .collect();
+
         let mut actions: Vec<Entry> = data
             .routes
             .iter()
@@ -179,13 +223,13 @@ impl HomeModel {
                     "re-authenticate (leaves toly)",
                     Action::Login(reading.account.id.clone()),
                 )
-                .with_aliases(&["auth", "reauth", "signin"]),
+                .with_aliases(&["auth", "reauth", "signin", "sign-in"]),
             );
         }
         actions.push(data.probe_entry(&readings));
         actions.push(
             Entry::new("Add account", "new isolated profile", Action::Add)
-                .with_aliases(&["new", "register", "create"]),
+                .with_aliases(&["new", "register", "create", "connect"]),
         );
         actions.push(
             Entry::new(
@@ -193,143 +237,126 @@ impl HomeModel {
                 "copy existing CLI logins",
                 Action::Import,
             )
-            .with_aliases(&["copy", "migrate", "discover"]),
+            .with_aliases(&["copy", "migrate", "discover", "credentials"]),
         );
         actions.push(
             Entry::new(
-                "Open accounts",
-                "quotas, login, profile",
-                Action::Accounts(None),
+                "Run with options",
+                "agent, target, model, policy",
+                Action::OptionsTarget(match &decision {
+                    LaunchDecision::Primary(p) => Some(p.target.clone()),
+                    LaunchDecision::Repair(_) => data.routes.first().map(|r| r.target.clone()),
+                }),
             )
-            .with_aliases(&["profiles", "list"]),
+            .with_aliases(&["options", "dry run", "model", "policy"]),
         );
         actions.push(
             Entry::new(
-                "Telemetry",
-                "cache hits, tokens, latency",
-                Action::Telemetry(None),
+                "Setup",
+                "background probe timer and shell setup",
+                Action::Maintenance(MaintenanceStart::Setup),
             )
-            .with_aliases(&["metrics", "stats", "cost"]),
+            .with_aliases(&["shell", "completion", "daemon", "background", "systemd"]),
         );
-        let suggestions = data.suggestions(&readings, &logins);
-        let recommended = data
-            .routes
-            .iter()
-            .find_map(|route| route.selection.as_ref().ok())
-            .and_then(|sel| herd.iter().position(|member| member.id == sel.account.id))
-            .or_else(|| {
-                herd.iter().position(|member| {
-                    matches!(
-                        readings
-                            .iter()
-                            .find(|r| r.account.id == member.id)
-                            .map(|r| r.health),
-                        Some(AccountHealth::Ready | AccountHealth::Partial)
-                    )
-                })
-            })
-            .unwrap_or(0);
-        let (alert_level, alert) = data
-            .alert_with_level(&readings)
-            .map_or((AlertLevel::Info, None), |(level, text)| {
-                (level, Some(text))
-            });
-        let problem = first_problem(&readings);
+        actions.push(
+            Entry::new(
+                "Updates & uninstall",
+                "update toly and provider CLIs, or uninstall",
+                Action::Maintenance(MaintenanceStart::Menu),
+            )
+            .with_aliases(&[
+                "update",
+                "upgrade",
+                "release",
+                "version",
+                "uninstall",
+                "remove",
+                "purge",
+            ]),
+        );
+        actions.push(
+            Entry::new("Help", "keys of this screen", Action::Help).with_aliases(&[
+                "keys",
+                "shortcuts",
+                "keybindings",
+            ]),
+        );
+        actions.push(
+            Entry::new("Quit", "leave toly", Action::Quit)
+                .with_aliases(&["exit", "bye", "close", "leave"]),
+        );
+
         Self {
             summary,
-            alert_level,
-            alert,
-            problem,
-            herd,
-            recommended,
-            suggestions,
+            decision,
+            launch_rows,
+            mascot,
+            issue,
+            destinations: Self::destinations(),
             accounts,
             actions,
             commands: Self::palette(&logins, !readings.is_empty()),
         }
     }
 
-    /// Resolves what the top banner shows for `selected` account, preserving alert priority:
-    /// an explicitly selected account's own warning/error takes focus; on the default home
-    /// view global alert priority (`AuthRequired > ProbeError > AllUnavailable > LowQuota > Update`)
-    /// always beats passive chatter such as "Ready to roll.".
-    pub(in crate::tui::home) fn banner(
-        &self,
-        selected: usize,
-        explicit_account: bool,
-    ) -> Option<(AlertLevel, &str)> {
-        let member_banner = self.herd.get(selected).and_then(|member| {
-            member
-                .balloon
-                .as_deref()
-                .map(|text| (member.balloon_level, text))
-        });
-        let global_banner = self.alert.as_deref().map(|text| (self.alert_level, text));
-
-        if explicit_account {
-            match (member_banner, global_banner) {
-                (Some((level, text)), _) if level >= AlertLevel::Warn => Some((level, text)),
-                (_, Some((level, text))) if level >= AlertLevel::Warn => Some((level, text)),
-                (Some(member), _) => Some(member),
-                (None, Some(global)) => Some(global),
-                (None, None) => None,
-            }
-        } else {
-            global_banner.or(member_banner)
+    /// Stable account ID displayed as the active Launch recommendation, surfaced to the router.
+    pub(in crate::tui) const fn displayed_account(&self) -> Option<&AccountId> {
+        match &self.decision {
+            LaunchDecision::Primary(primary) => Some(&primary.account.id),
+            LaunchDecision::Repair(_) => None,
         }
     }
-}
 
-/// First actionable account problem shown as a single fixable line on Home.
-pub(in crate::tui::home::model) fn first_problem(readings: &[Reading<'_>]) -> Option<HomeProblem> {
-    let auth: Vec<_> = readings
-        .iter()
-        .filter(|r| r.health == AccountHealth::AuthRequired)
-        .collect();
-    if let Some(first) = auth.first() {
-        let text = match auth.len() {
-            1 => format!("{} needs login", first.account.id),
-            n => format!("{} and {} more need login", first.account.id, n - 1),
-        };
-        return Some(HomeProblem {
-            text,
-            button: "Log in",
-            action: Action::Login(first.account.id.clone()),
-        });
+    /// Stable target (`Provider` or `Chain`) displayed as the active Launch recommendation.
+    #[allow(dead_code)]
+    pub(in crate::tui) const fn displayed_target(&self) -> Option<&AgentTarget> {
+        match &self.decision {
+            LaunchDecision::Primary(primary) => Some(&primary.target),
+            LaunchDecision::Repair(_) => None,
+        }
     }
-    if let Some(r) = readings
-        .iter()
-        .find(|r| r.health == AccountHealth::ProbeError)
-    {
-        return Some(HomeProblem {
-            text: format!("{} probe failed", r.account.id),
-            button: "Probe",
-            action: Action::Probe,
-        });
-    }
-    if let Some(r) = readings
-        .iter()
-        .find(|r| r.health == AccountHealth::Exhausted)
-    {
-        return Some(HomeProblem {
-            text: format!("{} out of quota", r.account.id),
-            button: "Details",
-            action: Action::Accounts(Some(r.account.id.clone())),
-        });
-    }
-    None
-}
 
-/// Plain-language health label for Home search rows.
-const fn plain_health_label(health: AccountHealth) -> &'static str {
-    match health {
-        AccountHealth::Disabled => "disabled",
-        AccountHealth::AuthRequired => "login needed",
-        AccountHealth::ProbeError => "probe error",
-        AccountHealth::Cooling(_) => "cooling down",
-        AccountHealth::Exhausted => "out of quota",
-        AccountHealth::Partial => "partial",
-        AccountHealth::Unknown => "not measured",
-        AccountHealth::Ready => "ready",
+    /// Account ID named by the single login problem, if one needs authentication.
+    pub(in crate::tui) fn login_problem_account(&self) -> Option<&AccountId> {
+        self.issue
+            .as_ref()
+            .and_then(|issue| issue.login_account.as_ref())
+    }
+
+    /// Starting target when opening Run Options (`o`) from Launch.
+    pub(in crate::tui::home) fn options_start(&self) -> OptionsStart {
+        match &self.decision {
+            LaunchDecision::Primary(primary) => OptionsStart::Agent(primary.target.clone()),
+            LaunchDecision::Repair(_) => OptionsStart::Recommended,
+        }
+    }
+
+    /// Whether any accounts are configured.
+    pub(in crate::tui::home) const fn has_accounts(&self) -> bool {
+        !self.accounts.is_empty()
+    }
+
+    /// Reusable typed destination entries for universal search (`N`).
+    #[allow(dead_code)]
+    pub(in crate::tui) fn destination_entries(&self) -> &[Entry] {
+        &self.destinations
+    }
+
+    /// Reusable typed account entries for universal search (`N`).
+    #[allow(dead_code)]
+    pub(in crate::tui) fn account_entries(&self) -> &[Entry] {
+        &self.accounts
+    }
+
+    /// Reusable typed action entries (routes, logins, probe, add, import, etc.) for `N`.
+    #[allow(dead_code)]
+    pub(in crate::tui) fn action_entries(&self) -> &[Entry] {
+        &self.actions
+    }
+
+    /// Reusable typed slash-command entries for `N`.
+    #[allow(dead_code)]
+    pub(in crate::tui) fn command_entries(&self) -> &[Entry] {
+        &self.commands
     }
 }
