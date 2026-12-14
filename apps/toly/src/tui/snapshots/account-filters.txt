@@ -1,0 +1,24 @@
+  Toly / Accounts / Filters                                       2 of 2 shown
+  Choose sort order or filter
+
+    Sort
+  > Problems first (current)
+    Priority
+    Provider
+    Configured order
+
+    State
+    All states (current)
+    Problems only
+    Ready only
+
+    Provider
+    All providers (current)
+    Claude
+    Codex
+
+
+
+
+
+  Up/Down Choose  Enter Apply  Esc Cancel
