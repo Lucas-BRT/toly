@@ -1,4 +1,4 @@
-//! The home screen: the armadillos, the prompt and what to do next.
+//! The Launch (`Home`) screen: active route decision, scoped actions, and Menu search.
 
 mod herd;
 mod model;
@@ -8,20 +8,25 @@ mod view;
 
 use crate::run::agents::AgentTarget;
 use crate::tui::maintenance::MaintenanceStart;
+use crate::tui::view::{TextInput, TextKeyOutcome};
 use crossterm::event::{KeyCode, KeyModifiers};
-use herd::Scroll;
-use model::{Action, Entry, Member, PALETTE_PREFIX};
+use model::{Action, Entry, PALETTE_PREFIX};
 use std::time::Duration;
 use toly_core::AccountId;
 
 pub(super) use model::{HomeData, HomeModel};
 pub(super) use view::HomeFrame;
 
-/// What a key on the home asks the event loop to do.
+/// Page step for PgUp/PgDn in Menu results and Help scrolling.
+const PAGE_STEP: usize = 8;
+
+/// What a key on Launch or Menu asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HomeEffect {
     None,
-    /// Move focus up to Level 1 (the top tab bar).
+    /// Return to Launch (`Home`).
+    Home,
+    /// Pop / stay at root Launch when Esc is pressed.
     FocusTabs,
     Quit,
     Probe,
@@ -63,81 +68,34 @@ pub(super) enum OptionsStart {
     Account(AccountId),
 }
 
-/// What the user has typed and selected on the home.
+/// What the user has typed and selected on Launch / Menu.
 #[derive(Debug, Clone, Default)]
 pub(super) struct HomeState {
-    query: String,
-    /// The prompt has the focus, so every letter is typed into it.
+    query: TextInput,
+    /// Menu / search find box owns keyboard input.
     typing: bool,
     selected: usize,
     /// Action the user deliberately highlighted, preserved across background refreshes.
     selected_action: Option<Action>,
-    /// The account moved to; `None` follows the recommendation.
-    account: Option<AccountId>,
-    /// Answer to the last choice, shown above the project line.
+    /// Answer to the last choice or feedback notice.
     notice: Option<String>,
-    scroll: Scroll,
     help: bool,
+    help_scroll: usize,
 }
 
 impl HomeState {
     fn lines<'a>(&self, model: &'a HomeModel) -> Vec<&'a Entry> {
         if self.typing {
-            return model.search(&self.query);
+            return model.search(self.query.as_str());
         }
-        model
-            .herd
-            .get(self.member(model))
-            .map_or(&model.suggestions, |member| &member.actions)
-            .iter()
-            .collect()
+        model.launch_rows.iter().collect()
     }
 
-    /// Where the selected armadillo is in the herd.
-    pub(super) fn member(&self, model: &HomeModel) -> usize {
-        self.account
-            .as_ref()
-            .and_then(|id| model.herd.iter().position(|member| &member.id == id))
-            .unwrap_or(model.recommended)
-    }
-
-    /// The selected account, when it is not the recommended one.
-    fn other_account<'a>(&self, model: &'a HomeModel) -> Option<&'a Member> {
-        let selected = self.member(model);
-        model
-            .herd
-            .get(selected)
-            .filter(|_| selected != model.recommended)
-    }
-
-    /// Selects the armadillo beside the selected one, turning to its page.
-    fn move_account(&mut self, forward: bool, model: &HomeModel, now: Duration, animate: bool) {
-        let current = self.member(model);
-        let next = if forward {
-            (current + 1).min(model.herd.len().saturating_sub(1))
-        } else {
-            current.saturating_sub(1)
-        };
-        if next == current {
-            return;
-        }
-        // On the recommendation the selection follows it again.
-        self.account = model
-            .herd
-            .get(next)
-            .filter(|_| next != model.recommended)
-            .map(|member| member.id.clone());
-        self.selected = 0;
-        self.selected_action = None;
-        self.notice = None;
-        self.show_member(next, now, animate);
-    }
-
-    /// Turns to the page of `member`; the main armadillo is on every page.
-    fn show_member(&mut self, member: usize, now: Duration, animate: bool) {
-        if let Some(page) = herd::page_of(member) {
-            self.scroll.turn_to(page, now, animate);
-        }
+    /// Primary verb for the currently selected row, if any concrete row is focused.
+    pub(super) fn selected_verb(&self, model: &HomeModel) -> Option<&'static str> {
+        self.lines(model)
+            .get(self.selected)
+            .map(|entry| entry.action.enter_label())
     }
 
     /// Replaces the answer to the last choice.
@@ -145,18 +103,23 @@ impl HomeState {
         self.notice = Some(notice.into());
     }
 
-    /// Whether a text input or overlay currently owns digit keys.
+    /// Whether the Menu / search find field currently owns input.
+    pub(in crate::tui) const fn is_typing(&self) -> bool {
+        self.typing
+    }
+
+    /// Whether the contextual Help sheet is open.
+    pub(in crate::tui) const fn is_help(&self) -> bool {
+        self.help
+    }
+
+    /// Whether a text input or overlay currently owns digit and shortcut keys.
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
         self.typing || self.help
     }
 
-    /// Keeps the selection, intent and page valid after accounts or quotas refresh.
-    pub(super) fn clamp(&mut self, model: &HomeModel, now: Duration) {
-        if let Some(id) = &self.account
-            && !model.herd.iter().any(|member| &member.id == id)
-        {
-            self.account = None;
-        }
+    /// Keeps selection valid and preserves the focused row by identity across refreshes.
+    pub(super) fn clamp(&mut self, model: &HomeModel, _now: Duration) {
         let lines = self.lines(model);
         if let Some(wanted) = &self.selected_action {
             if let Some(pos) = lines.iter().position(|entry| &entry.action == wanted) {
@@ -168,40 +131,64 @@ impl HomeState {
         } else {
             self.selected = self.selected.min(lines.len().saturating_sub(1));
         }
-        let last = herd::pages(model.herd.len()) - 1;
-        if self.scroll.page() > last {
-            self.scroll.turn_to(last, now, false);
-        }
-        // The selection may have moved by itself, with the recommendation.
-        self.show_member(self.member(model), now, false);
     }
 
     fn move_selection(&mut self, forward: bool, model: &HomeModel) {
         let lines = self.lines(model);
         let count = lines.len();
-        if count > 0 {
-            let step = if forward { 1 } else { count - 1 };
-            self.selected = (self.selected + step) % count;
-            self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
-            // Pin the current account while the user is browsing its action list so a
-            // background refresh shifting the recommendation does not yank the menu away.
-            if !self.typing && self.selected > 0 && self.account.is_none() {
-                self.account = model
-                    .herd
-                    .get(self.member(model))
-                    .map(|member| member.id.clone());
-            }
+        if count == 0 {
+            self.selected = 0;
+            self.selected_action = None;
+            return;
         }
+        self.selected = if forward {
+            (self.selected + 1).min(count - 1)
+        } else {
+            self.selected.saturating_sub(1)
+        };
+        self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
     }
 
-    /// Opens the `/` command palette on Home.
+    fn step_selection(&mut self, delta: isize, model: &HomeModel) {
+        let lines = self.lines(model);
+        let count = lines.len();
+        if count == 0 {
+            self.selected = 0;
+            self.selected_action = None;
+            return;
+        }
+        let target = if delta < 0 {
+            self.selected.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.selected
+                .saturating_add(delta.unsigned_abs())
+                .min(count - 1)
+        };
+        self.selected = target;
+        self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
+    }
+
+    fn jump_edge(&mut self, to_end: bool, model: &HomeModel) {
+        let lines = self.lines(model);
+        let count = lines.len();
+        if count == 0 {
+            self.selected = 0;
+            self.selected_action = None;
+            return;
+        }
+        self.selected = if to_end { count - 1 } else { 0 };
+        self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
+    }
+
+    /// Opens the `/` Menu on Home with an empty query (showing destinations first).
     pub(in crate::tui) fn open_palette(&mut self) {
         self.help = false;
-        self.type_text(PALETTE_PREFIX.to_string());
+        self.help_scroll = 0;
+        self.type_text(String::new());
     }
 
     fn type_text(&mut self, query: String) {
-        self.query = query;
+        self.query = TextInput::from_text(query);
         self.typing = true;
         self.selected = 0;
         self.selected_action = None;
@@ -209,7 +196,7 @@ impl HomeState {
     }
 
     fn close_prompt(&mut self) {
-        self.query.clear();
+        self.query = TextInput::default();
         self.typing = false;
         self.selected = 0;
         self.selected_action = None;
@@ -218,6 +205,7 @@ impl HomeState {
 
     fn activate(&mut self, action: Action) -> HomeEffect {
         let effect = match action {
+            Action::Home => HomeEffect::Home,
             Action::Search(query) => {
                 self.type_text(query);
                 return HomeEffect::None;
@@ -228,6 +216,7 @@ impl HomeState {
             }
             Action::Help => {
                 self.help = true;
+                self.help_scroll = 0;
                 HomeEffect::None
             }
             Action::Quit => HomeEffect::Quit,
@@ -245,6 +234,8 @@ impl HomeState {
             Action::Telemetry(id) => HomeEffect::Telemetry(id),
             Action::ResumeLast(id) => HomeEffect::ResumeLast(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
+            Action::OptionsTarget(Some(target)) => HomeEffect::Options(OptionsStart::Agent(target)),
+            Action::OptionsTarget(None) => HomeEffect::Options(OptionsStart::Recommended),
             Action::Login(id) => HomeEffect::Login(id),
         };
         if self.typing {
@@ -253,44 +244,36 @@ impl HomeState {
         effect
     }
 
-    /// Handles one key at `now`. In normal mode, arrows or `h j k l` navigate and single-key
-    /// shortcuts act directly without colliding with search; `tab` opens universal search and
-    /// `/` opens the command palette, where every printable character types into the query.
+    /// Handles one key at `now`.
     pub(super) fn handle_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
         model: &HomeModel,
-        now: Duration,
-        animate: bool,
+        _now: Duration,
+        _animate: bool,
     ) -> HomeEffect {
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                HomeEffect::Quit
-            } else {
-                HomeEffect::None
-            };
+        if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
+            return HomeEffect::Quit;
         }
         if self.help {
-            if matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc) {
-                self.help = false;
-            }
-            return HomeEffect::None;
+            return self.handle_help_key(code);
         }
         if self.typing {
-            return self.handle_typing_key(code, model);
+            return self.handle_typing_key(code, modifiers, model);
         }
-        // Normal mode: arrows or vim keys navigate; shortcuts never collide with search.
-        let code = match code {
-            KeyCode::Char('j') => KeyCode::Down,
-            KeyCode::Char('k') => KeyCode::Up,
-            KeyCode::Char('h') => KeyCode::Left,
-            KeyCode::Char('l') => KeyCode::Right,
-            other => other,
-        };
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return HomeEffect::None;
+        }
         match code {
-            KeyCode::Down => self.move_selection(true, model),
-            KeyCode::Up => self.move_selection(false, model),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                self.move_selection(true, model);
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                self.move_selection(false, model);
+            }
+            KeyCode::Home | KeyCode::PageUp => self.jump_edge(false, model),
+            KeyCode::End | KeyCode::PageDown => self.jump_edge(true, model),
             KeyCode::Enter => {
                 let action = self
                     .lines(model)
@@ -301,42 +284,74 @@ impl HomeState {
                 }
             }
             KeyCode::Esc => {
-                if self.account.take().is_some() {
-                    self.close_prompt();
-                    self.show_member(self.member(model), now, animate);
-                } else {
-                    self.close_prompt();
-                    return HomeEffect::FocusTabs;
-                }
+                self.close_prompt();
+                return HomeEffect::FocusTabs;
             }
-            KeyCode::Right => self.move_account(true, model, now, animate),
-            KeyCode::Left => self.move_account(false, model, now, animate),
-            KeyCode::Tab => self.type_text(String::new()),
-            KeyCode::Char(PALETTE_PREFIX) => self.type_text(PALETTE_PREFIX.to_string()),
-            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char(PALETTE_PREFIX) => self.open_palette(),
+            KeyCode::Char('?') => {
+                self.help = true;
+                self.help_scroll = 0;
+            }
             KeyCode::Char('q') => return HomeEffect::Quit,
             KeyCode::Char('a') => return HomeEffect::Add,
             KeyCode::Char('i') => return HomeEffect::Import,
             KeyCode::Char('r') => return HomeEffect::Probe,
-            KeyCode::Char('o') => {
-                if let Some(member) = self.other_account(model) {
-                    return HomeEffect::Options(OptionsStart::Account(member.id.clone()));
+            KeyCode::Char('o') => return HomeEffect::Options(model.options_start()),
+            KeyCode::Char('c') => {
+                if let Some(id) = model.displayed_account() {
+                    return HomeEffect::ResumeLast(id.clone());
                 }
-                let selected = self.lines(model).get(self.selected).map(|e| &e.action);
-                return HomeEffect::Options(match selected {
-                    Some(Action::Run(target)) => OptionsStart::Agent(target.clone()),
-                    _ => OptionsStart::Recommended,
-                });
+            }
+            KeyCode::Char('l') => {
+                if let Some(id) = model.login_problem_account() {
+                    return HomeEffect::Login(id.clone());
+                }
             }
             _ => {}
         }
         HomeEffect::None
     }
 
-    fn handle_typing_key(&mut self, code: KeyCode, model: &HomeModel) -> HomeEffect {
+    fn handle_help_key(&mut self, code: KeyCode) -> HomeEffect {
+        match code {
+            KeyCode::Char('?' | 'q') | KeyCode::Esc => {
+                self.help = false;
+                self.help_scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.help_scroll = self.help_scroll.saturating_add(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+            }
+            KeyCode::PageDown => {
+                self.help_scroll = self.help_scroll.saturating_add(PAGE_STEP);
+            }
+            KeyCode::PageUp => {
+                self.help_scroll = self.help_scroll.saturating_sub(PAGE_STEP);
+            }
+            KeyCode::Home => self.help_scroll = 0,
+            KeyCode::End => self.help_scroll = usize::MAX,
+            _ => {}
+        }
+        HomeEffect::None
+    }
+
+    fn handle_typing_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        model: &HomeModel,
+    ) -> HomeEffect {
         match code {
             KeyCode::Down => self.move_selection(true, model),
             KeyCode::Up => self.move_selection(false, model),
+            KeyCode::PageDown => {
+                self.step_selection(isize::try_from(PAGE_STEP).unwrap_or(8), model);
+            }
+            KeyCode::PageUp => {
+                self.step_selection(-isize::try_from(PAGE_STEP).unwrap_or(8), model);
+            }
             KeyCode::Enter => {
                 let action = self
                     .lines(model)
@@ -347,7 +362,7 @@ impl HomeState {
                 }
             }
             KeyCode::Esc => self.close_prompt(),
-            KeyCode::Tab if self.query.starts_with(PALETTE_PREFIX) => {
+            KeyCode::Tab if self.query.as_str().starts_with(PALETTE_PREFIX) => {
                 let label = self
                     .lines(model)
                     .get(self.selected)
@@ -356,19 +371,13 @@ impl HomeState {
                     self.type_text(label);
                 }
             }
-            KeyCode::Backspace => {
-                if self.query.pop().is_none() {
-                    self.close_prompt();
-                } else {
+            _ => {
+                if self.query.handle_key(code, modifiers) == TextKeyOutcome::Changed {
                     self.selected = 0;
                     self.selected_action = None;
+                    self.notice = None;
                 }
             }
-            KeyCode::Char(letter) => {
-                let query = format!("{}{letter}", self.query);
-                self.type_text(query);
-            }
-            _ => {}
         }
         HomeEffect::None
     }
