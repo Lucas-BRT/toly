@@ -191,7 +191,7 @@ fn the_detail_of_an_account() {
 }
 
 #[test]
-fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
+fn the_progress_of_a_probe_uses_the_width_of_a_large_terminal() {
     let now: DateTime<Utc> = NOW.parse().expect("instant");
     let (accounts, statuses) = fixture(now);
     let done = HashSet::from([accounts[0].id.clone()]);
@@ -209,10 +209,10 @@ fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
     );
     let rows: Vec<&str> = rendered.lines().collect();
     let title_row = rows.first().expect("title row");
-    // 160-column terminal centers a 120-cell surface with 20 left cells + 2-cell inset.
+    // The responsive shell uses the whole 160-column width behind a 2-cell inset.
     assert!(
-        title_row.starts_with(&format!("{}Toly / Accounts / Probe", " ".repeat(22))),
-        "surface not centered at 160x45:\n{rendered}"
+        title_row.starts_with("  Toly / Accounts / Probe"),
+        "probe title not at the shell inset at 160x45:\n{rendered}"
     );
     assert!(rendered.contains("Back to Accounts"), "{rendered}");
 }
