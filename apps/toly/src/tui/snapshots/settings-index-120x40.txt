@@ -1,0 +1,40 @@
+
+  > Interface               Theme                         auto
+
+    Status line             Animations                    auto
+
+    Quota checks            Mascot                        drawn
+
+    Autocompact             Mouse                         off
+
+    Routing
+
+    Profiles
+
+    Tools
+
+    Privacy
+
+    Updates
+
+    Background
+
+    Advanced
+
+    Doctor
+
+  Enter Open  Esc Back  / Menu  ? Help                                      /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+
+
+
+
+
+
+
+
+
+
+
+
+
+

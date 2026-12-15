@@ -38,7 +38,7 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
         ];
     }
     ordered_browse_hints(
-        ActionHint::new("Enter", "Open"),
+        ActionHint::new("Enter", interface.settings.selected_action()),
         &[],
         !interface.visits.is_at_root(),
         true,
@@ -88,6 +88,11 @@ pub(super) fn on_effect(interface: &mut Interface, effect: SettingsEffect) -> St
                 None,
             );
             Step::Manage(Manage::ReadRouting)
+        }
+        SettingsEffect::OpenDoctor => {
+            interface.doctor.open();
+            interface.push_visit(None, Screen::Doctor, None);
+            Step::Manage(Manage::Check)
         }
         SettingsEffect::CheckRelease => Step::Manage(Manage::SearchRelease),
         SettingsEffect::UpdateToly(tag) => Step::Update(tag),

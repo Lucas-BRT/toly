@@ -206,7 +206,7 @@ impl Preferences {
                     "no replay".to_owned()
                 };
                 let impact = format!(
-                    "{conf} conf · {} turns · {est_save}",
+                    "{conf} conf, {} turns, {est_save}",
                     report.metrics.clean_turns
                 );
                 CalibrationChangeRow {
@@ -532,6 +532,22 @@ impl Tab {
             Self::Updates => "Updates",
             Self::Background => "Background",
             Self::Advanced => "Advanced",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Interface => "Appearance and input in the dashboard.",
+            Self::Statusline => "Quota and telemetry inside each agent.",
+            Self::Quota => "Refresh cached quota while the dashboard is open.",
+            Self::Autocompact => "Context limits, cost curves and calibration.",
+            Self::Routing => "Choose a project policy, account preference or fallback chain.",
+            Self::Profiles => "Shared configuration across isolated profiles.",
+            Self::Tools => "MCP servers and skills shared with agent profiles.",
+            Self::Privacy => "Control anonymous sharing of numeric quota samples.",
+            Self::Updates => "Release channel and installed provider CLIs.",
+            Self::Background => "Probe timer, completion and shell wrappers.",
+            Self::Advanced => "Per-model overrides and status line metrics.",
         }
     }
 
@@ -1820,6 +1836,8 @@ pub(super) enum SettingsEffect {
     OpenTelemetry,
     /// Open the full Routing screen.
     OpenRouting,
+    /// Open the Doctor diagnostics screen.
+    OpenDoctor,
     /// Check GitHub for a newer toly release.
     CheckRelease,
     /// Install an available toly release tag.
@@ -1871,11 +1889,14 @@ pub(super) struct SettingsState {
     /// Absent until it is read, or when it cannot be.
     preferences: Option<Preferences>,
     tab: Tab,
+    /// Whether the `Doctor` destination row at the end of the Settings index is selected.
+    doctor_selected: bool,
     pane: SettingsPane,
     line: usize,
     /// Focused sub-element inside compound rows (provider checkbox, button, or metric column).
     sub_cursor: usize,
     model_cursor: usize,
+    help_scroll: usize,
     calibration_max_scroll: Cell<Option<usize>>,
     maintenance: MaintenanceInfo,
     overlay: SettingsOverlay,
@@ -1926,6 +1947,20 @@ impl SettingsState {
             self.maintenance.timer_preset_idx = pos;
         }
         self.maintenance.setup = Some(status);
+    }
+
+    /// Returns the footer verb for the currently focused Settings row.
+    pub(in crate::tui) fn selected_action(&self) -> &'static str {
+        if self.pane == SettingsPane::Categories {
+            return "Open";
+        }
+        match self.visible_settings().get(self.line).copied() {
+            Some(Setting::ToolsActionsRow | Setting::ToolServer(_) | Setting::ToolSkill(_)) => {
+                "Configure"
+            }
+            Some(Setting::RoutingOpenRow | Setting::PrivacyActionsRow) => "Open",
+            _ => "Change",
+        }
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
@@ -2270,6 +2305,25 @@ impl SettingsState {
             SettingsOverlay::Help => {
                 if closes || code == KeyCode::Char('?') {
                     self.overlay = SettingsOverlay::None;
+                } else {
+                    match code {
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            self.help_scroll = self.help_scroll.saturating_add(1);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            self.help_scroll = self.help_scroll.saturating_sub(1);
+                        }
+                        KeyCode::PageDown => {
+                            self.help_scroll =
+                                self.help_scroll.saturating_add(CALIBRATION_PREVIEW_PAGE);
+                        }
+                        KeyCode::PageUp => {
+                            self.help_scroll =
+                                self.help_scroll.saturating_sub(CALIBRATION_PREVIEW_PAGE);
+                        }
+                        KeyCode::Home => self.help_scroll = 0,
+                        _ => {}
+                    }
                 }
                 return SettingsEffect::None;
             }
@@ -2295,15 +2349,8 @@ impl SettingsState {
             return SettingsEffect::Quit;
         }
         if code == KeyCode::Char('?') {
+            self.help_scroll = 0;
             self.overlay = SettingsOverlay::Help;
-            return SettingsEffect::None;
-        }
-        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
-            self.pane = match self.pane {
-                SettingsPane::Categories => SettingsPane::Items,
-                SettingsPane::Items => SettingsPane::Categories,
-            };
-            self.notice = None;
             return SettingsEffect::None;
         }
         match self.pane {
@@ -2312,11 +2359,42 @@ impl SettingsState {
         }
     }
 
+    fn index_cursor(&self) -> usize {
+        if self.doctor_selected {
+            Tab::ALL.len()
+        } else {
+            Tab::ALL
+                .iter()
+                .position(|tab| *tab == self.tab)
+                .unwrap_or_default()
+        }
+    }
+
+    fn set_index_cursor(&mut self, index: usize) {
+        if index >= Tab::ALL.len() {
+            self.doctor_selected = true;
+        } else {
+            self.doctor_selected = false;
+            self.tab = Tab::ALL[index];
+        }
+        self.line = 0;
+        self.sub_cursor = 0;
+        self.notice = None;
+    }
+
     fn handle_category_key(&mut self, code: KeyCode) -> SettingsEffect {
         match code {
-            KeyCode::Down | KeyCode::Char('j') => self.switch_tab(true),
-            KeyCode::Up | KeyCode::Char('k') => self.switch_tab(false),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.switch_tab(true),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.switch_tab(false),
+            KeyCode::Home => self.set_index_cursor(0),
+            KeyCode::End => self.set_index_cursor(Tab::ALL.len()),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if self.doctor_selected {
+                    return SettingsEffect::OpenDoctor;
+                }
+                if self.tab == Tab::Routing {
+                    return SettingsEffect::OpenRouting;
+                }
                 self.pane = SettingsPane::Items;
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => return SettingsEffect::Back,
@@ -2332,13 +2410,23 @@ impl SettingsState {
                 self.notice = None;
                 SettingsEffect::None
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Home => {
+                self.line = 0;
+                self.sub_cursor = 0;
+                SettingsEffect::None
+            }
+            KeyCode::End => {
+                self.line = self.visible_settings().len().saturating_sub(1);
+                self.sub_cursor = 0;
+                SettingsEffect::None
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, true);
                 self.sub_cursor = 0;
                 SettingsEffect::None
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, false);
                 self.sub_cursor = 0;
@@ -2352,11 +2440,9 @@ impl SettingsState {
     }
 
     fn switch_tab(&mut self, forward: bool) {
-        let at = Tab::ALL.iter().position(|tab| *tab == self.tab);
-        self.tab = Tab::ALL[stepped(at.unwrap_or_default(), Tab::ALL.len(), forward)];
-        self.line = 0;
-        self.sub_cursor = 0;
-        self.notice = None;
+        let count = Tab::ALL.len() + 1;
+        let next = stepped(self.index_cursor(), count, forward);
+        self.set_index_cursor(next);
     }
 
     /// Moves focus horizontally inside compound rows without mutating checkboxes or selectors.
