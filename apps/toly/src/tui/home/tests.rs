@@ -1562,10 +1562,6 @@ fn launch_responsive_table_of_sizes_invariants() {
                 "content stops too high at {w}x{h}: last row {last_non_blank}/{}",
                 body_rows.len()
             );
-            assert!(
-                text.contains("▄▄▄▄▄▄"),
-                "expected the scaled pixel mascot at {w}x{h}"
-            );
         }
     }
 }

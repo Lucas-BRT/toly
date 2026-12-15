@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use toly_mascot::{Armadillo, MAIN_COLUMNS, QUADRANTS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
+use toly_mascot::{Armadillo, MAIN_COLUMNS, Mascot, Posture, QUADRANTS, SPRITE_ROWS, SpriteSize};
 
 /// A ready account takes a few steps on arrival, then settles into its idle pose.
 const ARRIVAL: Duration = Duration::from_millis(800);
@@ -160,5 +160,21 @@ fn enlarge(source: &Buffer, scale: u16, area: Rect, buffer: &mut Buffer) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlarge_paints_each_quadrant_as_a_solid_block() {
+        let mut source = Buffer::empty(Rect::new(0, 0, 1, 1));
+        source[(0, 0)].set_symbol("▀").set_fg(Color::Red);
+        let mut out = Buffer::empty(Rect::new(0, 0, 4, 4));
+        enlarge(&source, 2, Rect::new(0, 0, 4, 4), &mut out);
+        assert_eq!(out[(3, 1)].bg, Color::Red);
+        assert_eq!(out[(0, 0)].bg, Color::Red);
+        assert_eq!(out[(0, 2)].bg, Color::Reset);
     }
 }

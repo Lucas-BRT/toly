@@ -83,7 +83,6 @@ impl Mascot {
             moment: self.moment(armadillo, now),
         }
     }
-
 }
 
 /// One armadillo at one instant.
