@@ -2,7 +2,7 @@
   Stack depth: 3   Active screen: Usage
 
   Startup       Toly / Launch [Browse]
-  Startup keys  Enter Run   o Options   r Probe   / Menu   ? Help   q Quit
+  Startup keys  Enter Run   o Options   c Continue   / Menu   ? Help   q Quit
 
   Digit 2       Toly / Accounts / codex-home -> row: codex-home
   Menu /        origin: Accounts [TextEdit]

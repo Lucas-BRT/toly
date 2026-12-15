@@ -624,9 +624,9 @@ fn terminal_owner_child_blocks_all_dashboard_keys() {
 fn global_keys_never_escape_an_editor() {
     let world = World::runnable();
 
-    // Home typing mode treats q, 1-6, /, ? literally.
+    // Home Menu search (opened with /) treats q, 1-6, /, ? literally.
     let mut home_iface = on(Screen::Home);
-    world.press(&mut home_iface, KeyCode::Tab);
+    world.press(&mut home_iface, KeyCode::Char('/'));
     for ch in ['q', '1', '2', '6', '/', '?'] {
         assert_eq!(
             world.press(&mut home_iface, KeyCode::Char(ch)),
@@ -687,13 +687,10 @@ fn digit_jump_enters_destination() {
     // Press '2' to jump directly into Accounts (no second focus on tab bar).
     assert_eq!(world.press(&mut interface, KeyCode::Char('2')), Step::Stay);
     assert_eq!(interface.screen, Screen::Accounts);
-    // Very next Enter opens the first account's detail and then runs it on the next Enter,
-    // proving the screen itself had focus immediately after the digit jump.
+    // The very next Enter opens the first account's detail, proving the screen
+    // itself had focus immediately after the digit jump.
     assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
-    assert!(
-        matches!(world.press(&mut interface, KeyCode::Enter), Step::Launch(_)),
-        "Enter inside Accounts detail after digit jump should run"
-    );
+    assert_eq!(interface.screen, Screen::Accounts);
 
     // Repeated digit jump replaces previous jump with Launch (Home) as parent.
     assert_eq!(

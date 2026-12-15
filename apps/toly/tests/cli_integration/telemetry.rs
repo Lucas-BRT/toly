@@ -613,24 +613,24 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 1. Open Usage screen via tab 4 and switch period to All.
     tui.send(b"4");
-    tui.wait_all(&["Usage", "[Today]", "group ‹ account ›", "SPEND"]);
+    tui.wait_all(&["Usage", "Today", "By account", "Spend"]);
     tui.send(b"ppp");
-    tui.wait_all(&["[All]", "claude-main"]);
+    tui.wait_all(&["All time", "claude-main"]);
 
     // 2. Cycle group dimensions (`g` -> model -> day) and verify seeded day row.
     tui.send(b"gg");
-    tui.wait_all(&["group ‹ day ›", "2026-11-30"]);
+    tui.wait_all(&["By day", "2026-11-30"]);
 
     // 3. Resize PTY + vt100 parser to wide viewport (128x38), open details, and return.
     tui.resize(128, 38);
     tui.send(b"\r");
-    tui.wait_all(&["day · 2026-11-30", "Spend (API prices):"]);
+    tui.wait_all(&["day · 2026-11-30", "Spend (reported):"]);
     tui.send(b"\x1b");
-    tui.wait_for("DAILY SPEND");
+    tui.wait_for("Enter Details");
 
     // 4. Jump to Home, then open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
-    tui.wait_all(&["claude-main", "★ RUN"]);
+    tui.wait_all(&["Toly / Launch", "on claude-main"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
     tui.send(b"jjj\r");

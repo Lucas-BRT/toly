@@ -514,11 +514,11 @@ fn startup_renders_without_tab_cursor_at_80x24_and_128x38_no_color() {
             "no top-level tab cursor on startup at {cols}x{rows}:\n{text}"
         );
         assert!(
-            text.contains("enter run") && text.contains("q quit"),
+            text.contains("Enter Run") && text.contains("? Help"),
             "startup footer missing named action or exit at {cols}x{rows}:\n{text}"
         );
         assert!(
-            text.contains("RUN claude-work"),
+            text.contains("Claude Code on claude-work"),
             "recommended launch target missing at {cols}x{rows}:\n{text}"
         );
     }
