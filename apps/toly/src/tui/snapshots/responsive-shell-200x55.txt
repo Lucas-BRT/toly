@@ -1,55 +1,55 @@
-  Toly / Accounts                                                                                                                                                                          60 accounts
-  ~/Projects/acme-platform · problems first · all providers
 
-  Active selection: claude-work  ·  claude  ·  /home/developer/workspaces/acme-platform/services/billing-core/src/handlers/subscription_renewal.rs
+  Active selection: claude-work  claude  /home/developer/workspaces/acme-platform/services/billing-core/src/handlers/subscription_renewal.rs
     Account        Provider  State           5h window             Reset       Age        Selected detail & policy context
 
-  > claude-work    claude   Ready          [###..] 72% left       resets 16:40 · checked 12m ago · Work  Work             claude-work
-    codex-home     codex    Cooldown (1h3… unknown                resets in 1h30m · checked 12m ago      Home             Provider: claude  ·  Priority 50
-    claude-backup  claude   Login required unknown · probe failed login expired · run login to check     Backup           Label: Work  ·  Quota: [###..] 72% left
-    codex-lab      codex    Disabled       unknown                excluded from routing · disabled       Lab              Profile path: /home/developer/workspaces/acme-platform/services/billing-cor…
-    acct-04-prod   claude   Ready          [##...] 48% left       resets 16:40 · checked 12m ago · Workspace 4 Worksp…    Automatic selection inspects all configured accounts using cached quota
-    acct-05-prod   codex    Cooldown (50m) unknown                resets in 1h30m · checked 12m ago      Workspace 5      freshness, active cooldowns, and project routing rules before handoff.
-    acct-06-prod   agy      Login required unknown · probe failed login expired · run login to check     Workspace 6      Window #1   72% left                  Checked 12m ago  Policy priority 50
-    acct-07-prod   copilot  Unknown        unknown                no saved reading · probe to measure    Team 7 日本…     Window #2   72% left                  Checked 12m ago  Policy priority 50
-    acct-08-prod   claude   Disabled       unknown                excluded from routing · disabled       Workspace 8      Window #3   72% left                  Checked 12m ago  Policy priority 50
-    acct-09-prod   codex    Ready          [####.] 83% left       resets 16:40 · checked 12m ago · Workspace 9 Worksp…    Window #4   72% left                  Checked 12m ago  Policy priority 50
-    acct-10-prod   agy      Cooldown (55m) unknown                resets in 1h30m · checked 12m ago      Workspace 10     Window #5   72% left                  Checked 12m ago  Policy priority 50
-    acct-11-prod   copilot  Login required unknown · probe failed login expired · run login to check     Workspace 11     Window #6   72% left                  Checked 12m ago  Policy priority 50
-    acct-12-prod   claude   Unknown        unknown                no saved reading · probe to measure    Workspace 12     Window #7   72% left                  Checked 12m ago  Policy priority 50
-    acct-13-prod   codex    Disabled       unknown                excluded from routing · disabled       Workspace 13     Window #8   72% left                  Checked 12m ago  Policy priority 50
-    acct-14-prod   agy      Ready          [##...] 43% left       resets 16:40 · checked 12m ago · Team 14 日本語ワー…    Window #9   72% left                  Checked 12m ago  Policy priority 50
-    acct-15-prod   copilot  Cooldown (1h0… unknown                resets in 1h30m · checked 12m ago      Workspace 15     Window #10  72% left                  Checked 12m ago  Policy priority 50
-    acct-16-prod   claude   Login required unknown · probe failed login expired · run login to check     Workspace 16     Window #11  72% left                  Checked 12m ago  Policy priority 50
-    acct-17-prod   codex    Unknown        unknown                no saved reading · probe to measure    Workspace 17     Window #12  72% left                  Checked 12m ago  Policy priority 50
-    acct-18-prod   agy      Disabled       unknown                excluded from routing · disabled       Workspace 18     Window #13  72% left                  Checked 12m ago  Policy priority 50
-    acct-19-prod   copilot  Ready          [###..] 78% left       resets 16:40 · checked 12m ago · Workspace 19 Works…    Window #14  72% left                  Checked 12m ago  Policy priority 50
-    acct-20-prod   claude   Cooldown (1h0… unknown                resets in 1h30m · checked 12m ago      Workspace 20     Window #15  72% left                  Checked 12m ago  Policy priority 50
-    acct-21-prod   codex    Login required unknown · probe failed login expired · run login to check     Team 21 日本…    Window #16  72% left                  Checked 12m ago  Policy priority 50
-    acct-22-prod   agy      Unknown        unknown                no saved reading · probe to measure    Workspace 22     Window #17  72% left                  Checked 12m ago  Policy priority 50
-    acct-23-prod   copilot  Disabled       unknown                excluded from routing · disabled       Workspace 23     Window #18  72% left                  Checked 12m ago  Policy priority 50
-    acct-24-prod   claude   Ready          [#....] 38% left       resets 16:40 · checked 12m ago · Workspace 24 Works…    Window #19  72% left                  Checked 12m ago  Policy priority 50
-    acct-25-prod   codex    Cooldown (1h1… unknown                resets in 1h30m · checked 12m ago      Workspace 25     Window #20  72% left                  Checked 12m ago  Policy priority 50
-    acct-26-prod   agy      Login required unknown · probe failed login expired · run login to check     Workspace 26     Window #21  72% left                  Checked 12m ago  Policy priority 50
-    acct-27-prod   copilot  Unknown        unknown                no saved reading · probe to measure    Workspace 27     Window #22  72% left                  Checked 12m ago  Policy priority 50
-    acct-28-prod   claude   Disabled       unknown                excluded from routing · disabled       Team 28 日本…    Window #23  72% left                  Checked 12m ago  Policy priority 50
-    acct-29-prod   codex    Ready          [###..] 73% left       resets 16:40 · checked 12m ago · Workspace 29 Works…    Window #24  72% left                  Checked 12m ago  Policy priority 50
-    acct-30-prod   agy      Cooldown (1h1… unknown                resets in 1h30m · checked 12m ago      Workspace 30     Window #25  72% left                  Checked 12m ago  Policy priority 50
-    acct-31-prod   copilot  Login required unknown · probe failed login expired · run login to check     Workspace 31     Window #26  72% left                  Checked 12m ago  Policy priority 50
-    acct-32-prod   claude   Unknown        unknown                no saved reading · probe to measure    Workspace 32     Window #27  72% left                  Checked 12m ago  Policy priority 50
-    acct-33-prod   codex    Disabled       unknown                excluded from routing · disabled       Workspace 33     Window #28  72% left                  Checked 12m ago  Policy priority 50
-    acct-34-prod   agy      Ready          [#....] 33% left       resets 16:40 · checked 12m ago · Workspace 34 Works…    Window #29  72% left                  Checked 12m ago  Policy priority 50
-    acct-35-prod   copilot  Cooldown (1h2… unknown                resets in 1h30m · checked 12m ago      Team 35 日本…    Window #30  72% left                  Checked 12m ago  Policy priority 50
-    acct-36-prod   claude   Login required unknown · probe failed login expired · run login to check     Workspace 36     Window #31  72% left                  Checked 12m ago  Policy priority 50
-    acct-37-prod   codex    Unknown        unknown                no saved reading · probe to measure    Workspace 37     Window #32  72% left                  Checked 12m ago  Policy priority 50
-    acct-38-prod   agy      Disabled       unknown                excluded from routing · disabled       Workspace 38     Window #33  72% left                  Checked 12m ago  Policy priority 50
-    acct-39-prod   copilot  Ready          [###..] 68% left       resets 16:40 · checked 12m ago · Workspace 39 Works…    Window #34  72% left                  Checked 12m ago  Policy priority 50
-    acct-40-prod   claude   Cooldown (1h2… unknown                resets in 1h30m · checked 12m ago      Workspace 40     Window #35  72% left                  Checked 12m ago  Policy priority 50
-    acct-41-prod   codex    Login required unknown · probe failed login expired · run login to check     Workspace 41     Window #36  72% left                  Checked 12m ago  Policy priority 50
-    acct-42-prod   agy      Unknown        unknown                no saved reading · probe to measure    Team 42 日本…    Window #37  72% left                  Checked 12m ago  Policy priority 50
-    acct-43-prod   copilot  Disabled       unknown                excluded from routing · disabled       Workspace 43     Window #38  72% left                  Checked 12m ago  Policy priority 50
-    acct-44-prod   claude   Ready          [#....] 28% left       resets 16:40 · checked 12m ago · Workspace 44 Works…    Window #39  72% left                  Checked 12m ago  Policy priority 50
-    acct-45-prod   codex    Cooldown (1h3… unknown                resets in 1h30m · checked 12m ago      Workspace 45     Window #40  72% left                  Checked 12m ago  Policy priority 50
-    acct-46-prod   agy      Login required unknown · probe failed login expired · run login to check     Workspace 46     Window #41  72% left                  Checked 12m ago  Policy priority 50
-  codex-home Cooldown · resets in 1h30m · More accounts below
-  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help
+  > claude-work    claude   Ready          [###..] 72% left       resets 16:40, checked 12m ago, Work    Work             claude-work
+    codex-home     codex    Cooldown (1h3… unknown                resets in 1h30m, checked 12m ago       Home             Provider: claude  Priority 50
+    claude-backup  claude   Login required unknown, probe failed  login expired, run login to check      Backup           Label: Work  Quota: [###..] 72% left
+    codex-lab      codex    Disabled       unknown                excluded from routing, disabled        Lab              Profile path: /home/developer/workspaces/acme-platform/services/billing-cor…
+    acct-04-prod   claude   Ready          [##...] 48% left       resets 16:40, checked 12m ago, Workspace 4 Workspac…    Automatic selection inspects all configured accounts using cached quota
+    acct-05-prod   codex    Cooldown (50m) unknown                resets in 1h30m, checked 12m ago       Workspace 5      freshness, active cooldowns, and project routing rules before handoff.
+    acct-06-prod   agy      Login required unknown, probe failed  login expired, run login to check      Workspace 6      Window #1   72% left                  Checked 12m ago  Policy priority 50
+    acct-07-prod   copilot  Unknown        unknown                no saved reading, probe to measure     Team 7 日本…     Window #2   72% left                  Checked 12m ago  Policy priority 50
+    acct-08-prod   claude   Disabled       unknown                excluded from routing, disabled        Workspace 8      Window #3   72% left                  Checked 12m ago  Policy priority 50
+    acct-09-prod   codex    Ready          [####.] 83% left       resets 16:40, checked 12m ago, Workspace 9 Workspac…    Window #4   72% left                  Checked 12m ago  Policy priority 50
+    acct-10-prod   agy      Cooldown (55m) unknown                resets in 1h30m, checked 12m ago       Workspace 10     Window #5   72% left                  Checked 12m ago  Policy priority 50
+    acct-11-prod   copilot  Login required unknown, probe failed  login expired, run login to check      Workspace 11     Window #6   72% left                  Checked 12m ago  Policy priority 50
+    acct-12-prod   claude   Unknown        unknown                no saved reading, probe to measure     Workspace 12     Window #7   72% left                  Checked 12m ago  Policy priority 50
+    acct-13-prod   codex    Disabled       unknown                excluded from routing, disabled        Workspace 13     Window #8   72% left                  Checked 12m ago  Policy priority 50
+    acct-14-prod   agy      Ready          [##...] 43% left       resets 16:40, checked 12m ago, Team 14 日本語ワーク…    Window #9   72% left                  Checked 12m ago  Policy priority 50
+    acct-15-prod   copilot  Cooldown (1h0… unknown                resets in 1h30m, checked 12m ago       Workspace 15     Window #10  72% left                  Checked 12m ago  Policy priority 50
+    acct-16-prod   claude   Login required unknown, probe failed  login expired, run login to check      Workspace 16     Window #11  72% left                  Checked 12m ago  Policy priority 50
+    acct-17-prod   codex    Unknown        unknown                no saved reading, probe to measure     Workspace 17     Window #12  72% left                  Checked 12m ago  Policy priority 50
+    acct-18-prod   agy      Disabled       unknown                excluded from routing, disabled        Workspace 18     Window #13  72% left                  Checked 12m ago  Policy priority 50
+    acct-19-prod   copilot  Ready          [###..] 78% left       resets 16:40, checked 12m ago, Workspace 19 Workspa…    Window #14  72% left                  Checked 12m ago  Policy priority 50
+    acct-20-prod   claude   Cooldown (1h0… unknown                resets in 1h30m, checked 12m ago       Workspace 20     Window #15  72% left                  Checked 12m ago  Policy priority 50
+    acct-21-prod   codex    Login required unknown, probe failed  login expired, run login to check      Team 21 日本…    Window #16  72% left                  Checked 12m ago  Policy priority 50
+    acct-22-prod   agy      Unknown        unknown                no saved reading, probe to measure     Workspace 22     Window #17  72% left                  Checked 12m ago  Policy priority 50
+    acct-23-prod   copilot  Disabled       unknown                excluded from routing, disabled        Workspace 23     Window #18  72% left                  Checked 12m ago  Policy priority 50
+    acct-24-prod   claude   Ready          [#....] 38% left       resets 16:40, checked 12m ago, Workspace 24 Workspa…    Window #19  72% left                  Checked 12m ago  Policy priority 50
+    acct-25-prod   codex    Cooldown (1h1… unknown                resets in 1h30m, checked 12m ago       Workspace 25     Window #20  72% left                  Checked 12m ago  Policy priority 50
+    acct-26-prod   agy      Login required unknown, probe failed  login expired, run login to check      Workspace 26     Window #21  72% left                  Checked 12m ago  Policy priority 50
+    acct-27-prod   copilot  Unknown        unknown                no saved reading, probe to measure     Workspace 27     Window #22  72% left                  Checked 12m ago  Policy priority 50
+    acct-28-prod   claude   Disabled       unknown                excluded from routing, disabled        Team 28 日本…    Window #23  72% left                  Checked 12m ago  Policy priority 50
+    acct-29-prod   codex    Ready          [###..] 73% left       resets 16:40, checked 12m ago, Workspace 29 Workspa…    Window #24  72% left                  Checked 12m ago  Policy priority 50
+    acct-30-prod   agy      Cooldown (1h1… unknown                resets in 1h30m, checked 12m ago       Workspace 30     Window #25  72% left                  Checked 12m ago  Policy priority 50
+    acct-31-prod   copilot  Login required unknown, probe failed  login expired, run login to check      Workspace 31     Window #26  72% left                  Checked 12m ago  Policy priority 50
+    acct-32-prod   claude   Unknown        unknown                no saved reading, probe to measure     Workspace 32     Window #27  72% left                  Checked 12m ago  Policy priority 50
+    acct-33-prod   codex    Disabled       unknown                excluded from routing, disabled        Workspace 33     Window #28  72% left                  Checked 12m ago  Policy priority 50
+    acct-34-prod   agy      Ready          [#....] 33% left       resets 16:40, checked 12m ago, Workspace 34 Workspa…    Window #29  72% left                  Checked 12m ago  Policy priority 50
+    acct-35-prod   copilot  Cooldown (1h2… unknown                resets in 1h30m, checked 12m ago       Team 35 日本…    Window #30  72% left                  Checked 12m ago  Policy priority 50
+    acct-36-prod   claude   Login required unknown, probe failed  login expired, run login to check      Workspace 36     Window #31  72% left                  Checked 12m ago  Policy priority 50
+    acct-37-prod   codex    Unknown        unknown                no saved reading, probe to measure     Workspace 37     Window #32  72% left                  Checked 12m ago  Policy priority 50
+    acct-38-prod   agy      Disabled       unknown                excluded from routing, disabled        Workspace 38     Window #33  72% left                  Checked 12m ago  Policy priority 50
+    acct-39-prod   copilot  Ready          [###..] 68% left       resets 16:40, checked 12m ago, Workspace 39 Workspa…    Window #34  72% left                  Checked 12m ago  Policy priority 50
+    acct-40-prod   claude   Cooldown (1h2… unknown                resets in 1h30m, checked 12m ago       Workspace 40     Window #35  72% left                  Checked 12m ago  Policy priority 50
+    acct-41-prod   codex    Login required unknown, probe failed  login expired, run login to check      Workspace 41     Window #36  72% left                  Checked 12m ago  Policy priority 50
+    acct-42-prod   agy      Unknown        unknown                no saved reading, probe to measure     Team 42 日本…    Window #37  72% left                  Checked 12m ago  Policy priority 50
+    acct-43-prod   copilot  Disabled       unknown                excluded from routing, disabled        Workspace 43     Window #38  72% left                  Checked 12m ago  Policy priority 50
+    acct-44-prod   claude   Ready          [#....] 28% left       resets 16:40, checked 12m ago, Workspace 44 Workspa…    Window #39  72% left                  Checked 12m ago  Policy priority 50
+    acct-45-prod   codex    Cooldown (1h3… unknown                resets in 1h30m, checked 12m ago       Workspace 45     Window #40  72% left                  Checked 12m ago  Policy priority 50
+    acct-46-prod   agy      Login required unknown, probe failed  login expired, run login to check      Workspace 46     Window #41  72% left                  Checked 12m ago  Policy priority 50
+    acct-47-prod   copilot  Unknown        unknown                no saved reading, probe to measure     Workspace 47     Window #42  72% left                  Checked 12m ago  Policy priority 50
+    acct-48-prod   claude   Disabled       unknown                excluded from routing, disabled        Workspace 48     Window #43  72% left                  Checked 12m ago  Policy priority 50
+  codex-home Cooldown, resets in 1h30m, More accounts below
+  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help                                                                                           ~/Projects/toly-ux-X1 (ux/X1)

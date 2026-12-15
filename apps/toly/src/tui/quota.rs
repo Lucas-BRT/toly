@@ -491,19 +491,19 @@ impl QuotaReading {
                 checked_age,
             } => checked_age.map_or_else(
                 || format!("~{remaining} left"),
-                |age| format!("~{remaining} left · checked {} ago", span(age)),
+                |age| format!("~{remaining} left, checked {} ago", span(age)),
             ),
             Self::Measured {
                 remaining,
                 freshness: QuotaFreshness::ProbeFailed,
                 ..
-            } => format!("{remaining} left (stale) · probe failed"),
-            Self::ResetExpected => "reset expected · unverified".to_owned(),
+            } => format!("{remaining} left (stale), probe failed"),
+            Self::ResetExpected => "reset expected (unverified)".to_owned(),
             Self::Unlimited => "unlimited".to_owned(),
             Self::Unknown {
                 probe_failed: false,
             } => "unknown".to_owned(),
-            Self::Unknown { probe_failed: true } => "unknown · probe failed".to_owned(),
+            Self::Unknown { probe_failed: true } => "unknown, probe failed".to_owned(),
         }
     }
 
@@ -633,7 +633,7 @@ mod tests {
         failed_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
         let failed = QuotaReading::from_status(Some(&failed_status), &default_bucket, now);
         assert_eq!(failed.meter(), None);
-        assert_eq!(failed.text(), "unknown · probe failed");
+        assert_eq!(failed.text(), "unknown, probe failed");
         assert!(!failed.format_with_track().contains('['));
 
         let mut reset_status = AccountStatus::empty("test-acc".parse().expect("id"));
@@ -646,7 +646,7 @@ mod tests {
         });
         let reset = QuotaReading::from_status(Some(&reset_status), &default_bucket, now);
         assert_eq!(reset.meter(), None);
-        assert_eq!(reset.text(), "reset expected · unverified");
+        assert_eq!(reset.text(), "reset expected (unverified)");
 
         let mut measured_status = AccountStatus::empty("test-acc".parse().expect("id"));
         measured_status.last_probed_at = Some(now);
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(stale.meter().as_deref(), Some("[###..]"));
         assert_eq!(
             stale.format_with_track(),
-            "[###..] ~62% left · checked 18m ago"
+            "[###..] ~62% left, checked 18m ago"
         );
 
         measured_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(failed_cached.meter().as_deref(), Some("[###..]"));
         assert_eq!(
             failed_cached.format_with_track(),
-            "[###..] 62% left (stale) · probe failed"
+            "[###..] 62% left (stale), probe failed"
         );
     }
 

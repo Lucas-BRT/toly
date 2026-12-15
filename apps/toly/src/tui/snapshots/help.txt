@@ -1,5 +1,3 @@
-  Toly / Accounts / Help
-  Accounts list shortcuts
 
     Here
     Enter          Open account details
@@ -21,4 +19,6 @@
     q / Ctrl+C     Quit
 
 
-  Up/Down Scroll  Esc Close  ? Close  q Close
+
+
+  Up/Down Scroll  Esc Close  ? Close  q Close    ~/Projects/toly-ux-X1 (ux/X1)

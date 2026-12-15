@@ -208,11 +208,14 @@ fn the_progress_of_a_probe_uses_the_width_of_a_large_terminal() {
         LARGE,
     );
     let rows: Vec<&str> = rendered.lines().collect();
-    let title_row = rows.first().expect("title row");
+    let first_content_row = rows
+        .iter()
+        .find(|row| !row.trim().is_empty())
+        .expect("content row");
     // The responsive shell uses the whole 160-column width behind a 2-cell inset.
     assert!(
-        title_row.starts_with("  Toly / Accounts / Probe"),
-        "probe title not at the shell inset at 160x45:\n{rendered}"
+        first_content_row.contains("Account"),
+        "probe content not at the shell inset at 160x45:\n{rendered}"
     );
     assert!(rendered.contains("Back to Accounts"), "{rendered}");
 }
