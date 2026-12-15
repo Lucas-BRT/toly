@@ -56,6 +56,29 @@ fn sample_report() -> SessionScanReport {
     sample_report_at(Utc::now())
 }
 
+fn populated_report(now: DateTime<Utc>, count: usize) -> SessionScanReport {
+    let sessions = (0..count)
+        .map(|index| ListedSession {
+            account_id: "codex-work".parse().expect("id"),
+            provider: ProviderKind::Codex,
+            session: ProviderSession {
+                id: format!("00000000-0000-0000-0000-{index:012x}")
+                    .parse()
+                    .expect("sid"),
+                title: Some(format!("Cached conversation {index:03}")),
+                directory: Some(PathBuf::from(format!("/repo/folder-{:02}", index / 8))),
+                updated_at: now - Duration::minutes(i64::try_from(index).expect("minutes")),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        })
+        .collect();
+    SessionScanReport {
+        sessions,
+        warnings: vec![],
+    }
+}
+
 fn assert_local_snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src/tui/snapshots")
@@ -68,7 +91,15 @@ fn assert_local_snapshot(name: &str, actual: &str) {
 }
 
 fn render_mono(state: &SessionsState, viewport: Viewport) -> RenderedFrame {
-    let theme = ColorCapability::Monochrome.native_theme();
+    render_capability(state, viewport, ColorCapability::Monochrome)
+}
+
+fn render_capability(
+    state: &SessionsState,
+    viewport: Viewport,
+    capability: ColorCapability,
+) -> RenderedFrame {
+    let theme = capability.native_theme();
     RenderedFrame::draw(viewport, |frame| {
         SessionsFrame {
             state,
@@ -107,11 +138,11 @@ fn renders_active_and_open_sessions_and_filters_with_f() {
     assert!(rendered.contains("Refactor routing"));
     assert!(rendered.contains("claude-main"));
     assert!(rendered.contains("2h ago"));
-    // Non-current folder starts collapsed with [+] and expands on Enter.
-    assert!(rendered.contains("[+] other / no folder · 1"));
-    assert!(!rendered.contains("Investigate locks"));
+    // Non-current folders start expanded so available height shows real sessions.
+    assert!(rendered.contains("[-] other / no folder · 1"));
+    assert!(rendered.contains("Investigate locks"));
 
-    // Move from first session (index 1) -> second session (index 2) -> collapsed folder (index 3).
+    // Move from first session to the next folder and collapse it.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(
@@ -119,16 +150,15 @@ fn renders_active_and_open_sessions_and_filters_with_f() {
         SessionsEffect::None
     );
     let expanded = screen(&state);
-    assert!(expanded.contains("[-] other / no folder · 1"));
-    assert!(expanded.contains("Investigate locks"));
-    assert!(expanded.contains("agy-work"));
+    assert!(expanded.contains("[+] other / no folder · 1"));
+    assert!(!expanded.contains("Investigate locks"));
 
     // Press Enter on the folder header again to collapse it.
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
         SessionsEffect::None
     );
-    assert!(screen(&state).contains("[+] other / no folder · 1"));
+    assert!(screen(&state).contains("[-] other / no folder · 1"));
 
     // Press `f` to enter Find mode, filter for "Refactor", and accept with Enter.
     assert_eq!(
@@ -612,6 +642,125 @@ fn resume_keeps_owner_and_forwarded_arguments() {
 }
 
 #[test]
+fn owner_and_folder_visible_at_each_tier() {
+    let now = fixed_now();
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/demo"),
+        SessionFilter::for_directory(None),
+        vec![],
+    );
+    state.set_test_clock(now, Some(12));
+    state.set_report(sample_report_at(now));
+
+    for viewport in Viewport::TARGETS {
+        let text = render_mono(&state, viewport).single_spaced_text();
+        assert!(
+            text.contains("claude-main"),
+            "owner missing at {viewport}:\n{text}"
+        );
+        assert!(
+            text.contains("/repo/toly"),
+            "folder missing at {viewport}:\n{text}"
+        );
+        assert!(
+            text.contains("Refactor routing"),
+            "title missing at {viewport}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn responsive_sessions_goldens_cover_all_target_tiers() {
+    let now = fixed_now();
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/folder-00"),
+        SessionFilter::for_directory(None),
+        vec!["--model".to_owned(), "opus".to_owned()],
+    );
+    state.set_test_clock(now, Some(12));
+    state.set_report(populated_report(now, 32));
+
+    for viewport in Viewport::TARGETS {
+        for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+            let frame = render_capability(&state, viewport, capability);
+            frame.assert_bounds();
+            frame.assert_color_capability(capability);
+            let text = frame.single_spaced_text();
+            assert!(
+                text.contains("codex-work"),
+                "owner missing at {viewport}:\n{text}"
+            );
+            assert!(
+                text.contains("/repo/folder-00"),
+                "folder missing at {viewport}:\n{text}"
+            );
+            if capability == ColorCapability::Monochrome {
+                assert_local_snapshot(&format!("sessions-responsive-{viewport}"), &frame.text());
+            }
+        }
+    }
+}
+
+#[test]
+fn resize_keeps_collapsed_folders_and_selected_session() {
+    let now = fixed_now();
+    let cwd = PathBuf::from("/repo/demo");
+    let filter = SessionFilter::for_directory(None);
+    let mut state = SessionsState::new(cwd.clone(), filter.clone(), vec![]);
+    state.set_test_clock(now, Some(12));
+    state.set_report(populated_report(now, 24));
+
+    for _ in 0..8 {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE); // collapse folder 1
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE); // folder 2
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE); // first session in folder 2
+    let selected = state.selected_key();
+    let before = render_mono(&state, Viewport::LAPTOP).single_spaced_text();
+
+    let cached = (state.report.clone(), Instant::now());
+    state.open_cached(cwd, filter, vec![], Some(cached));
+    let after = render_mono(&state, Viewport::FULL_SCREEN).single_spaced_text();
+
+    assert_eq!(state.selected_key(), selected);
+    assert!(before.contains("Cached conversation 016"));
+    assert!(after.contains("Cached conversation 016"));
+    assert!(state.display_rows().iter().any(|row| matches!(
+        row,
+        DisplayRow::Folder {
+            key: Some(path),
+            expanded: false,
+            ..
+        } if path == Path::new("/repo/folder-01")
+    )));
+}
+
+#[test]
+fn overflow_reaches_last_cached_session() {
+    let now = fixed_now();
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/demo"),
+        SessionFilter::for_directory(None),
+        vec![],
+    );
+    state.set_report(populated_report(now, 48));
+    state.handle_key(KeyCode::End, KeyModifiers::NONE);
+
+    for viewport in Viewport::TARGETS {
+        let text = render_mono(&state, viewport).single_spaced_text();
+        assert!(
+            text.contains("Cached conversation 047"),
+            "last cached session missing at {viewport}:\n{text}"
+        );
+        assert!(
+            text.contains("Load more"),
+            "Load more missing at {viewport}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn cached_session_selection_survives_refresh() {
     let cwd = PathBuf::from("/repo/toly");
     let filter = SessionFilter::for_directory(Some(cwd.clone()));
@@ -621,6 +770,9 @@ fn cached_session_selection_survives_refresh() {
     let mut state = SessionsState::default();
     state.open_cached(cwd, filter, vec![], Some((sample_report(), cached_at)));
     assert!(state.is_refreshing());
+    let cached_view = screen(&state);
+    assert!(cached_view.contains("Fix MCP auth"));
+    assert!(cached_view.contains("refreshing..."));
 
     // Select the second session (claude-main) while cached results are refreshing.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
