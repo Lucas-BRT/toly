@@ -237,7 +237,7 @@ fn wide_preview_has_no_focus() {
                     row_text.push_str(cell.symbol());
                 }
                 assert!(
-                    !row_text.contains("> "),
+                    !row_text.contains("▸ "),
                     "preview must never carry selection prefix: {row_text}"
                 );
             }

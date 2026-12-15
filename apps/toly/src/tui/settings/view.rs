@@ -25,7 +25,7 @@ use toly_store::{StatuslineDirection, TelemetryMetric};
 /// Bounds of the name column in the Tools category, in characters.
 const TOOL_NAME_MIN: usize = 12;
 const TOOL_NAME_MAX: usize = 28;
-/// Width of a `[x]` cell.
+/// Width of a tool checkbox or status cell (`●  `, `○  `, `own`).
 const TOOL_CELL_WIDTH: usize = 3;
 
 const UP_EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -790,10 +790,10 @@ impl SettingsFrame<'_> {
             let cancel_span = if *confirm {
                 Span::styled("[ Cancel ]", self.theme.muted())
             } else {
-                Span::styled("[ > Cancel ]", self.theme.selected())
+                Span::styled("[ ▸ Cancel ]", self.theme.selected())
             };
             let install_span = if *confirm {
-                Span::styled(format!("[ > Install {tag} ]"), self.theme.selected())
+                Span::styled(format!("[ ▸ Install {tag} ]"), self.theme.selected())
             } else {
                 Span::styled(format!("[ Install {tag} ]"), self.theme.accent())
             };
@@ -984,7 +984,7 @@ impl SettingsFrame<'_> {
                 .map_or("", |(label, ..)| label.as_str());
             locked_selector_text(preview)
         } else if let Some(on) = setting.bool_value(preferences) {
-            if on { "[x] on" } else { "[ ] off" }.to_owned()
+            if on { "● on" } else { "○ off" }.to_owned()
         } else if setting == Setting::ModelReset {
             "[ reset to defaults ]".to_owned()
         } else {
@@ -1019,7 +1019,7 @@ impl SettingsFrame<'_> {
         preferences: &Preferences,
         ctx: RowContext,
     ) -> Vec<Line<'static>> {
-        let marker = if ctx.selected { "> " } else { "  " };
+        let marker = action_prefix(ctx.selected);
         let label_style = if ctx.active {
             self.theme.heading()
         } else if ctx.inactive {
@@ -1042,7 +1042,7 @@ impl SettingsFrame<'_> {
                     spans.push(Span::raw(" "));
                 }
                 let on = preferences.statusline.providers.enabled_for(provider);
-                let box_str = if on { "[x]" } else { "[ ]" };
+                let box_str = if on { "●" } else { "○" };
                 let chip = format!("{box_str} {provider}");
                 let style = if ctx.active && idx == focused_idx {
                     self.theme.selected()
@@ -1076,7 +1076,7 @@ impl SettingsFrame<'_> {
         ctx: RowContext,
         locked: Option<&LockedSelector>,
     ) -> Line<'static> {
-        let marker = if ctx.selected { "> " } else { "  " };
+        let marker = action_prefix(ctx.selected);
         let name = Setting::StatuslineMetricRow(metric).name(Some(preferences));
         let shown_val = statusline_metric_enabled_choices(metric, preferences)
             .into_iter()
@@ -1220,7 +1220,7 @@ impl SettingsFrame<'_> {
         let Some((_, row)) = self.state.tool_row(setting) else {
             return Line::default();
         };
-        let marker = if selected { "> " } else { "  " };
+        let marker = action_prefix(selected);
         let width = self.tool_name_width();
         let name: String = row.name.chars().take(width - 4).collect();
         let label_style = if active {
@@ -1241,8 +1241,8 @@ impl SettingsFrame<'_> {
             .enumerate()
         {
             let (text, style) = match cell {
-                ToolCell::On => ("[x]", self.theme.ink()),
-                ToolCell::Off => ("[ ]", self.theme.ink()),
+                ToolCell::On => ("●  ", self.theme.ink()),
+                ToolCell::Off => ("○  ", self.theme.ink()),
                 ToolCell::Own => ("own", self.theme.muted()),
             };
             let style = if active && idx == self.state.sub_cursor {
@@ -1259,7 +1259,7 @@ impl SettingsFrame<'_> {
     }
 
     fn render_button_row(&self, labels: &[&str], selected: bool, active: bool) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
+        let marker = action_prefix(selected);
         let focused_idx = self.state.sub_cursor % labels.len().max(1);
         let mut spans = vec![Span::raw(marker)];
         for (idx, label) in labels.iter().enumerate() {

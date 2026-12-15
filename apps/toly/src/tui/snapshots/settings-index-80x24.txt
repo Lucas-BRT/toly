@@ -1,5 +1,5 @@
 
-  > Interface
+  ▸ Interface
     Status line
     Quota checks
     Autocompact

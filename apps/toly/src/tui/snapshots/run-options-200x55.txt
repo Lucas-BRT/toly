@@ -2,12 +2,12 @@
 │ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings                                                                                                                                  6 Doctor  │
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │ Claude Code on claude-work                                                                                                                                                                           │
-│ > Agent                          ‹ claude ›                                                                                                                                                          │
+│ ▸ Agent                          ‹ claude ›                                                                                                                                                          │
 │   Target                         ‹ automatic ›                                                                                                                                                       │
 │   Model                          ‹ default ›                                                                                                                                                         │
 │   Policy                         ‹ most-quota ›                                                                                                                                                      │
 │   Arguments                      [                                                                                                                                                               ]   │
-│   Require measured quota         [ ]                                                                                                                                                                 │
+│   Require measured quota         ○                                                                                                                                                                   │
 │                                                                                                                                                                                                      │
 │     Run Claude Code                                                                                                                                                                                  │
 │                                                                                                                                                                                                      │

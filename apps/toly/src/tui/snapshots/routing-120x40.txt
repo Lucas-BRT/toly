@@ -1,7 +1,7 @@
 
   Project (.toly.toml)  ──────────────────────────────────────────────    Selection queue  ───────────────────────────
 
-  > Project policy                ‹ inherit (most-quota) ›                ★ work                      ━━━━╸──────  45%
+  ▸ Project policy                ‹ inherit (most-quota) ›                ★ work                      ━━━━╸──────  45%
 
     Default chain                 ‹ coding ›                              × home                      ───────────   0%
 

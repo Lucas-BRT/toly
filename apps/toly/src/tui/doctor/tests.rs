@@ -1,7 +1,7 @@
 use super::*;
 use crate::tui::snapshots::assert_snapshot;
 use crate::tui::testing::{
-    RenderedFrame, VIEWPORTS, Viewport, assert_frame_invariants, rows_drawn, with_single_spaces,
+    RenderedFrame, VIEWPORTS, Viewport, rows_drawn, rows_drawn_at, with_single_spaces,
 };
 use crate::tui::theme::Theme;
 
@@ -36,6 +36,17 @@ fn screen(state: &DoctorState) -> String {
     }))
 }
 
+fn wide_screen(state: &DoctorState) -> String {
+    let theme = Theme::default();
+    with_single_spaces(&rows_drawn_at(120, 40, |frame| {
+        DoctorFrame {
+            state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    }))
+}
+
 #[test]
 fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
     let long = format!("a finding that {}ends here", "goes on and ".repeat(8));
@@ -47,7 +58,7 @@ fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
         broken,
     ]);
 
-    let shown = screen(&state);
+    let shown = wide_screen(&state);
 
     assert!(shown.contains("▸ ✓ 1 checks passed"), "{shown}");
     assert!(
@@ -59,14 +70,23 @@ fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
             .find(text)
             .unwrap_or_else(|| panic!("no `{text}`:\n{shown}"))
     };
-    assert!(at("> error work") < at("warn profiles"));
+    assert!(at("▸ error work") < at("warn profiles"));
     assert!(
         !shown.contains("ok work"),
         "passed checks should be collapsed:\n{shown}"
     );
-    assert!(at("warn profiles") < at("Checked"));
+    assert!(shown.contains("Checked"), "{shown}");
     assert!(shown.contains("ends here"), "{shown}");
     assert!(shown.contains("Do this about it."), "{shown}");
+
+    let mut compact_state = state;
+    press(&mut compact_state, KeyCode::Enter);
+    let compact_detail = screen(&compact_state);
+    assert!(compact_detail.contains("ends here"), "{compact_detail}");
+    assert!(
+        compact_detail.contains("Do this about it."),
+        "{compact_detail}"
+    );
 }
 
 #[test]
@@ -84,12 +104,12 @@ fn the_list_follows_the_selection_without_wrapping_and_can_check_again() {
 
     let shown = screen(&state);
 
-    assert!(shown.contains("> ok account-29"), "{shown}");
+    assert!(shown.contains("▸ ok account-29"), "{shown}");
     assert!(!shown.contains("account-00"), "{shown}");
     assert_eq!(press(&mut state, KeyCode::Char('r')), DoctorEffect::Check);
     let refreshed = screen(&state);
     assert!(refreshed.contains("refreshing..."), "{refreshed}");
-    assert!(refreshed.contains("> ok account-29"), "{refreshed}");
+    assert!(refreshed.contains("▸ ok account-29"), "{refreshed}");
     assert_eq!(press(&mut state, KeyCode::Esc), DoctorEffect::Back);
 }
 
@@ -149,7 +169,7 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     let second = finding(CheckLevel::Ok, "binary", "ok");
     let mut state = checked(vec![first, second]);
 
-    let initial = screen(&state);
+    let initial = wide_screen(&state);
     assert!(initial.contains("detail-line-00"), "{initial}");
     assert!(!initial.contains("FINAL-ADVICE-TOKEN"), "{initial}");
     assert!(initial.contains("detail 1-"), "{initial}");
@@ -158,7 +178,7 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     for _ in 0..20 {
         press(&mut state, KeyCode::PageDown);
     }
-    let bottom = screen(&state);
+    let bottom = wide_screen(&state);
     assert!(bottom.contains("FINAL-ADVICE-TOKEN"), "{bottom}");
     let max_scroll = state.detail_max_scroll.get().expect("measured max scroll");
     assert!(max_scroll > 0);
@@ -170,12 +190,12 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     // Tab switches focus to detail pane so j/k and Home/End control detail scroll directly.
     press(&mut state, KeyCode::Tab);
     assert_eq!(state.focus, DoctorFocus::Detail);
-    assert!(screen(&state).contains("detail [focused]"));
+    assert!(wide_screen(&state).contains("detail [focused]"));
     press(&mut state, KeyCode::Home);
     assert_eq!(state.detail_scroll.get(), 0);
-    assert!(screen(&state).contains("detail-line-00"));
+    assert!(wide_screen(&state).contains("detail-line-00"));
     press(&mut state, KeyCode::End);
-    assert!(screen(&state).contains("FINAL-ADVICE-TOKEN"));
+    assert!(wide_screen(&state).contains("FINAL-ADVICE-TOKEN"));
 
     // Tab back to list and move to next finding resets detail scroll.
     press(&mut state, KeyCode::Tab);
@@ -233,13 +253,15 @@ proptest::proptest! {
             if effect == DoctorEffect::Back {
                 continue;
             }
-            let _ = assert_frame_invariants(width, height, &["Doctor"], |frame| {
+            let frame = RenderedFrame::draw_at(width, height, |frame| {
                 DoctorFrame {
                     state: &state,
                     theme: &theme,
                 }
                 .render(frame, frame.area());
             });
+            frame.assert_bounds();
+            frame.assert_footer_at(height - 1, &["r Recheck"]);
             if let Some(max) = state.detail_max_scroll.get() {
                 assert!(state.detail_scroll.get() <= max);
             }
@@ -248,16 +270,18 @@ proptest::proptest! {
         // Scrolling to End on any finding must always reveal the advice marker at every standard viewport.
         state.help = false;
         state.focus = DoctorFocus::Detail;
-        press(&mut state, KeyCode::End);
         for &(vw, vh) in &VIEWPORTS {
-            let text = assert_frame_invariants(vw, vh, &["Doctor", "TAIL-ADVICE-MARKER"], |frame| {
+            press(&mut state, KeyCode::End);
+            let frame = RenderedFrame::draw_at(vw, vh, |frame| {
                 DoctorFrame {
                     state: &state,
                     theme: &theme,
                 }
                 .render(frame, frame.area());
             });
-            assert!(text.contains("TAIL-ADVICE-MARKER"));
+            frame.assert_bounds();
+            let text = frame.single_spaced_text();
+            assert!(text.contains("TAIL-ADVICE-MARKER"), "{text}");
         }
     }
 }
@@ -293,19 +317,25 @@ fn doctor_table_of_sizes_invariants() {
         });
         frame.assert_bounds();
         frame.assert_unique_marker(SELECTION_MARKER);
-        frame.assert_footer_at(h - 2, &["Enter Read finding", "Tab Section", "r Recheck"]);
-        let rows = frame.rows();
+        frame.assert_footer_at(h - 1, &["Enter Read finding", "r Recheck"]);
+        let text = frame.text();
+        assert!(
+            !text.contains('╭'),
+            "unexpected outer border at {w}x{h}:\n{text}"
+        );
+        assert!(
+            !text.contains("[6 Doctor]"),
+            "unexpected tab bar at {w}x{h}:\n{text}"
+        );
         if w >= 100 {
             assert!(
-                rows[4].contains("Checked"),
-                "expected side-by-side detail at {w}x{h}:\n{}",
-                frame.text()
+                text.contains("Checked"),
+                "expected side-by-side detail at {w}x{h}:\n{text}"
             );
         } else {
             assert!(
-                !rows[4].contains("Checked"),
-                "expected stacked detail below list at {w}x{h}:\n{}",
-                frame.text()
+                !text.contains("Checked"),
+                "expected list-only view before Enter at {w}x{h}:\n{text}"
             );
         }
     }

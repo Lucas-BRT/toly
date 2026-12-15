@@ -2,7 +2,7 @@
   Find  claude-11_
 
     ACCOUNTS
-  > claude-11                     Claude Code, Ready
+  ▸ claude-11                     Claude Code, Ready
 
     ACTIONS
     Log in to claude-11           re-authenticate (leaves toly)

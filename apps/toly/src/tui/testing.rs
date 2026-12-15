@@ -37,8 +37,8 @@ pub(super) const LAPTOP_ROWS: u16 = 40;
 pub(super) const FULL_SCREEN_COLUMNS: u16 = 200;
 /// Full-screen target viewport rows (`200x55`).
 pub(super) const FULL_SCREEN_ROWS: u16 = 55;
-/// Default ASCII selection prefix reserved at the start of an active row.
-pub(super) const SELECTION_MARKER: &str = "> ";
+/// Default Unicode selection prefix reserved at the start of an active row.
+pub(super) const SELECTION_MARKER: &str = "▸ ";
 
 /// Standard terminal viewports exercising stacked (`80x24`) and split-pane (`128x38`) layouts.
 pub(super) const VIEWPORTS: [(u16, u16); 2] = [(COLUMNS, ROWS), (WIDE_COLUMNS, WIDE_ROWS)];
@@ -914,12 +914,30 @@ impl RenderedFrame {
         if marker.is_empty() {
             return Err("unique marker must not be empty".to_owned());
         }
-        let rows = self.rows();
         let mut positions = Vec::new();
-        for (row_idx, row) in rows.iter().enumerate() {
-            let count = row.matches(marker).count();
-            for _ in 0..count {
-                positions.push(row_idx);
+        if marker == SELECTION_MARKER {
+            let area = self.buffer.area;
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right().saturating_sub(1) {
+                    let cell = &self.buffer[(x, y)];
+                    if cell.symbol() == "▸" && self.buffer[(x + 1, y)].symbol() == " " {
+                        let disclosure_after_marker =
+                            x >= area.left() + 2 && self.buffer[(x - 2, y)].symbol() == "▸";
+                        let unstyled_disclosure =
+                            x >= area.left() + 4 && !cell.modifier.contains(Modifier::REVERSED);
+                        if !disclosure_after_marker && !unstyled_disclosure {
+                            positions.push(usize::from(y - area.top()));
+                        }
+                    }
+                }
+            }
+        } else {
+            let rows = self.rows();
+            for (row_idx, row) in rows.iter().enumerate() {
+                let count = row.matches(marker).count();
+                for _ in 0..count {
+                    positions.push(row_idx);
+                }
             }
         }
         match positions.len() {

@@ -1,7 +1,7 @@
 
     Account           Agent       State            Window      Quota left
 
-  > codex-home        Codex       ◷ Cooldown       —                   Unknown
+  ▸ codex-home        Codex       ◷ Cooldown       —                   Unknown
     Checked never    Next reset 10:30
 
 

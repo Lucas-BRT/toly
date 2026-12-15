@@ -165,13 +165,13 @@ pub(in crate::tui) fn render_list(
                 let here = index == list.cursor;
                 let candidate = &item.candidate;
                 let mark = match (candidate.source.can_be_imported(), item.marked) {
-                    (false, _) => "   ",
-                    (true, true) => "[x]",
-                    (true, false) => "[ ]",
+                    (false, _) => " ",
+                    (true, true) => "●",
+                    (true, false) => "○",
                 };
                 let line = Line::raw(format!(
                     "{} {mark} {:<10}{}",
-                    if here { ">" } else { " " },
+                    if here { "▸" } else { " " },
                     candidate.provider.to_string(),
                     outcome(candidate)
                 ));

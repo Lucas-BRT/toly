@@ -1,7 +1,7 @@
 
   No sessions in current folder.
 
-  > Show all folders
+  ▸ Show all folders
     Reload
 
 

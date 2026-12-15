@@ -1,11 +1,11 @@
 
-  > Theme                ‹ auto ›                 Scope  ─────────────────────────────────────────────────────────────
+  ▸ Theme                ‹ auto ›                 Scope  ─────────────────────────────────────────────────────────────
 
     Animations           ‹ auto ›                 Appearance and input in the dashboard.
 
     Mascot               ‹ drawn ›                User configuration: config.toml
 
-    Mouse                [ ] off                  Auto picks a theme from the terminal background; dark and light
+    Mouse                ○ off                    Auto picks a theme from the terminal background; dark and light
                                                   paint the Mata palette.
 
 

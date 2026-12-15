@@ -18,9 +18,8 @@
 //! hold the same picture, the trot changes on every beat, and only the 1.2 s
 //! roll-in moves every 40 ms.
 //! [`Motion::Reduced`] and [`Motion::Off`] show each posture's final pose and
-//! never ask to be woken. [`Motion::resolve`] picks `Reduced` over SSH unless
-//! the user chose a level. It reads the session environment, so a multiplexer
-//! session started locally and attached over SSH may still count as local.
+//! never ask to be woken. [`Motion::resolve`] defaults to [`Motion::Full`]
+//! unless the user chose a level.
 //!
 //! # Color
 //!

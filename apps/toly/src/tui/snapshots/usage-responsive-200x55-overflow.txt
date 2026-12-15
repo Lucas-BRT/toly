@@ -10,7 +10,7 @@
   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                                   ████████████████████████████████    Recent sessions
                                                                                                                           Model                                  Turns  Cache hit   Latest context
     Account                                            Tokens     Est. spend     Cache hit     Sessions     Quota left    claude-sonnet-5-5                          4        84%   48.0k/200.0k
-  > claude-work                                         42.6M         $50.54           84%           24            85%    claude-sonnet-5-5                          7        84%   66.0k/200.0k
+  ▸ claude-work                                         42.6M         $50.54           84%           24            85%    claude-sonnet-5-5                          7        84%   66.0k/200.0k
     team-acc-02                                          3.3M          $4.02           84%            2            83%    claude-sonnet-5-5                          6        84%   60.0k/200.0k
     team-acc-04                                          3.2M          $3.84           84%            2            81%    claude-sonnet-5-5                          5        84%   54.0k/200.0k
     team-acc-06                                          3.0M          $3.65           84%            2            79%    claude-opus-5-5                            5        84%   49.0k/200.0k

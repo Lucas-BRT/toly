@@ -30,9 +30,9 @@ const TIME_MAX_WIDTH: usize = 16;
 const MIN_TITLE_WIDTH: usize = 12;
 /// Display cells between adjacent columns in a session row.
 const COLUMN_GAP: usize = 2;
-/// Display cells occupied by the selection marker and session indent (`">   "` / `"    "`).
+/// Display cells occupied by the selection marker and session indent (`"▸   "` / `"    "`).
 const SESSION_PREFIX_WIDTH: usize = 4;
-/// Display cells occupied by the selection marker and folder glyph (`"> ▾ "` / `"  ▾ "`).
+/// Display cells occupied by the selection marker and folder glyph (`"▸ ▾ "` / `"  ▾ "`).
 const FOLDER_PREFIX_WIDTH: usize = 4;
 /// Maximum columns shown for the inline Find text input.
 const SEARCH_INPUT_WIDTH: usize = 32;

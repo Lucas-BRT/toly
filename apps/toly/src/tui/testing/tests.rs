@@ -76,7 +76,7 @@ fn helper_catches_colour_in_monochrome() {
     for viewport in Viewport::ALL {
         let clean = RenderedFrame::draw(viewport, |frame| {
             let line = Line::from(Span::styled(
-                "> Run",
+                "▸ Run",
                 Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
             ));
             frame.render_widget(Paragraph::new(line), frame.area());
@@ -161,7 +161,7 @@ fn both_viewports_preserve_selection_marker() {
             vec![
                 Line::raw("Toly / Launch"),
                 Line::raw(""),
-                Line::styled("  > Run Claude Code", theme.selected()),
+                Line::styled("  ▸ Run Claude Code", theme.selected()),
                 Line::raw("    Accounts (3)"),
                 Line::raw("    Sessions"),
             ],
@@ -204,8 +204,8 @@ fn both_viewports_preserve_selection_marker() {
 
         let duplicated = RenderedFrame::draw(viewport, |frame| {
             let lines = vec![
-                Line::raw("  > Run Claude Code"),
-                Line::raw("  > Accounts (3)"),
+                Line::raw("  ▸ Run Claude Code"),
+                Line::raw("  ▸ Accounts (3)"),
             ];
             frame.render_widget(Paragraph::new(lines), frame.area());
         });
@@ -234,7 +234,7 @@ fn wide_combining_and_long_path_preserve_bounds_and_coordinates() {
                 &theme,
                 vec![
                     Line::raw(format!("  {SAMPLE_WIDE_TEXT}  {SAMPLE_COMBINING_TEXT}")),
-                    Line::styled(format!("  > {SAMPLE_LONG_PATH}"), theme.selected()),
+                    Line::styled(format!("  ▸ {SAMPLE_LONG_PATH}"), theme.selected()),
                 ],
                 "Enter Open   Esc Back   ? Help",
             );
@@ -351,7 +351,7 @@ fn deliberate_out_of_bounds_and_wide_glyph_corruption_are_caught() {
 }
 
 #[test]
-fn capability_fixtures_verify_native_basic16_ansi256_and_no_color_styles() {
+fn capability_fixtures_verify_truecolor_and_no_color_styles() {
     // Monochrome (`NO_COLOR=1`) overrides even explicit Dark/Light themes.
     for setting in [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light] {
         let mono = ColorCapability::Monochrome.theme(setting);
@@ -362,7 +362,7 @@ fn capability_fixtures_verify_native_basic16_ansi256_and_no_color_styles() {
                 &mono,
                 vec![
                     Line::styled("  Title", mono.heading()),
-                    Line::styled("  > Ready", mono.selected()),
+                    Line::styled("  ▸ Ready", mono.selected()),
                     Line::styled("  Warning", mono.warn()),
                     Line::styled("  Error", mono.danger()),
                 ],
@@ -381,7 +381,7 @@ fn capability_fixtures_verify_native_basic16_ansi256_and_no_color_styles() {
             &native,
             vec![
                 Line::styled("  Ready", native.leaf()),
-                Line::styled("  > Action", native.selected()),
+                Line::styled("  ▸ Action", native.selected()),
             ],
             "Enter Run   ? Help",
         );
@@ -477,7 +477,7 @@ fn target_viewports_semantic_roles_and_density_helpers_work_and_catch_regression
                 Line::styled("  Ready", theme.role(ThemeRole::Healthy)),
                 Line::styled("  Cooldown", theme.role(ThemeRole::Attention)),
                 Line::styled("  Error", theme.role(ThemeRole::Failure)),
-                Line::styled("  > Run", theme.role(ThemeRole::Selection)),
+                Line::styled("  ▸ Run", theme.role(ThemeRole::Selection)),
             ]),
             area,
         );
@@ -505,7 +505,7 @@ fn target_viewports_semantic_roles_and_density_helpers_work_and_catch_regression
                 ("Ready", ThemeRole::Healthy),
                 ("Cooldown", ThemeRole::Attention),
                 ("Error", ThemeRole::Failure),
-                ("> Run", ThemeRole::Selection),
+                ("▸ Run", ThemeRole::Selection),
             ],
         );
         frame.assert_text_has_modifier("Toly / Launch", Modifier::BOLD);

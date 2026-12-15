@@ -851,7 +851,7 @@ pub(super) fn panel(title: String, active: bool, theme: &Theme) -> Block<'static
 
 /// A line of a list, marked and styled when it is the selected one.
 pub(super) fn choice_line(theme: &Theme, selected: bool, text: &str) -> Line<'static> {
-    let marker = if selected { "> " } else { "  " };
+    let marker = if selected { "▸ " } else { "  " };
     let line = Line::raw(format!("{marker}{text}"));
     if selected {
         line.style(theme.selected())

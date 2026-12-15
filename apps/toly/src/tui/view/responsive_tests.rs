@@ -125,7 +125,7 @@ fn full_screen_uses_both_outer_tracks() {
         let regions = captured.expect("regions");
         let pair = regions.tracks.expect("tracks");
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(SIDE_INSET, pair.left.y)].symbol(), ">");
+        assert_eq!(buffer[(SIDE_INSET, pair.left.y)].symbol(), "▸");
         assert_eq!(buffer[(width - SIDE_INSET - 1, pair.right.y)].symbol(), "D");
     }
 }
@@ -255,7 +255,7 @@ fn overflow_pins_hints_and_keeps_last_row_reachable() {
             .collect();
         let last_body_row = &rows[usize::from(regions.primary.bottom() - 1)];
         assert!(
-            last_body_row.contains("> Record #90"),
+            last_body_row.contains("▸ Record #90"),
             "last row unreachable at {width}x{height} status={has_status}: {last_body_row}"
         );
         assert!(rows[usize::from(height - 1)].contains("Enter Details"));
@@ -376,7 +376,7 @@ fn spanning_bands_and_track_roles_never_overlap() {
 fn display_cell_clipping_and_prose_wrapping_preserve_styles_and_bounds() {
     let theme = Theme::default();
     let multi_span = Line::from(vec![
-        Span::styled("> ", theme.role(ThemeRole::Action)),
+        Span::styled("▸ ", theme.role(ThemeRole::Action)),
         Span::styled("claude-日本語-", theme.role(ThemeRole::Ink)),
         Span::styled("cafe\u{0301}-error", theme.role(ThemeRole::Failure)),
     ]);
@@ -393,7 +393,7 @@ fn display_cell_clipping_and_prose_wrapping_preserve_styles_and_bounds() {
     let narrow_wrap = wrap_prose(long_prose, 44);
     assert!(narrow_wrap.iter().all(|line| display_width(line) <= 44));
 
-    // Passive track strips `"> "`, preserves span styles, and clips at track width.
+    // Passive track strips `"▸ "`, preserves span styles, and clips at track width.
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("terminal");
     terminal
         .draw(|frame| {
@@ -411,8 +411,8 @@ fn display_cell_clipping_and_prose_wrapping_preserve_styles_and_bounds() {
         })
         .expect("draw");
     let buf = terminal.backend().buffer();
-    // Primary keeps `>` at x=2; supporting (x=74) stripped `> `.
-    assert_eq!(buf[(2, 1)].symbol(), ">");
+    // Primary keeps `▸` at x=2; supporting (x=74) stripped `▸ `.
+    assert_eq!(buf[(2, 1)].symbol(), "▸");
     assert_eq!(buf[(74, 2)].symbol(), "c");
 }
 
@@ -530,7 +530,7 @@ fn render_showcase_primary(
         } else {
             AccountHealth::Ready
         };
-        let prefix = if idx == selected_idx { "> " } else { "  " };
+        let prefix = if idx == selected_idx { "▸ " } else { "  " };
         let id_col = fit_cells(account.id.as_str(), 14);
         let prov_col = fit_cells(&account.provider.to_string(), 8);
         let state_col = fit_cells(&health_label(health), 14);
@@ -819,7 +819,7 @@ fn stable_identity_survives_resize() {
         frame.assert_unique_marker(SELECTION_MARKER);
         let text = frame.single_spaced_text();
         assert!(
-            text.contains(&format!("> {selected_id}")),
+            text.contains(&format!("▸ {selected_id}")),
             "selected identity `{selected_id}` lost after resize to {viewport}:\n{text}"
         );
     }

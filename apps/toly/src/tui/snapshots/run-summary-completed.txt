@@ -5,7 +5,7 @@
   Claude Code on claude-home    Exit 0   42m 10s
 
 
-  > Back to Launch
+  ▸ Back to Launch
 
     Run again
     View account

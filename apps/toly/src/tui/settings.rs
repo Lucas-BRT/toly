@@ -824,7 +824,7 @@ impl Setting {
         }
     }
 
-    /// Whether this row renders as an inline `[x]` / `[ ]` boolean checkbox.
+    /// Whether this row renders as an inline `●` / `○` boolean checkbox.
     pub(super) const fn is_boolean(self) -> bool {
         matches!(
             self,
@@ -1043,7 +1043,9 @@ impl Setting {
             Self::TelemetryPanel => {
                 "Show the side-by-side usage summary panel next to quota in Account Details."
             }
-            Self::Animations => "Auto reduces motion over SSH.",
+            Self::Animations => {
+                "Full animations by default; choose reduced or off for a still mascot."
+            }
             Self::Theme => {
                 "Auto picks a theme from the terminal background; dark and light paint the Mata palette."
             }

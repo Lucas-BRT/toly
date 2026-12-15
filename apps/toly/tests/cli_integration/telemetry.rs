@@ -625,14 +625,14 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 2. Cycle group dimensions (`g` -> model -> day) and verify seeded day row.
     tui.send(b"gg");
-    tui.wait_all(&["By day", "> 2026-11-30"]);
+    tui.wait_all(&["By day", "▸ 2026-11-30"]);
 
     // 3. Resize PTY + vt100 parser to wide viewport (128x38), open details, and return.
     tui.resize(128, 38);
     tui.wait_screen("resized Usage overview at 128x38", |screen| {
         !screen.contains("Toly / Usage")
             && screen.contains("By day")
-            && screen.contains("> 2026-11-30")
+            && screen.contains("▸ 2026-11-30")
             && screen.contains("Enter Details")
     });
     tui.send(b"\r");
@@ -645,30 +645,30 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"\x1b");
     tui.wait_screen("Usage overview after Esc from detail", |screen| {
         !screen.contains("Toly / Usage")
-            && screen.contains("> 2026-11-30")
+            && screen.contains("▸ 2026-11-30")
             && screen.contains("Enter Details")
     });
 
     // 4. Jump to Home via `1`, verify re-entering Usage via `4` from Detail resets to Overview across 200x55 resize,
     //    then open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
-    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
     tui.send(b"4");
-    tui.wait_all(&["By day", "> 2026-11-30"]);
+    tui.wait_all(&["By day", "▸ 2026-11-30"]);
     tui.send(b"\r");
     tui.wait_all(&["2026-11-30", "Up/Down Scroll"]);
     tui.resize(200, 55);
     tui.wait_all(&["2026-11-30", "Spend (reported):"]);
     tui.send(b"1");
-    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
     tui.send(b"4");
     tui.wait_screen("Usage overview after jumping away from detail", |screen| {
         !screen.contains("Toly / Usage")
-            && screen.contains("> 2026-11-30")
+            && screen.contains("▸ 2026-11-30")
             && screen.contains("Enter Details")
     });
     tui.send(b"1");
-    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
     tui.send(b"5");
     tui.wait_all(&["Interface", "Theme", "Status line"]);
     tui.send(b"jjj\r");
@@ -708,7 +708,7 @@ fn pty_vt100_dash_usage_empty_data_control_returns_to_launch_on_digit_one() {
         screen.contains("No telemetry recorded yet")
     });
     tui.send(b"1");
-    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
     tui.send(b"q");
 
     let status = tui.finish();

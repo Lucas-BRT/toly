@@ -10,7 +10,7 @@
   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▂▂▂▂▂▂▂▂▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅█████████    Average TTFT    920ms
                                                                           Quota           45% left
     Account                        Tokens     Est. spend     Cache hit
-  > claude-work                    132.0k          $0.14           81%    Recent sessions
+  ▸ claude-work                    132.0k          $0.14           81%    Recent sessions
     codex-home                      80.0k          $0.14           79%    claude-sonnet-5-5  8t  80%  60.0k/200.0k
                                                                           claude-sonnet-5-5  6t  82%  unknown
 

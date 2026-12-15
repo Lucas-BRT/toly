@@ -3,7 +3,7 @@
   No accounts configured
   Import an existing CLI login or add an isolated account.
 
-  > Import installed CLIs
+  ▸ Import installed CLIs
 
     Add account
 

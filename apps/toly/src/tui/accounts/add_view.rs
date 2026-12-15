@@ -22,7 +22,7 @@ impl AccountsFrame<'_> {
         let selected = form.selected_row();
         for row in form.rows() {
             let here = row == selected;
-            let marker = if here { "> " } else { "  " };
+            let marker = if here { "▸ " } else { "  " };
             let value = field_value(form, row, here, width);
             let line = Line::raw(format!("{marker}{:<10}{value}", row.name()));
             lines.push(if here {

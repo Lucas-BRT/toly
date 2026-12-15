@@ -627,7 +627,7 @@ pub(in crate::tui) fn render_clipped_lines(frame: &mut Frame<'_>, area: Rect, li
 }
 
 /// Renders a read-only supporting track preserving span styles while stripping any accidental
-/// `"> "` focus marker and clipping every row to display-cell width.
+/// `"▸ "` focus marker and clipping every row to display-cell width.
 #[allow(dead_code)]
 pub(in crate::tui) fn render_passive_track(
     frame: &mut Frame<'_>,
@@ -662,29 +662,34 @@ pub(in crate::tui) fn render_passive_track(
 
 fn strip_selection_prefix(line: &Line<'_>) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
-    let mut skipped = 0usize;
-    let prefix = "> ";
-    let mut matching_prefix = true;
+    let mut remaining_prefix = super::text::SELECTION_PREFIX;
+    let mut matched_spans: Vec<Span<'static>> = Vec::new();
+    let mut matching = true;
     for span in &line.spans {
         let content = span.content.as_ref();
-        if matching_prefix && skipped < prefix.len() {
-            let need = prefix.len() - skipped;
-            let take = need.min(content.len());
-            if content.starts_with(&prefix[skipped..skipped + take]) {
-                skipped += take;
-                let rest = &content[take..];
+        if matching && !remaining_prefix.is_empty() {
+            if let Some(rest) = content.strip_prefix(remaining_prefix) {
+                remaining_prefix = "";
                 if !rest.is_empty() {
                     spans.push(Span::styled(rest.to_owned(), span.style));
                 }
                 continue;
             }
-            // Only strip if the full `"> "` matched at the start of the line.
-            matching_prefix = false;
-            if skipped > 0 {
-                spans.push(Span::styled(prefix[..skipped].to_owned(), span.style));
+            if let Some(rest_prefix) = remaining_prefix.strip_prefix(content) {
+                remaining_prefix = rest_prefix;
+                matched_spans.push(Span::styled(content.to_owned(), span.style));
+                continue;
             }
+            // Only strip if the full `"▸ "` matched at the start of the line.
+            matching = false;
+            spans.append(&mut matched_spans);
         }
         spans.push(Span::styled(content.to_owned(), span.style));
+    }
+    if !remaining_prefix.is_empty() {
+        let mut restored = matched_spans;
+        restored.extend(spans);
+        return Line::from(restored).style(line.style);
     }
     Line::from(spans).style(line.style)
 }

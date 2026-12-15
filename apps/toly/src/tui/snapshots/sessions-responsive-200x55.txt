@@ -1,7 +1,7 @@
 
     ▾ /repo/folder-00
 
-  >   Cached conversation 000                                                                                                                                                    codex-work   0s ago
+  ▸   Cached conversation 000                                                                                                                                                    codex-work   0s ago
 
       Cached conversation 001                                                                                                                                                    codex-work   1m ago
 

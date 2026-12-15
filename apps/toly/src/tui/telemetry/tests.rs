@@ -733,7 +733,7 @@ fn assert_wide_preview_passive(
             right_row.push_str(cell.symbol());
         }
         assert!(
-            !right_row.contains("> "),
+            !right_row.contains("▸ "),
             "wide preview row {y} must not contain selection marker: {right_row}"
         );
     }
@@ -754,7 +754,7 @@ fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
         );
         frame.assert_bounds();
         frame.assert_monochrome();
-        frame.assert_unique_marker("> ");
+        frame.assert_unique_marker("▸ ");
         frame.assert_footer_at(
             regions.footer.y,
             &[
@@ -1220,7 +1220,7 @@ fn selected_group_drives_context_and_recent_sessions() {
     )
     .single_spaced_text();
     for expected in [
-        "> codex-home",
+        "▸ codex-home",
         "32.0k/128.0k (25%)",
         "740ms",
         "Recent sessions",
@@ -1305,7 +1305,7 @@ fn resize_preserves_period_and_group() {
         assert!(
             text.contains(expected_period.context_label())
                 && text.contains(&format!("By {}", expected_group_by.as_str()))
-                && text.contains(&format!("> {expected_key}")),
+                && text.contains(&format!("▸ {expected_key}")),
             "lost period/group/selection at {cols}x{rows}:\n{text}"
         );
         if expects_tracks {
@@ -1551,7 +1551,7 @@ fn usage_responsive_finite_goldens_and_colors() {
         );
         mono_frame.assert_bounds();
         mono_frame.assert_monochrome();
-        mono_frame.assert_unique_marker("> ");
+        mono_frame.assert_unique_marker("▸ ");
         assert!(
             !regions.footer_attached,
             "footer must always be pinned at {viewport}"
@@ -1632,7 +1632,7 @@ fn usage_responsive_scrollable_density_and_height_scaling() {
         );
         frame.assert_bounds();
         frame.assert_monochrome();
-        frame.assert_unique_marker("> ");
+        frame.assert_unique_marker("▸ ");
         assert!(regions.overflow, "42 groups should overflow at {viewport}");
         assert!(!regions.footer_attached);
         frame.assert_footer_at(
@@ -1681,7 +1681,7 @@ fn usage_responsive_scrollable_density_and_height_scaling() {
         frame.assert_color_capability(ColorCapability::TrueColor);
         let text = frame.single_spaced_text();
         assert!(
-            text.contains(&format!("> {last_key}")),
+            text.contains(&format!("▸ {last_key}")),
             "scrolled last group `{last_key}` not visible at {viewport}:\n{text}"
         );
     }
@@ -1706,7 +1706,7 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
             );
             let text = frame.single_spaced_text();
             assert!(text.contains("No telemetry samples recorded yet"), "{text}");
-            assert!(!text.contains("> Period and grouping"), "{text}");
+            assert!(!text.contains("▸ Period and grouping"), "{text}");
         }
     }
 
@@ -1865,7 +1865,7 @@ fn usage_table_of_sizes_invariants() {
         );
         frame.assert_bounds();
         frame.assert_monochrome();
-        frame.assert_unique_marker("> ");
+        frame.assert_unique_marker("▸ ");
         frame.assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
         assert!(!frame.text().contains('\u{00b7}'), "middot at {w}x{h}");
 

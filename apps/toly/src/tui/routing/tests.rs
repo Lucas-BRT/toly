@@ -106,7 +106,7 @@ fn routing_shows_project_global_live_queue_and_chains() {
 
     for line in [
         "Project (.toly.toml)",
-        "> Project policy ‹ inherit (most-quota) ›",
+        "▸ Project policy ‹ inherit (most-quota) ›",
         "Default chain ‹ coding ›",
         "Preferred Claude Code account ‹ work ›",
         "+ Add preference",
@@ -133,7 +133,7 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
     let inherited = screen(&opened());
     for expected in [
         "Project (.toly.toml)",
-        "> Project policy ‹ inherit (most-quota) ›",
+        "▸ Project policy ‹ inherit (most-quota) ›",
         "Default chain ‹ coding ›",
         "Global (config.toml)",
         "Global policy ‹ most-quota ›",
@@ -155,7 +155,7 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
     let shown = screen(&state);
     for expected in [
         "Project (.toly.toml)",
-        "> Project policy ‹ priority ›",
+        "▸ Project policy ‹ priority ›",
         "Global (config.toml)",
         "Global policy ‹ most-quota ›",
     ] {
@@ -260,7 +260,7 @@ fn many_chains_scroll_with_the_selection() {
         .render(frame, frame.area());
     })
     .single_spaced_text();
-    assert!(shown.contains("> chain-29"), "{shown}");
+    assert!(shown.contains("▸ chain-29"), "{shown}");
     assert!(!shown.contains("chain-00"), "{shown}");
 }
 
@@ -285,7 +285,7 @@ fn a_long_list_of_accounts_scrolls_while_locked() {
     }
 
     let shown = screen(&state);
-    assert!(shown.contains("> account-29"), "{shown}");
+    assert!(shown.contains("▸ account-29"), "{shown}");
     assert!(!shown.contains("account-00"), "{shown}");
 }
 
@@ -303,7 +303,7 @@ fn chain_editor_hides_title_row_and_starts_with_chain_name() {
 fn targets_are_moved_removed_and_added_after_the_selected_one() {
     let mut state = on_first_chain();
     press(&mut state, KeyCode::Enter);
-    assert!(screen(&state).contains("> 1 codex"));
+    assert!(screen(&state).contains("▸ 1 codex"));
     type_all(
         &mut state,
         &[KeyCode::Char('J'), KeyCode::Up, KeyCode::Char('a')],
@@ -311,7 +311,7 @@ fn targets_are_moved_removed_and_added_after_the_selected_one() {
     let adding = screen(&state);
     assert!(adding.contains("Add a target"), "{adding}");
     assert!(
-        adding.contains("> claude") && !adding.contains("> codex"),
+        adding.contains("▸ claude") && !adding.contains("▸ codex"),
         "{adding}"
     );
     press(&mut state, KeyCode::Enter);

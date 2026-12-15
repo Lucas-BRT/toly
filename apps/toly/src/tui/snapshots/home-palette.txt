@@ -2,7 +2,7 @@
   Find  _
 
     DESTINATIONS
-  > Launch                        Recommended agent, account and status
+  ▸ Launch                        Recommended agent, account and status
     Accounts                      Quotas, cooldowns, logins and profiles
     Sessions                      Continue a saved or active session
     Usage                         Cache hits, tokens, reported vs estimated c…

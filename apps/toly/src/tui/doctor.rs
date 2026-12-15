@@ -59,6 +59,13 @@ pub(super) struct DoctorState {
     help: bool,
 }
 
+/// What a visible list row in Doctor represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DoctorRow<'a> {
+    Item(&'a CheckItem),
+    PassedToggle(usize),
+}
+
 impl DoctorState {
     /// Opens the screen, keeping any cached findings visible while refreshing in the background.
     pub(super) fn open(&mut self) {
@@ -76,27 +83,79 @@ impl DoctorState {
         self.findings.is_some()
     }
 
+    /// Visible list rows in reading order: problems, collapsible passed summary, then passed items if expanded.
+    pub(super) fn visible_rows(&self) -> Vec<DoctorRow<'_>> {
+        let Some(findings) = self.findings.as_deref() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        let mut passed_count = 0usize;
+        for item in findings {
+            if item.level == CheckLevel::Ok {
+                passed_count += 1;
+            } else {
+                rows.push(DoctorRow::Item(item));
+            }
+        }
+        if passed_count > 0 {
+            rows.push(DoctorRow::PassedToggle(passed_count));
+            if self.passed_expanded {
+                for item in findings.iter().filter(|item| item.level == CheckLevel::Ok) {
+                    rows.push(DoctorRow::Item(item));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Finding displayed in the detail pane for the current selection.
+    pub(super) fn selected_finding(&self) -> Option<&CheckItem> {
+        let findings = self.findings.as_deref()?;
+        match self.visible_rows().get(self.line).copied() {
+            Some(DoctorRow::Item(item)) => Some(item),
+            Some(DoctorRow::PassedToggle(_)) | None => findings.first(),
+        }
+    }
+
     /// Shows the findings of a check, from the first problem, preserving selection across refreshes.
     pub(super) fn show(&mut self, mut findings: Vec<CheckItem>) {
-        let prev = self
-            .findings
-            .as_ref()
-            .and_then(|list| list.get(self.line))
-            .map(|item| (item.subject.clone(), item.message.clone()));
+        enum PrevSelection {
+            Item(String, String),
+            PassedToggle,
+        }
+        let prev = match self.visible_rows().get(self.line).copied() {
+            Some(DoctorRow::Item(item)) => Some(PrevSelection::Item(
+                item.subject.clone(),
+                item.message.clone(),
+            )),
+            Some(DoctorRow::PassedToggle(_)) => Some(PrevSelection::PassedToggle),
+            None => None,
+        };
         // The sort is stable, so each level keeps the order of the checks.
         findings.sort_by_key(|finding| rank(finding.level));
-        let next_line = prev
-            .and_then(|(subject, message)| {
-                findings
-                    .iter()
-                    .position(|item| item.subject == subject && item.message == message)
-            })
-            .unwrap_or(0);
-        if next_line != self.line || self.findings.is_none() {
+        let had_findings = self.findings.is_some();
+        self.findings = Some(findings);
+        let rows = self.visible_rows();
+        let next_line = match prev {
+            Some(PrevSelection::Item(subject, message)) => rows
+                .iter()
+                .position(|row| {
+                    matches!(
+                        row,
+                        DoctorRow::Item(item) if item.subject == subject && item.message == message
+                    )
+                })
+                .unwrap_or(0),
+            Some(PrevSelection::PassedToggle) => rows
+                .iter()
+                .position(|row| matches!(row, DoctorRow::PassedToggle(_)))
+                .unwrap_or(0),
+            None => 0,
+        };
+        if next_line != self.line || !had_findings {
             self.line = next_line;
             self.reset_detail_scroll();
         }
-        self.findings = Some(findings);
         self.updated_at = Some(Instant::now());
         self.refreshing = false;
     }
@@ -148,10 +207,9 @@ impl DoctorState {
         if code == KeyCode::Char('q') {
             return DoctorEffect::Quit;
         }
-        let last = self
-            .findings
-            .as_ref()
-            .map_or(0, |findings| findings.len().saturating_sub(1));
+        let rows = self.visible_rows();
+        let last = rows.len().saturating_sub(1);
+        let on_toggle = matches!(rows.get(self.line), Some(DoctorRow::PassedToggle(_)));
         match code {
             KeyCode::Char('?') => self.help = true,
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => match self.focus {
@@ -159,14 +217,7 @@ impl DoctorState {
                 DoctorFocus::List => return DoctorEffect::Back,
             },
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
-                if code == KeyCode::Enter
-                    && self.focus == DoctorFocus::List
-                    && self
-                        .findings
-                        .as_ref()
-                        .and_then(|items| items.get(self.line))
-                        .is_some_and(|item| item.level == CheckLevel::Ok)
-                {
+                if code == KeyCode::Enter && self.focus == DoctorFocus::List && on_toggle {
                     self.passed_expanded = !self.passed_expanded;
                     return DoctorEffect::None;
                 }

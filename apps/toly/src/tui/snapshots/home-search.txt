@@ -2,7 +2,7 @@
   Find  cod_
 
     ACCOUNTS
-  > codex-main                    Codex, Ready
+  ▸ codex-main                    Codex, Ready
     claude-work                   Claude Code, Ready
 
     ACTIONS

@@ -3,8 +3,8 @@
   Copies credentials into isolated toly profiles. Original CLI logins stay
   untouched.
 
-  > [x] claude    found 1 auth file — copies into toly profile
-    [ ] codex     no local login — registers profile, log in later
+  ▸ ● claude    found 1 auth file — copies into toly profile
+    ○ codex     no local login — registers profile, log in later
 
     profile  claude-host  (separate from your host CLI login)
 

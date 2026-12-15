@@ -251,8 +251,8 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
         .set_probe_failure(ProbeFailure::other("timed out"));
     let screen = world.screen(&AccountsState::default(), None);
     assert!(
-        World::line_with(&screen, "> codex-a").contains("Probe error")
-            && World::line_with(&screen, "> codex-a").contains("~72%"),
+        World::line_with(&screen, "▸ codex-a").contains("Probe error")
+            && World::line_with(&screen, "▸ codex-a").contains("~72%"),
         "{screen}"
     );
     assert!(screen.contains("timed out"), "{screen}");
@@ -491,7 +491,7 @@ fn a_long_list_scrolls_to_keep_the_selection_in_view() {
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::End);
     let screen = world.screen(&state, None);
-    assert!(screen.contains("> account-11"), "{screen}");
+    assert!(screen.contains("▸ account-11"), "{screen}");
     assert!(!screen.contains("account-00 "), "{screen}");
 }
 
@@ -1024,21 +1024,24 @@ fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
 
     let line = |text| World::line_with(&screen, text);
     assert!(
-        line("claude ").contains("[x] claude found 2 auth files"),
+        line("claude ").contains("● claude found 2 auth files"),
         "{screen}"
     );
     assert!(
-        line("codex ").contains("[ ] codex replaces saved toly login"),
+        line("codex ").contains("○ codex replaces saved toly login"),
         "{screen}"
     );
     assert!(
         line("copilot ").contains("copilot already imported in toly"),
         "{screen}"
     );
-    assert!(!line("copilot ").contains('['), "{screen}");
-    assert!(line("agy ").contains("[ ] agy no local login"), "{screen}");
     assert!(
-        line("opencode ").contains("[x] opencode CLI exports credentials"),
+        !line("copilot ").contains('●') && !line("copilot ").contains('○'),
+        "{screen}"
+    );
+    assert!(line("agy ").contains("○ agy no local login"), "{screen}");
+    assert!(
+        line("opencode ").contains("● opencode CLI exports credentials"),
         "{screen}"
     );
     assert_eq!(
@@ -1276,7 +1279,7 @@ fn cooldown_puts_reset_beside_state() {
         let rows = frame.rows();
         let idx = rows
             .iter()
-            .position(|row| row.trim_start().starts_with("> codex-home"))
+            .position(|row| row.trim_start().starts_with("▸ codex-home"))
             .expect("codex-home row");
         if viewport == Viewport::FULL_SCREEN {
             assert!(
@@ -1451,7 +1454,7 @@ fn filters_clear_when_empty() {
         empty_frame
             .rows()
             .iter()
-            .any(|row| row.contains("> Clear filters")),
+            .any(|row| row.contains("▸ Clear filters")),
         "filtered empty must focus Clear filters:\n{}",
         empty_frame.text()
     );
@@ -1693,7 +1696,7 @@ fn unknown_and_stale_differ_in_monochrome() {
         let rows = frame.rows();
         let unknown_idx = rows
             .iter()
-            .position(|row| row.trim_start().starts_with("> codex-new"))
+            .position(|row| row.trim_start().starts_with("▸ codex-new"))
             .expect("unknown row");
         assert!(
             rows[unknown_idx].contains("Unknown")
@@ -1716,7 +1719,7 @@ fn unknown_and_stale_differ_in_monochrome() {
             .iter()
             .position(|row| {
                 let trimmed = row.trim_start();
-                trimmed.starts_with("claude-stale") || trimmed.starts_with("> claude-stale")
+                trimmed.starts_with("claude-stale") || trimmed.starts_with("▸ claude-stale")
             })
             .expect("stale row");
         assert!(
@@ -2027,7 +2030,7 @@ fn refresh_resize_keeps_account_id() {
         frame.assert_unique_marker(SELECTION_MARKER);
         let text = frame.single_spaced_text();
         assert!(
-            text.contains("> acct-22-prod"),
+            text.contains("▸ acct-22-prod"),
             "lost selected account ID at {viewport}:\n{text}"
         );
     }
@@ -2218,7 +2221,7 @@ fn accounts_responsive_snapshots_and_density() {
 }
 
 #[test]
-fn accounts_ansi16_and_no_color_across_tiers() {
+fn accounts_truecolor_and_no_color_across_tiers() {
     use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
     use crate::tui::theme::ThemeRole;
 
@@ -2339,7 +2342,7 @@ fn accounts_cache_first_detail_resize_and_consent() {
     let cancel_frame =
         render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
     assert!(
-        cancel_frame.rows().iter().any(|r| r.contains("> Cancel")),
+        cancel_frame.rows().iter().any(|r| r.contains("▸ Cancel")),
         "Remove sheet must default to Cancel:\n{}",
         cancel_frame.text()
     );
@@ -2550,7 +2553,7 @@ fn prototype_account_detail_header_tabs_and_horizontal_columns() {
         actions_frame
             .rows()
             .iter()
-            .any(|r| r.contains("> Run on viviane")),
+            .any(|r| r.contains("▸ Run on viviane")),
         "Right from left column must focus Run on viviane even at 80x24:\n{}",
         actions_frame.text()
     );
@@ -2561,7 +2564,7 @@ fn prototype_account_detail_header_tabs_and_horizontal_columns() {
     let back_left =
         render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
     assert!(
-        back_left.rows().iter().any(|r| r.contains("> Quota")),
+        back_left.rows().iter().any(|r| r.contains("▸ Quota")),
         "Left from Account actions must return to left column:\n{}",
         back_left.text()
     );

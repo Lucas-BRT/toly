@@ -389,7 +389,7 @@ mod tests {
             assert!(interface.telemetry.in_overview());
             let overview_text = render_text(&interface);
             assert!(!overview_text.contains("Toly / Usage"), "{overview_text}");
-            assert!(overview_text.contains("> claude-work"), "{overview_text}");
+            assert!(overview_text.contains("▸ claude-work"), "{overview_text}");
             assert_eq!(capture_mode(&interface), CaptureMode::Browse);
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Home);
@@ -457,10 +457,10 @@ mod tests {
                     for hint in ["Enter Details", "Esc Back", "/ Menu", "? Help"] {
                         assert!(footer_text.contains(hint), "missing {hint} at {viewport}");
                     }
-                    frame.assert_unique_marker("> ");
+                    frame.assert_unique_marker("▸ ");
                     let text = frame.single_spaced_text();
                     assert!(
-                        text.contains("> codex-home"),
+                        text.contains("▸ codex-home"),
                         "selection lost at {viewport} ({capability:?}):\n{text}"
                     );
                     if viewport.columns <= 120 {
@@ -493,7 +493,7 @@ mod tests {
                 press(&mut interface, KeyCode::Esc, shown);
                 let restored = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]);
                 assert!(interface.telemetry.in_overview());
-                assert!(restored.single_spaced_text().contains("> codex-home"));
+                assert!(restored.single_spaced_text().contains("▸ codex-home"));
             }
         });
     }

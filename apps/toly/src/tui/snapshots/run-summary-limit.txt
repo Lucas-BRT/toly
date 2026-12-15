@@ -8,7 +8,7 @@
   Next automatic run: Claude Code on claude-home
 
 
-  > Back to Launch
+  ▸ Back to Launch
 
     Run again
     View cooldown

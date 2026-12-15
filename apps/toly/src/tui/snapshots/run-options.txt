@@ -6,8 +6,8 @@
 │   Target                         ‹ automatic ›                               │
 │   Model                          ‹ default ›                                 │
 │   Policy                         ‹ most-quota ›                              │
-│ > Arguments                      [--resumew_                             ]   │
-│   Require measured quota         [ ]                                         │
+│ ▸ Arguments                      [--resumew_                             ]   │
+│   Require measured quota         ○                                           │
 │                                                                              │
 │     Run Claude Code                                                          │
 │                                                                              │

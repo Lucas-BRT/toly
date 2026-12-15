@@ -2,7 +2,7 @@
     claude-work     Done       5h 47% left
     codex-home      Checking   Cooldown (1h30m), Never checked
 
-  > Back to Accounts
+  ▸ Back to Accounts
 
 
 

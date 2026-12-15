@@ -1,6 +1,6 @@
 
     Sort
-  > Problems first (current)
+  ▸ Problems first (current)
     Priority
     Provider
     Configured order

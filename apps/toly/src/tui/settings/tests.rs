@@ -103,10 +103,10 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "> Theme ‹ auto ›",
+            "▸ Theme ‹ auto ›",
             "Animations ‹ auto ›",
             "Mascot ‹ drawn ›",
-            "Mouse [ ] off",
+            "Mouse ○ off",
         ],
     );
     assert!(!screen(&state).contains("see 6 Doctor"));
@@ -115,13 +115,13 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "> Show status line [ ] off",
-            "Show for [x] agy [x] claude [x] codex [x] copilot [x] opencode",
+            "▸ Show status line ○ off",
+            "Show for ● agy ● claude ● codex ● copilot ● opencode",
             "Count ‹ left › (left / used)",
             "Format ‹ percent ›",
-            "Show reset time [ ] off",
+            "Show reset time ○ off",
             "Color ‹ mascot ›",
-            "Show summary [ ] off",
+            "Show summary ○ off",
             "Detail ‹ compact › cache, context",
         ],
     );
@@ -130,7 +130,7 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "> Refresh while open [x] on",
+            "▸ Refresh while open ● on",
             "claude ‹ every 10 min ›",
             "codex ‹ every 5 min ›",
         ],
@@ -139,7 +139,7 @@ fn each_tab_shows_its_settings_and_their_values() {
     go_tab(&mut state, Tab::Autocompact);
     let autocompact_wide = screen_at(&state, 120, 40);
     for line in [
-        "> Mode ‹ native ›",
+        "▸ Mode ‹ native ›",
         "Preset ‹ balanced ›",
         "Model profile",
         "[ Calibrate ]",
@@ -151,13 +151,13 @@ fn each_tab_shows_its_settings_and_their_values() {
     }
 
     go_tab(&mut state, Tab::Routing);
-    shows(&state, &["> Default policy ‹ most-quota ›"]);
+    shows(&state, &["▸ Default policy ‹ most-quota ›"]);
 
     go_tab(&mut state, Tab::Privacy);
     shows(
         &state,
         &[
-            "> Share quota telemetry [ ] off",
+            "▸ Share quota telemetry ○ off",
             "Numbers only: tokens, % drop, model. No ids/paths/prompts.",
             "[ View what is sent ] [ View local ledger ]",
         ],
@@ -167,9 +167,9 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "> Diagnostics [ ] off",
-            "Savings estimate [ ] off",
-            "Break-even point [ ] off",
+            "▸ Diagnostics ○ off",
+            "Savings estimate ○ off",
+            "Break-even point ○ off",
             "Cache hits ‹ default (off) › ‹ default ›",
             "Context used ‹ default (off) › ‹ default ›",
         ],
@@ -182,7 +182,7 @@ fn profiles_tab_shows_config_sync_on_by_default_and_toggles_it() {
     let mut config = AppConfig::default();
     let mut state = opened();
     go_tab(&mut state, Tab::Profiles);
-    shows(&state, &["> Sync from your home [x] on"]);
+    shows(&state, &["▸ Sync from your home ● on"]);
 
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected inline bool toggle");
@@ -191,7 +191,7 @@ fn profiles_tab_shows_config_sync_on_by_default_and_toggles_it() {
     change.apply(&mut config);
     assert!(!config.config_sync);
     state.show(Preferences::of(&config));
-    shows(&state, &["> Sync from your home [ ] off"]);
+    shows(&state, &["▸ Sync from your home ○ off"]);
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn updates_and_background_tabs_show_maintenance_controls() {
         &state,
         &[
             "[ Check now ]",
-            "Check for updates [x] on",
+            "Check for updates ● on",
             "Release channel ‹ stable ›",
             "toly uninstall",
         ],
@@ -231,7 +231,7 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
     shows(&state, &["◀ [ dark ] ▶", "auto, [dark], light"]);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    shows(&state, &["> Theme ‹ auto ›"]);
+    shows(&state, &["▸ Theme ‹ auto ›"]);
 
     // Lock, cycle to dark, and Enter saves.
     let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
@@ -375,7 +375,7 @@ fn an_interval_written_by_hand_stays_on_offer() {
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
-    shows(&state, &["> agy ‹ every 90 s ›"]);
+    shows(&state, &["▸ agy ‹ every 90 s ›"]);
     press(&mut state, KeyCode::Enter);
 
     shows(
@@ -551,7 +551,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
     for _ in 0..acc_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> claude-work ‹ default ›"]);
+    shows(&state, &["▸ claude-work ‹ default ›"]);
     // Lock and cycle: default -> native -> observe.
     let SettingsEffect::Save(c1) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected native save");
@@ -578,7 +578,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
     for _ in acc_idx..long_in_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> Long-ctx in mult ‹ default (1.0x) ›"]);
+    shows(&state, &["▸ Long-ctx in mult ‹ default (1.0x) ›"]);
 
     let output_usd_idx = lines
         .iter()
@@ -591,7 +591,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
         &state,
         &[
             "Long-ctx out mult ‹ default (1.0x) ›",
-            "> Output $/MTok ‹ $12.50/M ›",
+            "▸ Output $/MTok ‹ $12.50/M ›",
         ],
     );
 
@@ -638,7 +638,7 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
             setting.name(state.preferences.as_ref())
         };
         for &(w, h) in &crate::tui::testing::VIEWPORTS {
-            assert_settings_frame(w, h, &["> ", label.trim()], &state, &theme);
+            assert_settings_frame(w, h, &["▸ ", label.trim()], &state, &theme);
         }
         press(&mut state, KeyCode::Down);
     }
@@ -1235,7 +1235,7 @@ fn update_channel_toggles_between_stable_and_preview() {
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
     let wide = screen_at(&state, 120, 40);
-    for needle in ["> Release channel ‹ stable ›", "rolling", "develop"] {
+    for needle in ["▸ Release channel ‹ stable ›", "rolling", "develop"] {
         assert!(wide.contains(needle), "missing `{needle}` in:\n{wide}");
     }
 
@@ -1301,7 +1301,7 @@ fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     shows(
         &state,
-        &["Update to v9.2.0?", "[ > Cancel ]", "[ Install v9.2.0 ]"],
+        &["Update to v9.2.0?", "[ ▸ Cancel ]", "[ Install v9.2.0 ]"],
     );
 
     // Enter immediately cancels without updating.
@@ -1313,7 +1313,7 @@ fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
     press(&mut state, KeyCode::Right);
     shows(
         &state,
-        &["Update to v9.2.0?", "[ Cancel ]", "[ > Install v9.2.0 ]"],
+        &["Update to v9.2.0?", "[ Cancel ]", "[ ▸ Install v9.2.0 ]"],
     );
     assert_eq!(
         press(&mut state, KeyCode::Enter),
@@ -1378,7 +1378,7 @@ fn background_tab_configures_timer_interval_and_shell_integrations() {
         &state,
         &[
             "Timer: active (every 15 min)",
-            "> Timer interval ‹ 15m ›",
+            "▸ Timer interval ‹ 15m ›",
             "[ Install timer (15m) ] [ Enable timer ]",
             "[ Install wrappers ] [ Install completion ]",
         ],
@@ -1441,9 +1441,9 @@ fn tools_shows_servers_and_skills_with_a_checkbox_per_cli() {
         &[
             "[ Add server… ] [ Add skill… ] [ Sync profiles ]",
             "MCP SERVERS claude codex",
-            "mem [x] [ ]",
+            "mem ● ○",
             "SKILLS claude codex",
-            "pdf [ ] own",
+            "pdf ○ own",
         ],
     );
 }
@@ -1560,7 +1560,7 @@ fn settings_index_snapshots_match_prototype() {
         assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
         let rows = frame.rows();
         assert!(
-            rows[1].contains("> Interface"),
+            rows[1].contains("▸ Interface"),
             "categories must start on first body row at {viewport}:\n{text}"
         );
         if viewport != Viewport::COMPACT {
@@ -1606,7 +1606,7 @@ fn settings_category_snapshots_match_prototype() {
         assert!(!text.contains("Settings /"), "no title heading:\n{text}");
         assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
         assert!(
-            frame.rows()[1].contains("> Theme"),
+            frame.rows()[1].contains("▸ Theme"),
             "fields must start on first body row at {viewport}:\n{text}"
         );
         frame.assert_snapshot(golden);

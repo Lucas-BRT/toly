@@ -1,5 +1,5 @@
 
-  > Interface               Theme                         auto
+  ▸ Interface               Theme                         auto
 
     Status line             Animations                    auto
 

@@ -1046,7 +1046,7 @@ impl AccountsFrame<'_> {
         } else {
             lines.extend(Choice::ALL.iter().enumerate().map(|(index, choice)| {
                 let selected = index == form.choice;
-                let marker = if selected { "> " } else { "  " };
+                let marker = if selected { "▸ " } else { "  " };
                 let line = Line::raw(format!("{marker}{}", choice.label()));
                 if selected {
                     line.style(self.theme.selected())

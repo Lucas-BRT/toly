@@ -1,11 +1,11 @@
 
-  > Theme                  ‹ auto ›
+  ▸ Theme                  ‹ auto ›
 
     Animations             ‹ auto ›
 
     Mascot                 ‹ drawn ›
 
-    Mouse                  [ ] off
+    Mouse                  ○ off
 
 
 

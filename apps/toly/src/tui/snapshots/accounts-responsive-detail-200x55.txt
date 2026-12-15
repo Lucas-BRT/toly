@@ -1,7 +1,7 @@
 
   claude-work   Claude Code   ● Ready
 
-  > Quota    Sessions    Profile    Stats
+  ▸ Quota    Sessions    Profile    Stats
 
   Quota windows  ─────────────────────────────────────────────────────────────────────────────────────────────────────    Account actions  ───────────────────────────────────────────────────────────
 

@@ -18,7 +18,7 @@
     acct-54-prod      Antigravity ● Ready          5h          ━━───────   23%
     Checked 12m ago    Next reset 16:00
 
-  > claude-work       Claude Code ● Ready          5h          ━━━━━━───   72%
+  ▸ claude-work       Claude Code ● Ready          5h          ━━━━━━───   72%
                                                    Week        ━━━──────   38%
     Checked 2m ago    Next reset 16:40
   Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help

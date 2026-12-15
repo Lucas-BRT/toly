@@ -1,7 +1,7 @@
 
   Project (.toly.toml)  ──────────────────────────────────────────────────────
 
-  > Project policy                ‹ inherit (most-quota) ›
+  ▸ Project policy                ‹ inherit (most-quota) ›
 
     Default chain                 ‹ coding ›
 

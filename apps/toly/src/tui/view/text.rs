@@ -7,8 +7,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-/// Two-cell ASCII selection prefix for the single focused actionable row.
-pub(in crate::tui) const SELECTION_PREFIX: &str = "> ";
+/// Two-cell Unicode selection prefix (`▸ `) for the single focused actionable row.
+pub(in crate::tui) const SELECTION_PREFIX: &str = "▸ ";
 /// Two-cell blank alignment prefix for unfocused peer rows.
 pub(in crate::tui) const UNSELECTED_PREFIX: &str = "  ";
 /// Heavy horizontal glyph used for filled cells in thin quota meters.
@@ -70,7 +70,7 @@ pub(in crate::tui) fn thin_meter_spans(
     spans
 }
 
-/// Returns `"> "` when `selected` is true and `"  "` otherwise.
+/// Returns `"▸ "` when `selected` is true and `"  "` otherwise.
 pub(in crate::tui) const fn action_prefix(selected: bool) -> &'static str {
     if selected {
         SELECTION_PREFIX

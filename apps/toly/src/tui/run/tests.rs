@@ -510,8 +510,8 @@ fn startup_renders_without_tab_cursor_at_80x24_and_128x38_no_color() {
         }
         let text = with_single_spaces(&lines);
         assert!(
-            !text.contains('\u{25b8}'),
-            "no top-level tab cursor on startup at {cols}x{rows}:\n{text}"
+            !text.contains("1 Home") && !text.contains("▸1"),
+            "no top-level tab bar or tab cursor on startup at {cols}x{rows}:\n{text}"
         );
         assert!(
             text.contains("Enter Run") && text.contains("? Help"),

@@ -288,7 +288,7 @@ fn launch_responsive_targets_keep_content_visible() {
         captured.assert_monochrome();
         let text = captured.single_spaced_text();
         assert!(
-            text.contains("> Run Claude Code"),
+            text.contains("▸ Run Claude Code"),
             "Run lost initial focus at {viewport}:\n{text}"
         );
         assert!(
@@ -334,7 +334,7 @@ fn launch_responsive_two_accounts_and_overflow_keep_stable_identity() {
     assert_eq!(press(&mut home, &model, KeyCode::Down), HomeEffect::None);
     let small = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::TrueColor);
     small.assert_color_capability(ColorCapability::TrueColor);
-    assert!(small.single_spaced_text().contains("> claude-1"));
+    assert!(small.single_spaced_text().contains("▸ claude-1"));
 
     let many = many_accounts(12);
     let overflow = many.model();
@@ -351,7 +351,7 @@ fn launch_responsive_two_accounts_and_overflow_keep_stable_identity() {
     )
     .single_spaced_text();
     assert!(
-        text.contains("> claude-11"),
+        text.contains("▸ claude-11"),
         "overflow selection not visible:\n{text}"
     );
 }
@@ -458,7 +458,7 @@ fn resize_keeps_id_without_launching() {
         ColorCapability::TrueColor,
     );
     assert!(
-        frame.single_spaced_text().contains("> claude-1"),
+        frame.single_spaced_text().contains("▸ claude-1"),
         "resize or refresh lost the focused account:\n{}",
         frame.single_spaced_text()
     );
@@ -485,7 +485,7 @@ fn panel_selection_survives_reordering_and_removed_rows() {
     )
     .single_spaced_text();
     assert!(
-        text.contains("> claude-1"),
+        text.contains("▸ claude-1"),
         "reordering changed focused identity:\n{text}"
     );
 
@@ -505,7 +505,7 @@ fn panel_selection_survives_reordering_and_removed_rows() {
     )
     .single_spaced_text();
     assert!(
-        !text.contains("> claude-1"),
+        !text.contains("▸ claude-1"),
         "removed identity remains focused:\n{text}"
     );
     assert!(home.account_list_focused());
@@ -622,7 +622,7 @@ fn eligible_unknown_never_claims_measured_quota() {
             "unknown quota must not claim measured percentage or bar at {viewport}:\n{text}"
         );
         assert!(
-            text.contains("> Run Claude Code"),
+            text.contains("▸ Run Claude Code"),
             "unknown eligible account must keep Run focused at {viewport}:\n{text}"
         );
     }
@@ -739,7 +739,7 @@ fn login_names_problem_account() {
     let mut blocked_home = HomeState::default();
     let blocked_rendered = screen(&blocked_home, &blocked);
     assert!(
-        blocked_rendered.contains("> Log in to codex-home"),
+        blocked_rendered.contains("▸ Log in to codex-home"),
         "expected named login primary action:\n{blocked_rendered}"
     );
     assert_eq!(
@@ -834,7 +834,7 @@ fn launch_ready_snapshot_and_window_labels() {
         press(&mut HomeState::default(), &model, KeyCode::Enter),
         HomeEffect::Run(AgentTarget::Provider(ProviderKind::Claude))
     );
-    assert!(screen(&HomeState::default(), &model).contains("> Run Claude Code"));
+    assert!(screen(&HomeState::default(), &model).contains("▸ Run Claude Code"));
 
     for names in [
         ["5h", "weekly"],
@@ -939,7 +939,7 @@ fn release_notice_never_displaces_runnable_primary_action() {
     );
     let rendered = screen(&HomeState::default(), &model);
     assert!(rendered.contains("toly 9.9.9 is out"), "{rendered}");
-    assert!(rendered.contains("> Run Claude Code"), "{rendered}");
+    assert!(rendered.contains("▸ Run Claude Code"), "{rendered}");
 }
 
 /// Legacy golden name `home-pages` repurposed: verifies Launch remains a single

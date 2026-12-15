@@ -96,7 +96,7 @@ impl OptionsFrame<'_> {
                 format!("[{shown:<room$}]")
             }
             Field::RequireQuota => {
-                let mark = if state.require_quota { "[x]" } else { "[ ]" };
+                let mark = if state.require_quota { "●" } else { "○" };
                 mark.to_owned()
             }
             Field::Launch => String::new(),
@@ -136,7 +136,7 @@ impl OptionsFrame<'_> {
         for (field, label) in fields {
             let focused = self.state.focus == field;
             let na = self.state.not_applicable(field).is_some();
-            let marker = if focused { "> " } else { "  " };
+            let marker = if focused { "▸ " } else { "  " };
             let val = self.field_value(field, arg_room);
             let value_style = if na { theme.muted() } else { theme.ink() };
             let mut line = Line::from(vec![
