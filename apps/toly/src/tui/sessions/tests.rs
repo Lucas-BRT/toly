@@ -1106,17 +1106,14 @@ fn sessions_table_of_sizes_invariants() {
                 w - 2
             );
         }
-        if (w, h) == (200, 55) || (w, h) == (235, 55) {
-            let body_rows = &rows[1..usize::from(h - 1)];
-            let last_non_blank = body_rows
-                .iter()
-                .rposition(|r| !r.trim().is_empty())
-                .unwrap_or(0);
-            assert!(
-                last_non_blank * 10 >= body_rows.len() * 7,
-                "sessions list stops too high at {w}x{h}: {last_non_blank}/{}",
-                body_rows.len()
-            );
+        if h >= 40 {
+            let text = frame.text();
+            for i in 0..8 {
+                assert!(
+                    text.contains(&format!("Cached conversation {i:03}")),
+                    "expected Cached conversation {i:03} visible when height allows at {w}x{h}:\n{text}"
+                );
+            }
         }
     }
 }

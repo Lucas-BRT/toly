@@ -1541,27 +1541,12 @@ fn launch_responsive_table_of_sizes_invariants() {
 
         if w >= 100 {
             assert_launch_wide_invariants(&rows, &text, w, h);
-        }
-        if (w, h) == (200, 55) || (w, h) == (235, 55) {
-            let body_rows = &rows[1..usize::from(h - 1)];
-            let non_blank = body_rows.iter().filter(|r| !r.trim().is_empty()).count();
-            assert!(
-                non_blank * 100 >= body_rows.len() * 60,
-                "body utilization too low at {w}x{h}: {non_blank}/{} non-blank rows",
-                body_rows.len()
-            );
-        }
-        if w >= 200 && h >= 55 {
-            let body_rows = &rows[1..usize::from(h - 1)];
-            let last_non_blank = body_rows
-                .iter()
-                .rposition(|r| !r.trim().is_empty())
-                .unwrap_or(0);
-            assert!(
-                last_non_blank * 4 >= body_rows.len() * 3,
-                "content stops too high at {w}x{h}: last row {last_non_blank}/{}",
-                body_rows.len()
-            );
+            for id in 0..8 {
+                assert!(
+                    text.contains(&format!("claude-{id}")),
+                    "expected all 8 accounts visible at {w}x{h}:\n{text}"
+                );
+            }
         }
     }
 }

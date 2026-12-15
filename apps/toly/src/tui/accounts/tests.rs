@@ -2609,17 +2609,24 @@ fn assert_accounts_list_edges_and_density(
             crate::tui::testing::Viewport::new(w, h),
         );
         many_frame.assert_bounds();
+        many_frame.assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
         let many_rows = many_frame.rows();
-        let body_rows = &many_rows[1..usize::from(h - 1)];
-        let last_non_blank = body_rows
+        let hdr = many_rows
             .iter()
-            .rposition(|r| !r.trim().is_empty())
-            .unwrap_or(0);
+            .find(|r| r.contains("Account") && r.contains("Quota left"))
+            .expect("many accounts header");
         assert!(
-            last_non_blank * 10 >= body_rows.len() * 7,
-            "Accounts list stops too high at {w}x{h}: {last_non_blank}/{}",
-            body_rows.len()
+            hdr.trim_end().chars().count() + 2 >= usize::from(w - 2),
+            "many-accounts header short of right edge at {w}x{h}:\n{hdr}"
         );
+        let many_text = many_frame.text();
+        for acct in &many_accts[..8] {
+            assert!(
+                many_text.contains(acct.id.as_str()),
+                "expected `{}` visible without premature clipping at {w}x{h}:\n{many_text}",
+                acct.id
+            );
+        }
     }
 }
 

@@ -684,3 +684,195 @@ fn navigation_origin_snapshot() {
         &render_text_snapshot(80, 24, lines.join("\n")),
     );
 }
+
+struct StartupSessionHost {
+    cwd: std::path::PathBuf,
+    accounts: Vec<AccountConfig>,
+    release_scan: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    seen_filter: Arc<Mutex<Option<crate::ops::sessions::SessionFilter>>>,
+}
+
+impl Host for StartupSessionHost {
+    fn accounts(&self) -> &[AccountConfig] {
+        &self.accounts
+    }
+    fn probe_job(&self, _: Option<&AccountId>) -> ProbeJob {
+        Box::new(|_, _| Ok(String::new()))
+    }
+    fn routes(&self, _: &RuntimeState) -> Vec<AgentRoute> {
+        unimplemented!()
+    }
+    fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        unimplemented!()
+    }
+    fn edit_account(
+        &mut self,
+        _: &AccountId,
+        _: Option<&AccountId>,
+        _: Option<AccountLabel>,
+        _: Option<Priority>,
+    ) -> Result<()> {
+        unimplemented!()
+    }
+    fn profile_size(&self, _: &AccountId) -> Option<FolderSize> {
+        unimplemented!()
+    }
+    fn remove_account(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        unimplemented!()
+    }
+    fn add_preview(&self, _: ProviderKind, _: Option<&AccountId>) -> AddPreview {
+        unimplemented!()
+    }
+    fn add_account(&mut self, _: NewAccount) -> Result<AccountId> {
+        unimplemented!()
+    }
+    fn import_candidates(&self) -> Vec<ImportCandidate> {
+        Vec::new()
+    }
+    fn import(&mut self, _: Vec<ProviderKind>) -> Result<Vec<Imported>> {
+        unimplemented!()
+    }
+    fn routing(&mut self, _: &RuntimeState) -> Result<RoutingView> {
+        unimplemented!()
+    }
+    fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
+        unimplemented!()
+    }
+    fn describe_project(&self) -> (String, String, Vec<ChainName>) {
+        unimplemented!()
+    }
+    fn preferences(&mut self) -> Result<Preferences> {
+        unimplemented!()
+    }
+    fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+        unimplemented!()
+    }
+    fn calibrate_autocompact(&mut self, _: AutocompactPreset) -> Result<CalibrationApplyOutcome> {
+        unimplemented!()
+    }
+    fn finish_setup(&mut self) -> Result<()> {
+        unimplemented!()
+    }
+    fn release_check_job(&self) -> ReleaseCheckJob {
+        unimplemented!()
+    }
+    fn update(&mut self, _: &str) -> UpdateOutcome {
+        unimplemented!()
+    }
+    fn doctor(&mut self) -> Result<Vec<CheckItem>> {
+        Ok(Vec::new())
+    }
+    fn profile_of(&self, _: &AccountConfig) -> String {
+        unimplemented!()
+    }
+    fn plan(&self, _: &RunRequest, _: &RuntimeState) -> Result<RunPlan> {
+        unimplemented!()
+    }
+    fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
+        unimplemented!()
+    }
+    fn login(&mut self, _: &AccountId) -> Result<()> {
+        unimplemented!()
+    }
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+    fn sessions_job(
+        &self,
+        _: &RuntimeState,
+        filter: &crate::ops::sessions::SessionFilter,
+    ) -> crate::tui::run::host::SessionsJob {
+        use crate::ops::sessions::{ListedSession, SessionScanReport};
+        use toly_providers::{ProviderSession, SessionState};
+
+        *self.seen_filter.lock().expect("lock") = Some(filter.clone());
+        let gate = self.release_scan.lock().expect("lock").take();
+        let cwd = self.cwd.clone();
+        Box::new(move || {
+            if let Some(rx) = gate {
+                let _ = rx.recv();
+            }
+            SessionScanReport {
+                sessions: vec![ListedSession {
+                    account_id: "claude-work".parse().expect("id"),
+                    provider: ProviderKind::Claude,
+                    session: ProviderSession {
+                        id: "sess-startup".parse().expect("session id"),
+                        title: Some("Startup scanned thread".to_owned()),
+                        directory: Some(cwd),
+                        updated_at: Utc::now(),
+                        state: SessionState::Saved,
+                    },
+                    account_active_pids: 0,
+                }],
+                warnings: Vec::new(),
+            }
+        })
+    }
+    fn telemetry_job(&self) -> TelemetryJob {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn launch_startup_session_scan_populates_recent_sessions_without_opening_sessions() {
+    use crate::tui::testing::with_single_spaces;
+    use std::sync::mpsc;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx, rx) = mpsc::channel();
+    let host = StartupSessionHost {
+        cwd: std::path::PathBuf::from("/repo/demo"),
+        accounts: fixture.accounts.clone(),
+        release_scan: Arc::new(Mutex::new(Some(rx))),
+        seen_filter: Arc::default(),
+    };
+    let mut options = no_color_options();
+    options.first_run = false;
+
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    assert_eq!(interface.screen, Screen::Home);
+    assert_eq!(interface.cwd, Path::new("/repo/demo"));
+    assert_eq!(
+        host.seen_filter
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .and_then(|f| f.directory.as_deref()),
+        Some(Path::new("/repo/demo"))
+    );
+
+    let (first_lines, _) = draw_interface_text(&interface, shown, 120, 40);
+    let first_text = with_single_spaces(&first_lines);
+    assert!(
+        first_text.contains("No recent sessions in demo"),
+        "first frame must show empty Recent sessions before scan finishes:\n{first_text}"
+    );
+    assert!(
+        !first_text.contains("Startup scanned thread"),
+        "session must not appear before scan completes:\n{first_text}"
+    );
+
+    tx.send(()).expect("release startup scan");
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    while interface.sessions_job.is_some() && Instant::now() < deadline {
+        interface.receive_sessions();
+        std::thread::yield_now();
+    }
+    assert!(
+        interface.sessions_job.is_none(),
+        "startup session job did not finish in time"
+    );
+    assert_eq!(interface.screen, Screen::Home);
+
+    let (after_lines, _) = draw_interface_text(&interface, shown, 120, 40);
+    let after_text = with_single_spaces(&after_lines);
+    assert!(
+        after_text.contains("Startup scanned thread"),
+        "startup session scan must populate Launch Recent sessions:\n{after_text}"
+    );
+}

@@ -1887,7 +1887,7 @@ fn usage_table_of_sizes_invariants() {
         }
 
         if (w, h) == (200, 55) || (w, h) == (235, 55) {
-            let (scroll_frame, _, _) = render_with_extents(
+            let (scroll_frame, scroll_regions, _) = render_with_extents(
                 &scroll_state,
                 &scroll_statuses,
                 now,
@@ -1895,13 +1895,19 @@ fn usage_table_of_sizes_invariants() {
                 ColorCapability::Monochrome,
             );
             scroll_frame.assert_bounds();
-            let rows = scroll_frame.rows();
-            let body_rows = &rows[1..usize::from(h - 1)];
-            let non_blank = body_rows.iter().filter(|r| !r.trim().is_empty()).count();
+            scroll_frame
+                .assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
             assert!(
-                non_blank * 10 >= body_rows.len() * 7,
-                "Usage scrollable density too low at {w}x{h}: {non_blank}/{}",
-                body_rows.len()
+                scroll_regions.tracks.is_some(),
+                "expected two tracks in scrollable view at {w}x{h}"
+            );
+            let scroll_text = scroll_frame.text();
+            let visible_groups = (2..42usize)
+                .filter(|idx| scroll_text.contains(&format!("team-acc-{idx:02}")))
+                .count();
+            assert!(
+                visible_groups >= 8,
+                "expected at least 8 visible account rows at {w}x{h} (got {visible_groups}):\n{scroll_text}"
             );
         }
     }
