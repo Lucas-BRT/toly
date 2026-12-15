@@ -64,6 +64,22 @@ pub(super) fn handle_key(
     }
 }
 
+/// Resets Usage out of Help, Controls, or Detail back to Overview across top-level tab jumps.
+pub(super) fn reset_to_overview(interface: &mut Interface) {
+    // At most two layers (Help over Controls/Detail, then Controls/Detail -> Overview);
+    // Overview itself returns TelemetryEffect::Back without mutating state.
+    for _ in 0..2 {
+        if interface.telemetry.captures_digits() {
+            let _ = interface
+                .telemetry
+                .handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        }
+    }
+    let _ = interface
+        .telemetry
+        .handle_key(KeyCode::Esc, KeyModifiers::NONE);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,20 +90,28 @@ mod tests {
     use crate::tui::run::host::Surroundings;
     use crate::tui::run::screen::{Screen, Shown};
     use crate::tui::testing::fixtures::{IsolatedTestPaths, fixed_now};
+    use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use std::path::Path;
     use std::time::Duration;
-    use toly_core::AccountConfig;
-    use toly_store::{AppConfig, RuntimeState};
+    use toly_core::{
+        AccountConfig, AccountTelemetrySummary, ProviderKind, SessionTelemetrySummary, TokenUsage,
+    };
+    use toly_store::{AppConfig, RuntimeState, TelemetryStore};
 
-    fn make_interface(isolated: &IsolatedTestPaths) -> Interface {
-        let env = isolated.env_map();
-        let mut options = UiOptions::resolve(&AppConfig::default(), |key| {
-            if key == "NO_COLOR" {
-                Some(std::ffi::OsString::from("1"))
-            } else {
-                env.get(key).cloned()
-            }
-        });
+    const ACCEPT_VIEWPORTS: [Viewport; 3] = [
+        Viewport::new(80, 24),
+        Viewport::new(120, 40),
+        Viewport::new(200, 55),
+    ];
+
+    fn make_interface_with(isolated: &IsolatedTestPaths, capability: ColorCapability) -> Interface {
+        let mut env = isolated.env_map();
+        for (key, value) in capability.env_vars() {
+            env.insert(key, std::ffi::OsString::from(value));
+        }
+        let mut options = UiOptions::resolve(&AppConfig::default(), |key| env.get(key).cloned());
         options.first_run = false;
         let mut interface = Interface::new(options, isolated.home().to_path_buf());
         interface.on_key(
@@ -122,6 +146,73 @@ mod tests {
             Duration::ZERO,
         );
         interface
+    }
+
+    fn make_interface(isolated: &IsolatedTestPaths) -> Interface {
+        make_interface_with(isolated, ColorCapability::Monochrome)
+    }
+
+    fn seed_multi_group_telemetry(interface: &mut Interface, count: usize) {
+        let now = fixed_now();
+        let mut summaries = Vec::with_capacity(count);
+        for idx in 0..count {
+            let (name, scale, cost) = match idx {
+                0 => ("claude-work".to_owned(), 10u64, 4.20),
+                1 => ("codex-home".to_owned(), 5u64, 2.10),
+                n => (format!("acc-{n:02}"), 1u64, 0.42),
+            };
+            let usage = TokenUsage {
+                uncached_input: 10_000 * scale,
+                cache_read: 90_000 * scale,
+                cache_write_5m: 5_000 * scale,
+                output: 2_000 * scale,
+                ..TokenUsage::default()
+            };
+            let provider = if idx % 2 == 0 {
+                ProviderKind::Claude
+            } else {
+                ProviderKind::Codex
+            };
+            let id: toly_core::AccountId = name.parse().expect("id");
+            summaries.push(AccountTelemetrySummary {
+                account_id: id,
+                provider,
+                sessions_scanned: 1,
+                turns: 3,
+                usage,
+                latest_context: None,
+                avg_ttft_ms: Some(900),
+                reported_cost_usd: Some(cost),
+                last_activity: Some(now),
+                static_overhead: toly_core::StaticContextOverhead::default(),
+                recent_sessions: vec![SessionTelemetrySummary {
+                    session_id: format!("ses-{idx}"),
+                    model: Some("claude-sonnet-5-5".to_owned()),
+                    last_activity: Some(now),
+                    turns: 3,
+                    usage,
+                    reported_cost_usd: Some(cost),
+                    ..SessionTelemetrySummary::default()
+                }],
+            });
+        }
+        let mut store = TelemetryStore::default();
+        store.record_accounts(&summaries, now);
+        interface.telemetry.set_store(store);
+        interface.telemetry.set_summaries(summaries, None);
+    }
+
+    fn draw_interface(
+        interface: &Interface,
+        shown: Shown<'_>,
+        viewport: Viewport,
+    ) -> RenderedFrame {
+        let mut terminal =
+            Terminal::new(TestBackend::new(viewport.columns, viewport.rows)).expect("terminal");
+        interface
+            .draw(&mut terminal, shown, Duration::ZERO)
+            .expect("draw");
+        RenderedFrame::from_buffer(terminal.backend().buffer().clone())
     }
 
     #[test]
@@ -217,5 +308,258 @@ mod tests {
             Step::Stay
         );
         assert_eq!(interface.screen, Screen::Home);
+    }
+
+    fn with_shown(run: impl FnOnce(Shown<'_>)) {
+        let now = fixed_now();
+        let state = RuntimeState::default();
+        let routes: Vec<AgentRoute> = Vec::new();
+        let model = HomeModel::new(HomeData {
+            accounts: &[],
+            statuses: &state.statuses,
+            routes: &routes,
+            probed: None,
+            update: None,
+            now,
+        });
+        let profile = |_: &AccountConfig| String::new();
+        let surroundings = Surroundings {
+            state_file: Path::new("state.json"),
+            project: String::new(),
+            default_policy: String::new(),
+            chains: Vec::new(),
+            update: None,
+        };
+        let shown = Shown {
+            model: &model,
+            routes: &routes,
+            data: AccountsData {
+                accounts: &[],
+                statuses: &state.statuses,
+                now,
+            },
+            probed: None,
+            profile: &profile,
+            surroundings: &surroundings,
+            preview: None,
+        };
+        run(shown);
+    }
+
+    fn press(interface: &mut Interface, code: KeyCode, shown: Shown<'_>) -> Step {
+        interface.on_key(code, KeyModifiers::NONE, shown, Duration::ZERO)
+    }
+
+    #[test]
+    fn usage_detail_escape_releases_digit_to_browse() {
+        with_shown(|shown| {
+            let isolated = IsolatedTestPaths::new();
+            let mut interface = make_interface(&isolated);
+            let render_text = |iface: &Interface| {
+                draw_interface(iface, shown, ACCEPT_VIEWPORTS[0]).single_spaced_text()
+            };
+
+            // Empty-data control: Enter opens Controls (Modal), `1` is captured, Esc releases `1` to Launch.
+            assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+            assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Telemetry);
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Home);
+
+            // Populated Usage: enter Telemetry, switch to All time, open Detail, Esc -> Overview, `1` -> Home.
+            assert_eq!(
+                press(&mut interface, KeyCode::Char('4'), shown),
+                Step::LoadTelemetry(None)
+            );
+            seed_multi_group_telemetry(&mut interface, 2);
+            for _ in 0..3 {
+                press(&mut interface, KeyCode::Char('p'), shown);
+            }
+            assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+            let detail_text = render_text(&interface);
+            assert!(
+                detail_text.contains("Toly / Usage / claude-work"),
+                "{detail_text}"
+            );
+            assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            let overview_text = render_text(&interface);
+            assert!(overview_text.contains("Toly / Usage"), "{overview_text}");
+            assert!(!overview_text.contains("Toly / Usage /"), "{overview_text}");
+            assert!(overview_text.contains("> claude-work"), "{overview_text}");
+            assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Home);
+        });
+    }
+
+    #[test]
+    fn usage_detail_tab_reentry_and_help_capture_behave_consistently() {
+        with_shown(|shown| {
+            let isolated = IsolatedTestPaths::new();
+            let mut interface = make_interface(&isolated);
+            seed_multi_group_telemetry(&mut interface, 2);
+            for _ in 0..3 {
+                press(&mut interface, KeyCode::Char('p'), shown);
+            }
+
+            // Jumping directly from Detail with `1` and re-entering Usage with `4` lands on Overview.
+            assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+            assert!(
+                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
+                    .single_spaced_text()
+                    .contains("Toly / Usage / claude-work")
+            );
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Home);
+            assert_eq!(
+                press(&mut interface, KeyCode::Char('4'), shown),
+                Step::LoadTelemetry(None)
+            );
+            let reopened =
+                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]).single_spaced_text();
+            assert!(!reopened.contains("Toly / Usage /"), "{reopened}");
+            assert!(reopened.contains("Enter Details"), "{reopened}");
+
+            // Help inside Detail captures `1`; Esc closes Help, second Esc closes Detail, then `1` jumps to Launch.
+            assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Char('?'), shown), Step::Stay);
+            assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Telemetry);
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert!(
+                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
+                    .single_spaced_text()
+                    .contains("Toly / Usage / claude-work")
+            );
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Home);
+        });
+    }
+
+    #[test]
+    fn usage_viewports_colors_and_stable_resize_identity() {
+        with_shown(|shown| {
+            for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+                let isolated = IsolatedTestPaths::new();
+                let mut interface = make_interface_with(&isolated, capability);
+                seed_multi_group_telemetry(&mut interface, 24);
+                for _ in 0..3 {
+                    press(&mut interface, KeyCode::Char('p'), shown);
+                }
+                press(&mut interface, KeyCode::Down, shown);
+
+                for viewport in ACCEPT_VIEWPORTS {
+                    let frame = draw_interface(&interface, shown, viewport);
+                    frame.assert_bounds();
+                    frame.assert_color_capability(capability);
+                    frame.assert_reserved_footer(&[
+                        "Enter Details",
+                        "Esc Back",
+                        "/ Menu",
+                        "? Help",
+                    ]);
+                    frame.assert_unique_marker("> ");
+                    let text = frame.single_spaced_text();
+                    assert!(
+                        text.contains("> codex-home"),
+                        "selection lost at {viewport} ({capability:?}):\n{text}"
+                    );
+                    if viewport.columns <= 120 {
+                        let body_rows = frame.rows();
+                        let body_slice =
+                            &body_rows[3..usize::from(viewport.rows.saturating_sub(3))];
+                        let occupied = body_slice.iter().filter(|r| !r.trim().is_empty()).count();
+                        assert!(
+                            occupied * 3 >= body_slice.len() * 2,
+                            "body left more than 1/3 empty at {viewport}: {occupied}/{}",
+                            body_slice.len()
+                        );
+                    }
+                }
+
+                press(&mut interface, KeyCode::Enter, shown);
+                for viewport in ACCEPT_VIEWPORTS {
+                    let frame = draw_interface(&interface, shown, viewport);
+                    frame.assert_bounds();
+                    frame.assert_color_capability(capability);
+                    frame.assert_reserved_footer(&[
+                        "Up/Down Scroll",
+                        "Esc Back",
+                        "/ Menu",
+                        "? Help",
+                    ]);
+                    assert!(
+                        frame
+                            .single_spaced_text()
+                            .contains("Toly / Usage / codex-home"),
+                        "detail identity lost at {viewport}"
+                    );
+                }
+                press(&mut interface, KeyCode::Esc, shown);
+                let restored = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]);
+                assert!(restored.single_spaced_text().contains("> codex-home"));
+            }
+        });
+    }
+
+    #[test]
+    fn usage_cache_first_input_literal_editor_digits_and_terminal_ownership() {
+        use crate::tui::run::screen::InputOwner;
+
+        with_shown(|shown| {
+            let isolated = IsolatedTestPaths::new();
+            let mut interface = make_interface(&isolated);
+            seed_multi_group_telemetry(&mut interface, 4);
+            for _ in 0..3 {
+                press(&mut interface, KeyCode::Char('p'), shown);
+            }
+            interface.telemetry.set_refreshing(true);
+            let refreshing_frame = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]);
+            assert!(
+                refreshing_frame.single_spaced_text().contains("Refreshing"),
+                "{}",
+                refreshing_frame.single_spaced_text()
+            );
+            assert_eq!(press(&mut interface, KeyCode::Down, shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+
+            // Literal digits in `/` Menu opened from Usage Detail must not trigger tab jumps.
+            assert_eq!(press(&mut interface, KeyCode::Char('/'), shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Telemetry);
+            assert!(
+                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
+                    .single_spaced_text()
+                    .contains("Toly / Usage / codex-home")
+            );
+
+            // Terminal ownership: Child owner blocks all dashboard keys including Ctrl+C, `1`, `Esc`.
+            interface.input_owner = InputOwner::Child;
+            for (code, mods) in [
+                (KeyCode::Char('c'), KeyModifiers::CONTROL),
+                (KeyCode::Char('1'), KeyModifiers::NONE),
+                (KeyCode::Esc, KeyModifiers::NONE),
+                (KeyCode::Char('q'), KeyModifiers::NONE),
+            ] {
+                assert_eq!(
+                    interface.on_key(code, mods, shown, Duration::ZERO),
+                    Step::Stay
+                );
+                assert_eq!(interface.screen, Screen::Telemetry);
+            }
+            interface.input_owner = InputOwner::Dashboard;
+
+            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
+            assert_eq!(interface.screen, Screen::Home);
+        });
     }
 }

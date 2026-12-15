@@ -137,6 +137,9 @@ impl Interface {
         self.options = None;
         self.options_baseline = None;
         self.menu_origin = None;
+        if self.screen == Screen::Telemetry || tab == MainTab::Usage {
+            telemetry::reset_to_overview(self);
+        }
         match tab {
             MainTab::Home => home::enter_root(self),
             MainTab::Accounts => {
