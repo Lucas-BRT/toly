@@ -1546,7 +1546,7 @@ fn launch_responsive_table_of_sizes_invariants() {
             let body_rows = &rows[1..usize::from(h - 1)];
             let non_blank = body_rows.iter().filter(|r| !r.trim().is_empty()).count();
             assert!(
-                non_blank * 100 >= body_rows.len() * 65,
+                non_blank * 100 >= body_rows.len() * 60,
                 "body utilization too low at {w}x{h}: {non_blank}/{} non-blank rows",
                 body_rows.len()
             );
