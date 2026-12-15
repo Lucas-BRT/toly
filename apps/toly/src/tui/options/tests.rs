@@ -729,3 +729,147 @@ fn options_table_of_sizes_invariants() {
         }
     }
 }
+
+#[test]
+fn one_edit_then_ctrl_g_launches() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    // Space does not lock selectors (Space only on checkbox).
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(!state.is_locked(Field::Agent));
+
+    // Ctrl+G is disabled while editing a locked selector.
+    fixture.press(&mut state, KeyCode::Enter);
+    assert!(state.is_locked(Field::Agent));
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::None
+    );
+    fixture.press(&mut state, KeyCode::Esc);
+
+    // One settled edit on Policy, then Ctrl+G launches immediately without moving to Run.
+    fixture.choose(&mut state, Field::Policy, 1);
+    assert_ne!(state.focus, Field::Launch);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::Launch
+    );
+
+    // Ctrl+G is disabled while editing Arguments.
+    fixture.choose(&mut state, Field::Arguments, 0);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::None
+    );
+}
+
+#[test]
+fn escape_restores_choice() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    fixture.choose(&mut state, Field::Policy, 0);
+    let original_policy = state.policy;
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(state.is_locked(Field::Policy));
+    fixture.press(&mut state, KeyCode::Down);
+    assert_ne!(state.policy, original_policy);
+    assert_eq!(fixture.press(&mut state, KeyCode::Esc), OptionsEffect::None);
+    assert!(!state.is_locked(Field::Policy));
+    assert_eq!(state.policy, original_policy);
+}
+
+#[test]
+fn args_capture_global_characters() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Arguments, 0);
+    assert!(state.captures_digits());
+
+    for ch in ['q', '?', '/', '1', 'w', 'l', 'j', 'k', ' '] {
+        assert_eq!(
+            fixture.press(&mut state, KeyCode::Char(ch)),
+            OptionsEffect::None,
+            "character `{ch}` should be captured literally"
+        );
+    }
+    assert!(!state.help);
+    assert!(!state.show_why);
+    assert_eq!(state.arguments(), "q?/1wljk ");
+}
+
+#[test]
+fn require_quota_unmeasured_requests_preflight() {
+    let mut fixture = Fixture::new();
+    fixture.statuses.clear();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::RequireQuota, 1);
+    assert!(state.require_quota);
+    let req = state.request().expect("valid request");
+    assert!(req.require_quota);
+    assert_eq!(req.account, None);
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    let drawn = draw_options(
+        &state,
+        &Err("no measured quota for claude; probe first".to_owned()),
+    );
+    assert!(drawn.contains("Will probe live quota first"), "{drawn}");
+    assert!(drawn.contains("--require-quota"), "{drawn}");
+}
+
+#[test]
+fn forced_account_explains_disabled_checkbox() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Target, 1);
+    fixture.choose(&mut state, Field::RequireQuota, 0);
+
+    // Space and Enter do not toggle RequireQuota on a forced account.
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert!(!state.request().expect("request").require_quota);
+
+    let drawn = draw_options(&state, &Ok(plan()));
+    assert!(
+        drawn.contains("not available for a named account"),
+        "{drawn}"
+    );
+}
+
+#[test]
+fn read_why_preserves_draft() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Policy, 1);
+    fixture.type_arguments(&mut state, "--verbose");
+    fixture.choose(&mut state, Field::RequireQuota, 1);
+    let draft_before = state.request().expect("draft");
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(state.show_why);
+    assert_snapshot("options-why", &draw_options(&state, &Ok(plan())));
+    assert_eq!(state.request().expect("draft while why open"), draft_before);
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(!state.show_why);
+    assert_eq!(
+        state.request().expect("draft after why closed"),
+        draft_before
+    );
+}

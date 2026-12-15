@@ -331,7 +331,8 @@ impl OptionsState {
         }
         vec![
             ("↑↓", "move"),
-            ("space/enter", "edit"),
+            ("enter", "edit"),
+            ("ctrl+g", "launch"),
             ("?", "help"),
             ("esc", "back"),
         ]
@@ -478,6 +479,9 @@ impl OptionsState {
                 return OptionsEffect::None;
             }
         } else if modifiers.contains(KeyModifiers::CONTROL) {
+            if code == KeyCode::Char('g') {
+                return OptionsEffect::Launch;
+            }
             return OptionsEffect::None;
         }
         if !typing && code == KeyCode::Char('?') {
@@ -508,13 +512,6 @@ impl OptionsState {
             KeyCode::Char(' ') if !typing && !self.focus.is_button() => {
                 if self.focus.is_toggle() && self.not_applicable(self.focus).is_none() {
                     self.require_quota = !self.require_quota;
-                } else if self.focus.is_selector() && self.not_applicable(self.focus).is_none() {
-                    self.locked = Some(LockedOptions {
-                        agent: self.agent,
-                        target: self.target.clone(),
-                        model: self.model.clone(),
-                        policy: self.policy,
-                    });
                 }
             }
             KeyCode::Enter => match self.focus {

@@ -127,14 +127,22 @@ fn launch_options(interface: &mut Interface, preview: &Preview) -> Step {
     let Some(options) = &mut interface.options else {
         return Step::Stay;
     };
-    match preview.launchable() {
-        Ok(request) => Step::Launch(Box::new((options.asked(), request))),
+    let request = match options.request() {
+        Ok(request) => request,
         Err(reason) => {
             options.set_notice(reason);
             interface.screen = Screen::Options;
-            Step::Stay
+            return Step::Stay;
         }
+    };
+    if preview.request.as_ref() == Ok(&request)
+        && let Err(reason) = preview.launchable()
+    {
+        options.set_notice(reason);
+        interface.screen = Screen::Options;
+        return Step::Stay;
     }
+    Step::Launch(Box::new((options.asked(), request)))
 }
 
 /// Handles one key on Run Options via the screen's legacy handler.
@@ -157,5 +165,96 @@ pub(super) fn handle_key(
         }
         OptionsEffect::Launch => launch_options(interface, preview),
         OptionsEffect::Login(id) => Step::Login(id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::agents::AgentRoute;
+    use crate::tui::home::{HomeData, HomeModel};
+    use crate::tui::run::appearance::UiOptions;
+    use crate::tui::run::host::Surroundings;
+    use chrono::Utc;
+    use std::path::{Path, PathBuf};
+    use toly_core::{AccountConfig, AccountStatus, ProviderKind, SelectionPolicy};
+    use toly_store::AppConfig;
+
+    #[test]
+    fn ctrl_g_and_run_validate_and_preserve_current_preflight_request() {
+        let accounts = vec![AccountConfig::new(
+            "claude-work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        )];
+        let statuses: Vec<AccountStatus> = Vec::new();
+        let data = crate::tui::accounts::AccountsData {
+            accounts: &accounts,
+            statuses: &statuses,
+            now: Utc::now(),
+        };
+        let routes = vec![AgentRoute {
+            target: AgentTarget::Provider(ProviderKind::Claude),
+            selection: Err("no measured quota".to_owned()),
+        }];
+        let surroundings = Surroundings {
+            state_file: Path::new("state.json"),
+            project: ".".to_owned(),
+            default_policy: SelectionPolicy::MostQuota.as_str().to_owned(),
+            chains: Vec::new(),
+            update: None,
+        };
+        let model = HomeModel::new(HomeData {
+            accounts: &accounts,
+            statuses: &statuses,
+            routes: &routes,
+            now: Utc::now(),
+            probed: None,
+            update: None,
+        });
+        let options = UiOptions::resolve(&AppConfig::default(), |_| None);
+        let mut interface = Interface::new(options, PathBuf::from("."));
+        let profile = |_: &AccountConfig| String::new();
+        let stale_preview = Preview {
+            request: Ok(AgentTarget::Provider(ProviderKind::Claude).request(false)),
+            plan: Err("no measured quota".to_owned()),
+        };
+        let shown = Shown {
+            surroundings: &surroundings,
+            routes: &routes,
+            preview: Some(&stale_preview),
+            model: &model,
+            data,
+            probed: None,
+            profile: &profile,
+        };
+
+        open(&mut interface, OptionsStart::Recommended, shown);
+        // Move to RequireQuota and toggle it on, then press Ctrl+G while stale preview had Err.
+        for _ in 0..5 {
+            assert_eq!(
+                handle_key(&mut interface, KeyCode::Down, KeyModifiers::NONE, shown),
+                Step::Stay
+            );
+        }
+        assert_eq!(
+            handle_key(
+                &mut interface,
+                KeyCode::Char(' '),
+                KeyModifiers::NONE,
+                shown
+            ),
+            Step::Stay
+        );
+        let step = handle_key(
+            &mut interface,
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+            shown,
+        );
+        match step {
+            Step::Launch(boxed) => assert!(boxed.1.require_quota, "must preserve preflight"),
+            other => panic!("expected Step::Launch, got {other:?}"),
+        }
     }
 }
