@@ -207,10 +207,7 @@ fn wide_preview_has_no_focus() {
                         frame,
                         preview,
                         Some("Account summary"),
-                        &[
-                            Line::raw("Provider: Claude"),
-                            Line::raw("Quota: 62% left"),
-                        ],
+                        &[Line::raw("Provider: Claude"), Line::raw("Quota: 62% left")],
                         &theme,
                     );
                 }
@@ -323,49 +320,48 @@ fn responsive_shell_split_and_no_color_accept() {
         footer: FooterBehavior::Responsive { content_rows: 5 },
     };
 
-    let render_body =
-        |frame: &mut ratatui::Frame<'_>, regions: ShellRegions, theme: &Theme| {
-            let width = usize::from(regions.primary.width);
-            let lines = vec![
-                action_line(
-                    theme,
-                    true,
-                    &format!(
-                        "Run claude-work, {}  {}",
-                        health_label(AccountHealth::Ready),
-                        ready_reading.text()
-                    ),
-                    width,
+    let render_body = |frame: &mut ratatui::Frame<'_>, regions: ShellRegions, theme: &Theme| {
+        let width = usize::from(regions.primary.width);
+        let lines = vec![
+            action_line(
+                theme,
+                true,
+                &format!(
+                    "Run claude-work, {}  {}",
+                    health_label(AccountHealth::Ready),
+                    ready_reading.text()
                 ),
-                action_line(
-                    theme,
-                    false,
-                    &format!(
-                        "Run codex-new, {}  {}",
-                        health_label(AccountHealth::Unknown),
-                        unknown_reading.text()
-                    ),
-                    width,
+                width,
+            ),
+            action_line(
+                theme,
+                false,
+                &format!(
+                    "Run codex-new, {}  {}",
+                    health_label(AccountHealth::Unknown),
+                    unknown_reading.text()
                 ),
-                group_gap(),
-                action_line(theme, false, "Options", width),
-                action_line(theme, false, "Accounts", width),
-            ];
-            frame.render_widget(Paragraph::new(lines), regions.primary);
-            if let Some(preview) = regions.preview {
-                render_passive_track(
-                    frame,
-                    preview,
-                    Some("Selected candidate"),
-                    &[
-                        Line::raw("Account: claude-work (Claude)"),
-                        Line::raw(format!("5h window: {}", ready_reading.text())),
-                        Line::raw(format!("Fallback: {}", unknown_reading.text())),
-                    ],
-                    theme,
-                );
-            }
-        };
+                width,
+            ),
+            group_gap(),
+            action_line(theme, false, "Options", width),
+            action_line(theme, false, "Accounts", width),
+        ];
+        frame.render_widget(Paragraph::new(lines), regions.primary);
+        if let Some(preview) = regions.preview {
+            render_passive_track(
+                frame,
+                preview,
+                Some("Selected candidate"),
+                &[
+                    Line::raw("Account: claude-work (Claude)"),
+                    Line::raw(format!("5h window: {}", ready_reading.text())),
+                    Line::raw(format!("Fallback: {}", unknown_reading.text())),
+                ],
+                theme,
+            );
+        }
+    };
 
     let mono_theme = Theme::with_capability(ThemeSetting::Dark, ColorCapability::Monochrome, false);
     for (w, h, expect_split) in [(80u16, 24u16, false), (128, 38, true)] {

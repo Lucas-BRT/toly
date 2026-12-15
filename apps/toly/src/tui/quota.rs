@@ -617,7 +617,6 @@ mod tests {
 
     #[test]
     fn health_labels_cover_all_states() {
-
         assert_eq!(health_label(AccountHealth::Ready), "Ready");
         assert_eq!(health_label(AccountHealth::Partial), "Partial");
         assert_eq!(health_label(AccountHealth::Unknown), "Unknown");
