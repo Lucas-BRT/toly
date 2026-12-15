@@ -2,13 +2,15 @@
 
 use super::HomeState;
 use super::herd::LaunchSprite;
-use super::model::{Action, Entry, HomeModel, LaunchDecision};
+use super::model::{Action, Entry, HomeModel, LaunchDecision, provider_display_name};
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    ShellHints, ShellSpec, ShellSplit, ShellStatus, action_line, action_prefix, display_width,
-    draws_armadillos, fit_cells, fit_path_cells, group_gap, render_shell, truncate_project_line,
-    wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellSpec, ShellSplit,
+    ShellStatus, SpanningBands, TrackOrder, action_line, action_prefix, display_width,
+    draws_armadillos, fit_cells, fit_path_cells, group_gap, render_responsive_shell, render_shell,
+    truncate_project_line, wrap_cells,
 };
+use chrono::Local;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -19,8 +21,8 @@ use toly_mascot::{ColorMode, MAIN_COLUMNS, Mascot, SPRITE_ROWS};
 
 /// Blank columns separating Launch text from the right-side mascot.
 const MASCOT_GUTTER: usize = 2;
-/// Minimum text column width before keeping the right-side mascot.
-const MIN_DECISION_TEXT_WIDTH: usize = 30;
+/// Minimum headline width reserved beside the compact H-art pose.
+const MIN_HERO_TEXT_WIDTH: usize = 24;
 /// Minimum rows needed before drawing top/bottom scroll indicators.
 const MIN_INDICATOR_ROWS: usize = 3;
 /// Width of the label column in Menu search results.
@@ -102,7 +104,7 @@ impl HomeFrame<'_> {
             None
         };
 
-        let spec = ShellSpec {
+        let responsive = ResponsiveShellSpec {
             title: "Toly / Launch",
             title_right: None,
             context: &context,
@@ -115,25 +117,340 @@ impl HomeFrame<'_> {
                 override_mode: None,
             },
             status,
-            split: ShellSplit::SingleColumn,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive {
+                content_rows: self.content_rows(area),
+            },
         };
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
+        let Some(regions) = render_responsive_shell(frame, area, &responsive, self.theme) else {
             return;
         };
-
-        let decision_rows = self.render_launch_decision(frame, regions.primary, &folder);
-        let gap_after_decision = u16::from(regions.primary.height > decision_rows);
-        let actions_y = regions.primary.y + decision_rows + gap_after_decision;
-        let actions_h = regions.primary.bottom().saturating_sub(actions_y);
-        if actions_h > 0 {
-            let actions_rect = Rect::new(
-                regions.primary.x,
-                actions_y,
-                regions.primary.width,
-                actions_h,
-            );
-            self.render_launch_actions(frame, actions_rect, &folder);
+        self.state
+            .account_panel_available
+            .set(regions.preview.is_some());
+        if let Some(accounts) = regions.preview {
+            self.render_launch_primary(frame, regions.primary, &folder, true);
+            self.render_account_panel(frame, accounts);
+        } else {
+            self.render_launch_primary(frame, regions.primary, &folder, false);
         }
+    }
+
+    fn render_launch_primary(
+        &self,
+        frame: &mut Frame<'_>,
+        primary: Rect,
+        folder: &str,
+        show_quota_table: bool,
+    ) {
+        let decision_rows = self.render_launch_decision(frame, primary, folder, show_quota_table);
+        let gap_after_decision = u16::from(primary.height > decision_rows);
+        let actions_y = primary.y + decision_rows + gap_after_decision;
+        let quota_lines = if show_quota_table {
+            self.recommended_quota_lines()
+        } else {
+            Vec::new()
+        };
+        let quota_h = u16::try_from(quota_lines.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(1);
+        let actions_h = u16::try_from(self.action_line_count())
+            .unwrap_or(u16::MAX)
+            .min(primary.bottom().saturating_sub(actions_y));
+        if actions_h > 0 {
+            self.render_launch_actions(
+                frame,
+                Rect::new(primary.x, actions_y, primary.width, actions_h),
+                folder,
+            );
+        }
+        if quota_h > 1 && actions_y + actions_h < primary.bottom() {
+            let heading = Line::styled(
+                "Recommended account quota",
+                self.theme
+                    .role(ThemeRole::Heading)
+                    .add_modifier(Modifier::BOLD),
+            );
+            let mut lines = vec![heading];
+            lines.extend(quota_lines);
+            frame.render_widget(
+                Paragraph::new(lines),
+                Rect::new(primary.x, actions_y + actions_h, primary.width, quota_h),
+            );
+        }
+    }
+
+    fn action_line_count(&self) -> usize {
+        let mut count = self.model.launch_rows.len();
+        let mut previous = None;
+        for entry in &self.model.launch_rows {
+            if previous.is_some_and(|section| section != entry.section) {
+                count += 1;
+            }
+            previous = Some(entry.section);
+        }
+        count
+    }
+
+    fn content_rows(&self, area: Rect) -> u16 {
+        let inner_width = area.width.saturating_sub(4);
+        let track_width = inner_width.saturating_sub(4);
+        let narrow_width = usize::from(track_width * 40 / 100);
+        let wide_width = usize::from(
+            track_width.saturating_sub(u16::try_from(narrow_width).unwrap_or(u16::MAX)),
+        );
+        let panel_rows = self.account_panel_rows(wide_width);
+        let primary_rows = self.primary_rows(narrow_width);
+        u16::try_from(panel_rows.max(primary_rows))
+            .unwrap_or(u16::MAX)
+            .min(area.height.saturating_sub(4))
+    }
+
+    fn account_panel_rows(&self, width: usize) -> usize {
+        let mut count = 1;
+        for row in &self.model.account_panel {
+            let stale = row
+                .status
+                .as_ref()
+                .is_some_and(|status| status.last_probe_error.is_some());
+            let checked = if stale {
+                format!("{} (stale)", row.checked)
+            } else {
+                row.checked.clone()
+            };
+            let headline = format!(
+                "  {}  {}  {}  {checked}",
+                row.id,
+                provider_display_name(row.provider),
+                crate::tui::quota::health_label(row.health),
+            );
+            count += wrap_cells(&headline, width).len();
+            if let Some(status) = &row.status {
+                if status.windows.is_empty() {
+                    count += 1;
+                } else {
+                    for window in &status.windows {
+                        let label = crate::tui::quota::window_label(Some(row.provider), window);
+                        count +=
+                            wrap_cells(&format!("    {label}  Quota  Reset  {checked}"), width)
+                                .len();
+                    }
+                }
+            } else {
+                count += 1;
+            }
+            if let Some(reason) = &row.repair {
+                count += wrap_cells(&format!("    {reason}"), width).len();
+            }
+        }
+        count
+    }
+
+    fn primary_rows(&self, width: usize) -> usize {
+        let (headline, reason, quota) = match &self.model.decision {
+            LaunchDecision::Primary(primary) => (
+                primary.headline.as_str(),
+                primary.reason_sentence("folder"),
+                Some(primary.quota_text.as_str()),
+            ),
+            LaunchDecision::Repair(repair) => (
+                repair.headline.as_str(),
+                repair.reason.clone(),
+                repair.quota_text.as_deref(),
+            ),
+        };
+        let hero_width = width.saturating_sub(usize::from(MAIN_COLUMNS) + MASCOT_GUTTER);
+        let mascot_rows = usize::from(SPRITE_ROWS);
+        let decision_width =
+            if hero_width >= MIN_HERO_TEXT_WIDTH && display_width(headline) <= hero_width {
+                hero_width
+            } else {
+                width
+            };
+        let mut decision = wrap_cells(headline, decision_width).len()
+            + wrap_cells(&reason, decision_width).len()
+            + 1
+            + quota.map_or(0, |line| wrap_cells(line, decision_width).len());
+        if decision_width == hero_width {
+            decision = decision.max(mascot_rows);
+        }
+        decision + 1 + self.action_line_count() + self.recommended_quota_lines().len() + 1
+    }
+
+    fn recommended_quota_lines(&self) -> Vec<Line<'static>> {
+        let Some(id) = self.model.displayed_account() else {
+            return Vec::new();
+        };
+        let Some(status) = self
+            .model
+            .account_panel
+            .iter()
+            .find(|row| &row.id == id)
+            .and_then(|row| row.status.as_ref())
+        else {
+            return vec![Line::from("Quota unknown · Reset unknown")];
+        };
+        if status.windows.is_empty() {
+            return vec![Line::from("Quota unavailable · Reset unknown")];
+        }
+        status
+            .windows
+            .iter()
+            .map(|window| {
+                let quota = window
+                    .remaining
+                    .filter(|_| !window.has_reset_at(self.model.now))
+                    .map_or_else(
+                        || "unknown".to_owned(),
+                        |percent| {
+                            let value = percent.value();
+                            let filled = usize::from(value) * 5 / 100;
+                            format!(
+                                "[{}{}] {value}% left",
+                                "#".repeat(filled),
+                                ".".repeat(5 - filled)
+                            )
+                        },
+                    );
+                let reset = window.resets_at.map_or_else(
+                    || "Reset unknown".to_owned(),
+                    |at| format!("Resets {}", at.with_timezone(&Local).format("%a %H:%M")),
+                );
+                Line::from(format!(
+                    "{}  {quota}  {reset}",
+                    crate::tui::quota::window_label(None, window)
+                ))
+            })
+            .collect()
+    }
+
+    fn render_account_panel(&self, frame: &mut Frame<'_>, area: Rect) {
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+        let mut lines = vec![Line::from(vec![
+            Span::styled(
+                format!("Accounts ({})", self.model.account_panel.len()),
+                self.theme
+                    .role(ThemeRole::Heading)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(if self.state.account_list_focused {
+                "  Up/Down choose · Tab decision"
+            } else {
+                "  Tab choose account"
+            }),
+        ])];
+        let mut selected_row = 0;
+        for row in &self.model.account_panel {
+            if lines.len() >= usize::from(area.height) {
+                break;
+            }
+            let selected = self.state.account_list_focused
+                && self.state.focused_account.as_ref() == Some(&row.id);
+            if selected {
+                selected_row = lines.len();
+            }
+            lines.extend(self.account_row_lines(row, selected, usize::from(area.width)));
+        }
+        let shown = windowed_lines(lines, selected_row, usize::from(area.height), self.theme);
+        frame.render_widget(Paragraph::new(shown), area);
+    }
+
+    fn account_row_lines(
+        &self,
+        row: &super::model::AccountPanelRow,
+        selected: bool,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        let prefix = if selected { "> " } else { "  " };
+        let stale = row
+            .status
+            .as_ref()
+            .is_some_and(|status| status.last_probe_error.is_some());
+        let health = crate::tui::quota::health_label(row.health);
+        let checked = if stale {
+            format!("{} (stale)", row.checked)
+        } else {
+            row.checked.clone()
+        };
+        let headline = format!(
+            "{prefix}{}  {}  {health}  {checked}",
+            row.id,
+            provider_display_name(row.provider),
+        );
+        let headline_role = if selected {
+            ThemeRole::Action
+        } else {
+            ThemeRole::Ink
+        };
+        lines.extend(
+            wrap_cells(&headline, width)
+                .into_iter()
+                .map(|part| Line::styled(part, self.theme.role(headline_role))),
+        );
+        if let Some(status) = &row.status {
+            for window in &status.windows {
+                lines.extend(self.window_lines(row, window, &checked, width));
+            }
+        }
+        if row
+            .status
+            .as_ref()
+            .is_none_or(|status| status.windows.is_empty())
+        {
+            lines.push(Line::styled(
+                "    Quota unavailable · Reset unknown",
+                self.theme.role(ThemeRole::Supporting),
+            ));
+        }
+        if let Some(reason) = &row.repair {
+            lines.extend(
+                wrap_cells(&format!("    {reason}"), width)
+                    .into_iter()
+                    .map(|part| Line::styled(part, self.theme.role(ThemeRole::Attention))),
+            );
+        }
+        lines
+    }
+
+    fn window_lines(
+        &self,
+        row: &super::model::AccountPanelRow,
+        window: &toly_core::QuotaWindow,
+        checked: &str,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let remaining = window
+            .remaining
+            .filter(|_| !window.has_reset_at(self.model.now));
+        let quota = remaining.map_or_else(
+            || "Quota unknown".to_owned(),
+            |percent| {
+                let value = percent.value();
+                let filled = usize::from(value) * 5 / 100;
+                format!(
+                    "[{}{}] {value}% left",
+                    "#".repeat(filled),
+                    ".".repeat(5 - filled)
+                )
+            },
+        );
+        let reset = if window.has_reset_at(self.model.now) {
+            "reset expected · unverified".to_owned()
+        } else {
+            window.resets_at.map_or_else(
+                || "Reset unknown".to_owned(),
+                |at| format!("Resets {}", at.with_timezone(&Local).format("%a %H:%M")),
+            )
+        };
+        let label = crate::tui::quota::window_label(Some(row.provider), window);
+        wrap_cells(&format!("    {label}  {quota}  {reset}  {checked}"), width)
+            .into_iter()
+            .map(|part| Line::styled(part, self.theme.role(ThemeRole::Supporting)))
+            .collect()
     }
 
     fn launch_secondary_hints(&self) -> Vec<(&'static str, &'static str)> {
@@ -158,7 +475,13 @@ impl HomeFrame<'_> {
         secondary
     }
 
-    fn render_launch_decision(&self, frame: &mut Frame<'_>, primary: Rect, folder: &str) -> u16 {
+    fn render_launch_decision(
+        &self,
+        frame: &mut Frame<'_>,
+        primary: Rect,
+        folder: &str,
+        allow_mascot: bool,
+    ) -> u16 {
         let max_w = usize::from(primary.width);
         let (headline, reason, quota_line) = match &self.model.decision {
             LaunchDecision::Primary(p) => (
@@ -175,12 +498,12 @@ impl HomeFrame<'_> {
 
         let text_with_mascot = max_w.saturating_sub(usize::from(MAIN_COLUMNS) + MASCOT_GUTTER);
         let sprite = self.sprite();
-        let show_mascot = sprite.is_some()
+        let show_mascot = allow_mascot
+            && sprite.is_some()
             && draws_armadillos(self.effective_mascot())
             && primary.height >= SPRITE_ROWS
-            && text_with_mascot >= MIN_DECISION_TEXT_WIDTH
-            && display_width(&headline) <= text_with_mascot
-            && display_width(&reason) <= text_with_mascot;
+            && text_with_mascot >= MIN_HERO_TEXT_WIDTH
+            && display_width(&headline) <= text_with_mascot;
 
         let decision_w = if show_mascot { text_with_mascot } else { max_w };
         if show_mascot && let Some(sprite) = sprite {
