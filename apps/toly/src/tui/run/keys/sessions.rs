@@ -265,4 +265,29 @@ mod tests {
         );
         assert_eq!(req.args, vec!["--print".to_owned()]);
     }
+
+    #[test]
+    fn p_and_u_open_filter_modals_with_modal_capture_mode() {
+        let mut interface = test_interface();
+
+        // `p` opens Provider filter picker in Modal capture mode (digits/`q`/`/` blocked).
+        assert_eq!(send_key(&mut interface, KeyCode::Char('p')), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+        assert_eq!(send_key(&mut interface, KeyCode::Char('1')), Step::Stay);
+        assert_eq!(interface.screen, Screen::Sessions);
+        assert_eq!(send_key(&mut interface, KeyCode::Down), Step::Stay);
+        assert_eq!(
+            send_key(&mut interface, KeyCode::Enter),
+            Step::LoadSessions
+        );
+        assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+        assert_eq!(interface.sessions.filter().provider, Some(ProviderKind::Agy));
+
+        // `u` opens Account filter picker in Modal capture mode; Esc cancels cleanly.
+        assert_eq!(send_key(&mut interface, KeyCode::Char('u')), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+        assert_eq!(send_key(&mut interface, KeyCode::Esc), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+        assert_eq!(interface.sessions.filter().account, None);
+    }
 }

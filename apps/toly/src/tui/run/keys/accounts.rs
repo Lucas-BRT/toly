@@ -200,7 +200,7 @@ mod tests {
     use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
     use crossterm::event::{KeyCode, KeyModifiers};
     use std::time::Duration;
-    use toly_core::{AccountConfig, AccountId, ResumeMode};
+    use toly_core::{AccountConfig, AccountId};
     use toly_store::AppConfig;
 
     #[test]
@@ -259,19 +259,36 @@ mod tests {
         iface.accounts.open(Some(target_id.clone()));
         iface.accounts_selected = Some(target_id.clone());
 
-        // Continue last in this folder -> Step::Launch with ResumeMode::Last on claude-work.
-        for _ in 0..5 {
-            iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
-        }
+        // Tab cycles detail sections instead of linear Down because hints include `Tab Section`.
+        let hints = iface.action_hints(shown);
+        assert!(
+            hints.iter().any(|h| h.key == "Tab" && h.label == "Section"),
+            "Account detail hints must expose `Tab Section`: {hints:?}"
+        );
+        assert_eq!(iface.accounts.active_detail_tab(), crate::tui::accounts::DetailTab::Quota);
+        iface.on_key(KeyCode::Tab, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(iface.accounts.active_detail_tab(), crate::tui::accounts::DetailTab::Sessions);
+
+        // Inside Sessions tab, Down -> Enter opens Screen::Sessions scoped to claude-work.
+        iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+        let sess_step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(sess_step, Step::LoadSessions);
+        assert_eq!(iface.screen, Screen::Sessions);
+        assert_eq!(iface.sessions.filter().account.as_ref(), Some(&target_id));
+
+        // Return to Account detail and verify Right/Left moves to Account actions (`Run on claude-work`).
+        iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(iface.screen, Screen::Accounts);
+        iface.accounts.open(Some(target_id.clone()));
+        iface.on_key(KeyCode::Right, KeyModifiers::NONE, shown, Duration::ZERO);
         let step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
         assert!(
             matches!(
                 step,
                 Step::Launch(ref box_req)
                     if box_req.1.account.as_ref() == Some(&target_id)
-                    && box_req.1.resume == Some(ResumeMode::Last)
             ),
-            "expected scoped ResumeLast Launch on {target_id}, got {step:?}"
+            "expected scoped Launch on {target_id}, got {step:?}"
         );
 
         // Options ('o') opens Run Options scoped to claude-work.
@@ -286,15 +303,16 @@ mod tests {
         iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
         assert_eq!(iface.screen, Screen::Accounts);
 
-        // Sessions row -> opens Screen::Sessions scoped to claude-work.
-        iface.accounts.open(Some(target_id.clone()));
-        iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
-        let sess_step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
-        assert_eq!(sess_step, Step::LoadSessions);
-        assert_eq!(iface.screen, Screen::Sessions);
-        assert_eq!(iface.sessions.filter().account.as_ref(), Some(&target_id));
+        // Left returns from Account actions back to left column.
+        iface.on_key(KeyCode::Left, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert!(
+            iface
+                .action_hints(shown)
+                .iter()
+                .any(|h| h.key == "Enter" && h.label == "Open")
+        );
 
-        // Return to Accounts and verify rendering at 80x24 and 128x38 under NO_COLOR.
+        // Return to Accounts list and verify rendering at 80x24 and 128x38 under NO_COLOR.
         iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
         assert_eq!(iface.screen, Screen::Accounts);
         for viewport in Viewport::ALL {

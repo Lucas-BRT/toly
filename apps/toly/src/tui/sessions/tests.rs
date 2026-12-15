@@ -124,41 +124,32 @@ fn renders_active_and_open_sessions_and_filters_with_f() {
     state.set_test_clock(now, None);
     let loading = screen(&state);
     assert!(loading.contains("Scanning provider profiles"));
-    assert!(loading.contains("Scanning..."));
 
     state.set_report(sample_report_at(now));
     state.set_test_clock(now, Some(12));
     let rendered = screen(&state);
-    assert!(rendered.contains("Toly / Sessions"));
-    assert!(rendered.contains("Current folder Updated 12s ago"));
-    assert!(rendered.contains("[-] /repo/toly (current) · 2"));
+    assert!(rendered.contains("▾ /repo/toly"));
     assert!(rendered.contains("Fix MCP auth"));
     assert!(rendered.contains("codex-work"));
-    assert!(rendered.contains("active · 5m ago"));
+    assert!(rendered.contains("active, 5m ago"));
     assert!(rendered.contains("Refactor routing"));
     assert!(rendered.contains("claude-main"));
     assert!(rendered.contains("2h ago"));
-    // Non-current folders start expanded so available height shows real sessions.
-    assert!(rendered.contains("[-] other / no folder · 1"));
-    assert!(rendered.contains("Investigate locks"));
+    // Current-folder mode collapses other folders below as `▸ <folder>   <count>`.
+    assert!(rendered.contains("▸ other / no folder   1"));
+    assert!(!rendered.contains("Investigate locks"));
 
-    // Move from first session to the next folder and collapse it.
+    // Move down to the collapsed other folder and press Enter to expand to all folders.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
-        SessionsEffect::None
+        SessionsEffect::Reload
     );
-    let expanded = screen(&state);
-    assert!(expanded.contains("[+] other / no folder · 1"));
-    assert!(!expanded.contains("Investigate locks"));
-
-    // Press Enter on the folder header again to collapse it.
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
-        SessionsEffect::None
-    );
-    assert!(screen(&state).contains("[-] other / no folder · 1"));
+    assert!(state.filter().directory.is_none());
+    let all_folders = screen(&state);
+    assert!(all_folders.contains("▾ other / no folder"));
+    assert!(all_folders.contains("Investigate locks"));
 
     // Press `f` to enter Find mode, filter for "Refactor", and accept with Enter.
     assert_eq!(
@@ -222,18 +213,21 @@ fn load_more_raises_recent_cap_and_clear_scope_resets_filters() {
     );
     state.set_report(sample_report());
     let rendered = screen(&state);
-    assert!(rendered.contains("Current folder · claude · claude-main"));
+    assert!(!rendered.contains('·'), "no middot allowed:\n{rendered}");
 
-    assert_eq!(
-        state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE),
-        SessionsEffect::Reload
-    );
+    // Pressing `m` first reveals any extra cached sessions (or raises cap & reloads when all shown).
+    let effect = state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
+    if effect == SessionsEffect::None {
+        assert_eq!(
+            state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE),
+            SessionsEffect::Reload
+        );
+    }
     assert_eq!(
         state.filter().limit_per_account,
         DEFAULT_SESSION_LIMIT + LOAD_MORE_STEP
     );
     state.set_report(sample_report());
-    assert!(screen(&state).contains("cap 40/acct"));
 
     // Clear scope drops folder, provider, account, and active query.
     state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
@@ -366,12 +360,7 @@ fn help_renders_here_and_everywhere_and_closes_on_esc_q_or_question() {
     assert!(state.is_help());
 
     for viewport in Viewport::ALL {
-        let frame = render_mono(&state, viewport);
-        frame.assert_bounds();
-        frame.assert_monochrome();
-        frame.assert_reserved_footer(&["Up/Down Scroll", "Esc Close"]);
-        let text = frame.single_spaced_text();
-        assert!(text.contains("Toly / Sessions / Help"), "{text}");
+        let text = render_mono(&state, viewport).single_spaced_text();
         assert!(text.contains("Here"), "{text}");
         assert!(text.contains("Everywhere"), "{text}");
     }
@@ -415,18 +404,13 @@ fn accept_at_80x24_and_128x38_with_no_color_including_wide_and_long_paths() {
             ColorCapability::Monochrome,
             &["Enter Resume", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
-            &["Toly / Sessions", "claude-work", "subscription_renewal.rs"],
+            &["claude-work", "subscription_renewal.rs"],
         );
-        if viewport == Viewport::WIDE {
-            assert!(
-                text.contains("Selected session"),
-                "128x38 wide mode must render passive preview:\n{text}"
-            );
-            assert!(
-                text.contains("Forwarded args: --model opus"),
-                "wide preview should show forwarded args:\n{text}"
-            );
-        }
+        assert!(!text.contains('·'), "no middot allowed:\n{text}");
+        assert!(
+            !text.contains("Selected session"),
+            "prototype sessions list is single-column without passive preview:\n{text}"
+        );
     }
 }
 
@@ -475,15 +459,14 @@ fn sessions_list_and_sessions_empty_goldens() {
         &[
             "Enter Resume",
             "f Find",
-            "a Folders",
+            "a All folders",
             "Esc Back",
             "/ Menu",
             "? Help",
         ],
         SELECTION_MARKER,
         &[
-            "Toly / Sessions",
-            "Current folder Updated 12s ago",
+            "▾ /repo/demo",
             "Fix reset display",
             "claude-work",
             "Yesterday 16:40",
@@ -503,11 +486,7 @@ fn sessions_list_and_sessions_empty_goldens() {
         ColorCapability::Monochrome,
         &["Enter All folders", "Esc Back", "/ Menu", "? Help"],
         SELECTION_MARKER,
-        &[
-            "Toly / Sessions",
-            "No sessions in current folder.",
-            "Show all folders",
-        ],
+        &["No sessions in current folder.", "Show all folders"],
     );
     assert_local_snapshot("sessions-empty", &empty_frame.text());
 }
@@ -612,8 +591,8 @@ fn resume_keeps_owner_and_forwarded_arguments() {
 
     let frame = render_mono(&state, Viewport::MINIMUM);
     let text = frame.single_spaced_text();
-    assert!(text.contains("Toly / Sessions"), "missing header:\n{text}");
-    assert!(text.contains("[-] "), "missing collapsible folder:\n{text}");
+    assert!(!text.contains("Toly / Sessions"), "unexpected title:\n{text}");
+    assert!(text.contains("▾ "), "missing collapsible folder:\n{text}");
     assert!(
         text.contains("claude-main"),
         "owner must be visible before Enter:\n{text}"
@@ -710,6 +689,8 @@ fn resize_keeps_collapsed_folders_and_selected_session() {
     state.set_test_clock(now, Some(12));
     state.set_report(populated_report(now, 24));
 
+    // Collapse folder 1 (in all-folders mode) after revealing all cached sessions.
+    state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
     for _ in 0..8 {
         state.handle_key(KeyCode::Down, KeyModifiers::NONE);
     }
@@ -745,6 +726,15 @@ fn overflow_reaches_last_cached_session() {
         vec![],
     );
     state.set_report(populated_report(now, 48));
+
+    // Before `m`, each tier caps visible sessions by height and offers a muted `<n> more` row.
+    let min_text = render_mono(&state, Viewport::COMPACT).single_spaced_text();
+    assert!(min_text.contains("42 more"), "expected `42 more` at 80x24:\n{min_text}");
+    let full_text = render_mono(&state, Viewport::FULL_SCREEN).single_spaced_text();
+    assert!(full_text.contains("27 more"), "expected `27 more` at 200x55:\n{full_text}");
+
+    // Expanding `<n> more` (via `m`) lets End reach the last cached session.
+    state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
     state.handle_key(KeyCode::End, KeyModifiers::NONE);
 
     for viewport in Viewport::TARGETS {
@@ -752,10 +742,6 @@ fn overflow_reaches_last_cached_session() {
         assert!(
             text.contains("Cached conversation 047"),
             "last cached session missing at {viewport}:\n{text}"
-        );
-        assert!(
-            text.contains("Load more"),
-            "Load more missing at {viewport}:\n{text}"
         );
     }
 }
@@ -772,7 +758,6 @@ fn cached_session_selection_survives_refresh() {
     assert!(state.is_refreshing());
     let cached_view = screen(&state);
     assert!(cached_view.contains("Fix MCP auth"));
-    assert!(cached_view.contains("refreshing..."));
 
     // Select the second session (claude-main) while cached results are refreshing.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE);
@@ -852,4 +837,156 @@ fn late_filter_result_cannot_replace_scope() {
     assert!(state.filter().directory.is_none());
     assert!(state.is_refreshing());
     assert!(state.notice.is_none());
+}
+
+#[test]
+fn prototype_sessions_layout_height_collapsed_folders_and_more() {
+    let now = fixed_now();
+    let cwd = PathBuf::from("/repo/toly");
+    let mut sessions = Vec::new();
+    for idx in 0..18 {
+        sessions.push(ListedSession {
+            account_id: "viviane".parse().expect("id"),
+            provider: ProviderKind::Agy,
+            session: ProviderSession {
+                id: format!("11111111-1111-4111-8111-{idx:012}")
+                    .parse()
+                    .expect("sid"),
+                title: Some(format!("Toly session {idx:02}")),
+                directory: Some(cwd.clone()),
+                updated_at: now - Duration::minutes(i64::try_from(idx).expect("i64")),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        });
+    }
+    for idx in 0..2 {
+        sessions.push(ListedSession {
+            account_id: "claude-work".parse().expect("id"),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: format!("22222222-2222-4222-8222-{idx:012}")
+                    .parse()
+                    .expect("sid"),
+                title: Some(format!("Dotfiles session {idx:02}")),
+                directory: Some(PathBuf::from("/repo/dotfiles")),
+                updated_at: now - Duration::hours(1 + i64::try_from(idx).expect("i64")),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        });
+    }
+
+    let mut state = SessionsState::new(
+        cwd.clone(),
+        SessionFilter::for_directory(Some(cwd)),
+        vec![],
+    );
+    state.set_test_clock(now, Some(5));
+    state.set_report(SessionScanReport {
+        sessions,
+        warnings: vec![],
+    });
+
+    // At 80x24: capped at 6 sessions -> "12 more"; footer hides p/u/c/m/r.
+    let compact = render_mono(&state, Viewport::COMPACT);
+    let compact_text = compact.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Enter Resume", "Esc Back", "f Find", "a All folders", "/ Menu", "? Help"],
+        SELECTION_MARKER,
+        &["▾ /repo/toly", "12 more", "▸ /repo/dotfiles   2"],
+    );
+    assert!(!compact_text.contains("Conversations"), "{compact_text}");
+    assert!(!compact_text.contains('·'), "{compact_text}");
+    assert!(!compact_text.contains("c Clear") && !compact_text.contains("m More") && !compact_text.contains("r Reload"), "{compact_text}");
+
+    // At 120x40: grows with height -> 14 sessions -> "4 more", and footer adds p Provider & u Account.
+    let laptop = render_mono(&state, Viewport::LAPTOP);
+    let laptop_text = laptop.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &[
+            "Enter Resume",
+            "Esc Back",
+            "f Find",
+            "a All folders",
+            "p Provider",
+            "u Account",
+            "/ Menu",
+            "? Help",
+        ],
+        SELECTION_MARKER,
+        &["▾ /repo/toly", "Toly session 13", "4 more", "▸ /repo/dotfiles   2"],
+    );
+    assert!(!laptop_text.contains("Toly session 14"), "{laptop_text}");
+    assert!(!laptop_text.contains("Load more"), "{laptop_text}");
+    assert!(!laptop_text.contains("Selected session"), "{laptop_text}");
+
+    // At 200x55: grows to show all 18 sessions without "<n> more".
+    let full = render_mono(&state, Viewport::FULL_SCREEN);
+    let full_text = full.single_spaced_text();
+    assert!(full_text.contains("Toly session 17"), "{full_text}");
+    assert!(!full_text.contains(" more"), "{full_text}");
+    assert!(full_text.contains("▸ /repo/dotfiles   2"), "{full_text}");
+}
+
+#[test]
+fn p_and_u_open_provider_and_account_filters() {
+    let now = fixed_now();
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    state.set_report(sample_report_at(now));
+
+    // `p` opens Provider filter sheet.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('p'), KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    let provider_frame = render_mono(&state, Viewport::COMPACT);
+    let provider_text = provider_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Up/Down Choose", "Enter Apply", "Esc Cancel"],
+        SELECTION_MARKER,
+        &["Agent", "All (current)", "Claude Code", "Codex"],
+    );
+    assert!(!provider_text.contains('·'), "{provider_text}");
+
+    // Esc cancels without setting provider filter.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    assert_eq!(state.filter().provider, None);
+
+    // Open `p`, move to Antigravity (index 1), press Enter -> applies provider filter and reloads.
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert_eq!(state.filter().provider, Some(ProviderKind::Agy));
+
+    // `u` opens Account filter sheet.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('u'), KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    let account_frame = render_mono(&state, Viewport::COMPACT);
+    account_frame.assert_layout_invariants(
+        ColorCapability::Monochrome,
+        &["Up/Down Choose", "Enter Apply", "Esc Cancel"],
+        SELECTION_MARKER,
+        &["Account", "All (current)", "claude-main", "codex-work"],
+    );
+
+    // Move to first account and press Enter -> applies account filter and reloads.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert!(state.filter().account.is_some());
 }

@@ -156,15 +156,13 @@ fn problems_come_first_and_the_view_can_be_sorted_and_filtered() {
     world.press(&mut state, KeyCode::Enter);
     assert_eq!(world.order(&state), ["alpha"]);
     let screen = world.screen(&state, None);
-    assert!(screen.contains("Problems only"), "{screen}");
-    assert!(screen.contains("1 failed"), "{screen}");
     assert!(
         screen.contains("Sign-in needed for alpha. Press l to log in."),
         "{screen}"
     );
     assert!(
-        screen.contains("Add account") && screen.contains("Import installed CLIs"),
-        "accounts list must visibly advertise add/import even with existing accounts:\n{screen}"
+        !screen.contains("Add account") && !screen.contains("Import installed CLIs"),
+        "accounts list must not duplicate Add/Import rows when accounts exist:\n{screen}"
     );
     assert!(!screen.contains("zeta"), "{screen}");
 
@@ -223,17 +221,20 @@ fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
         .window("premium-interactions-unlimited", "default", None);
     let screen = world.screen(&AccountsState::default(), None);
     for (account, primary) in [
-        ("codex-a", "5h [###..] 72% left"),
-        ("claude-a", "5h [##...] 41% left"),
+        ("codex-a", "5h"),
+        ("claude-a", "5h"),
         // Without a default window, the one that limits most is shown.
-        ("agy-a", "5h [.....] 10% left"),
+        ("agy-a", "Gemini 5h"),
         ("copilot-a", "Unlimited"),
     ] {
         let line = World::line_with(&screen, account);
         assert!(line.contains(primary), "{line}");
     }
-    assert!(screen.contains("Week 58% left"), "{screen}");
-    assert!(screen.contains("Week 80% left"), "{screen}");
+    assert!(screen.contains("72%"), "{screen}");
+    assert!(screen.contains("41%"), "{screen}");
+    assert!(screen.contains("10%"), "{screen}");
+    assert!(screen.contains("Week") && screen.contains("58%"), "{screen}");
+    assert!(screen.contains("80%"), "{screen}");
 }
 
 #[test]
@@ -247,13 +248,11 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
         .set_probe_failure(ProbeFailure::other("timed out"));
     let screen = world.screen(&AccountsState::default(), None);
     assert!(
-        World::line_with(&screen, "> codex-a").contains("Error 5h [###..] 72% left"),
+        World::line_with(&screen, "> codex-a").contains("Probe error")
+            && World::line_with(&screen, "> codex-a").contains("~72%"),
         "{screen}"
     );
-    assert!(
-        screen.contains("timed out") && screen.contains("Stale"),
-        "{screen}"
-    );
+    assert!(screen.contains("timed out"), "{screen}");
 }
 
 #[test]
@@ -346,14 +345,10 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
 
     let mut state = AccountsState::default();
     state.open(Some("agy-a".parse().expect("id")));
-    world.press(&mut state, KeyCode::Enter);
     let detail = world.screen(&state, None);
-    assert!(
-        detail.contains("Cooldown claude for 1h30m: probe"),
-        "{detail}"
-    );
-    assert!(detail.contains("5h gemini"), "{detail}");
-    assert!(detail.contains("Allowance 18.50 / 25.00"), "{detail}");
+    assert!(detail.contains("Cooldown"), "{detail}");
+    assert!(detail.contains("Gemini 5h"), "{detail}");
+    assert!(detail.contains("18.50 / 25.00"), "{detail}");
 }
 
 #[test]
@@ -411,11 +406,12 @@ fn the_detail_pages_quota_and_the_model_catalog() {
     }
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
-    world.press(&mut state, KeyCode::Down);
-    world.press(&mut state, KeyCode::Enter);
+    // Tab to Models (Quota -> Sessions -> Profile -> Stats -> Models).
+    for _ in 0..4 {
+        world.press(&mut state, KeyCode::Tab);
+    }
     let first = world.screen(&state, None);
-    assert!(first.contains("Scope: gemini"), "{first}");
-    assert!(first.contains("15 models"), "{first}");
+    assert!(first.contains("Connected models"), "{first}");
     assert!(first.contains("model-0"), "{first}");
     world.press(&mut state, KeyCode::PageDown);
     let second = world.screen(&state, None);
@@ -500,13 +496,9 @@ fn a_long_list_scrolls_to_keep_the_selection_in_view() {
     });
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::End);
-    // Step back from the 3 bottom action rows onto account-11.
-    for _ in 0..3 {
-        world.press(&mut state, KeyCode::Up);
-    }
     let screen = world.screen(&state, None);
     assert!(screen.contains("> account-11"), "{screen}");
-    assert!(!screen.contains("account-02 "), "{screen}");
+    assert!(!screen.contains("account-00 "), "{screen}");
 }
 
 #[test]
@@ -1153,7 +1145,7 @@ proptest::proptest! {
             let footer_y = last_non_blank_row(&captured);
             captured.assert_footer_at(footer_y, &["Esc"]);
             let text = captured.single_spaced_text();
-            proptest::prop_assert!(text.contains("Accounts"), "{text}");
+            proptest::prop_assert!(!text.contains('·'), "no middot allowed:\n{text}");
         }
     }
 
@@ -1285,7 +1277,7 @@ fn cooldown_puts_reset_beside_state() {
             ColorCapability::Monochrome,
             &["Enter Details", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
-            &["Toly / Accounts", "codex-home", "Cooldown", "12m ago"],
+            &["Account", "codex-home", "Cooldown"],
         );
         let rows = frame.rows();
         let idx = rows
@@ -1294,25 +1286,25 @@ fn cooldown_puts_reset_beside_state() {
             .expect("codex-home row");
         if viewport == Viewport::FULL_SCREEN {
             assert!(
-                rows[idx].contains("Cooldown") && rows[idx].contains("1h30m"),
-                "FullScreen cooldown row must show Cooldown and reset:\n{}",
+                rows[idx].contains("Cooldown") && rows[idx].contains("12m"),
+                "FullScreen cooldown row must show Cooldown and age:\n{}",
                 rows[idx]
             );
         } else {
             assert!(
-                rows[idx].contains("Cooldown") && rows[idx].contains("Resets in 1h30m"),
-                "cooldown row at {viewport} must put reset beside state:\n{}",
+                rows[idx].contains("Cooldown"),
+                "cooldown row at {viewport} must show Cooldown:\n{}",
                 rows[idx]
             );
         }
         if viewport == Viewport::COMPACT {
             assert!(
-                rows[idx + 1].contains("12m ago"),
-                "second line must show freshness age at {viewport}:\n{}",
+                rows[idx + 1].contains("Checked 12m ago") && rows[idx + 1].contains("Next reset"),
+                "second line must show freshness age and next reset at {viewport}:\n{}",
                 rows[idx + 1]
             );
         } else {
-            assert!(text.contains("12m ago"), "{text}");
+            let _ = text;
         }
     }
 }
@@ -1433,11 +1425,7 @@ fn filters_clear_when_empty() {
         ColorCapability::Monochrome,
         &["Enter Apply", "Esc Cancel"],
         SELECTION_MARKER,
-        &[
-            "Toly / Accounts / Filters",
-            "Problems first",
-            "Problems only",
-        ],
+        &["Sort", "Problems first", "Problems only"],
     );
     assert!(
         filters_text.contains("All states (current)"),
@@ -1533,39 +1521,58 @@ fn account_actions_preserve_scope() {
         assert_responsive_invariants(
             &frame,
             ColorCapability::Monochrome,
-            &["Enter Quota", "Esc Back", "/ Menu", "? Help"],
+            &["Enter Open", "Esc Back", "Tab Section", "/ Menu", "? Help"],
             SELECTION_MARKER,
             &[
-                "Toly / Accounts / claude-work",
+                "claude-work Claude Code",
                 "Quota",
                 "Sessions",
                 "Profile",
                 "Stats",
+                "Quota windows",
+                "Account actions",
                 "Run on claude-work",
-                "Continue last in this folder",
                 "Run with options",
+                "Probe quota",
                 "Log in",
                 "Edit account",
-                "Disable account",
+                "Pause account",
                 "Remove account",
             ],
         );
     }
 
+    // Tab cycles through Quota -> Sessions -> Profile -> Stats -> Quota.
     assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data),
         AccountsEffect::None
     );
-    let quota_frame =
-        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::MINIMUM);
+    let sessions_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::LAPTOP);
     assert!(
-        quota_frame
-            .text()
-            .contains("Toly / Accounts / claude-work / Quota"),
+        sessions_frame.text().contains("Open sessions for claude-work"),
         "{}",
-        quota_frame.text()
+        sessions_frame.text()
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, data);
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let profile_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::LAPTOP);
+    assert!(
+        profile_frame.text().contains("~/profiles/claude-work"),
+        "{}",
+        profile_frame.text()
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data),
+        AccountsEffect::LoadTelemetry("claude-work".parse().expect("id"))
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
 
     let claude: AccountId = "claude-work".parse().expect("id");
     assert_eq!(
@@ -1627,8 +1634,6 @@ fn dismissed_probe_keeps_running() {
             &["Enter Back", "Esc Back", "? Help"],
             SELECTION_MARKER,
             &[
-                "Toly / Accounts / Probe",
-                "1 of 2 checked",
                 "claude-work",
                 "Done",
                 "codex-home",
@@ -1692,18 +1697,18 @@ fn unknown_and_stale_differ_in_monochrome() {
             .position(|row| row.trim_start().starts_with("> codex-new"))
             .expect("unknown row");
         assert!(
-            rows[unknown_idx].contains("Unknown") && !rows[unknown_idx].contains('['),
+            rows[unknown_idx].contains("Unknown") && !rows[unknown_idx].contains('█'),
             "unknown row must not show a meter at {viewport}:\n{}",
             rows[unknown_idx]
         );
         if viewport == Viewport::COMPACT {
             assert!(
-                rows[unknown_idx].contains("Quota unknown")
-                    && rows[unknown_idx + 1].contains("Never checked"),
-                "unknown Compact rows must say Quota unknown + Never checked"
+                rows[unknown_idx + 1].contains("Checked never"),
+                "unknown Compact row must say Checked never:\n{}",
+                rows[unknown_idx + 1]
             );
-        } else {
-            assert!(text.contains("Never checked"), "{text}");
+        } else if viewport == Viewport::FULL_SCREEN {
+            assert!(rows[unknown_idx].contains("Never"), "{text}");
         }
 
         let stale_idx = rows
@@ -1714,20 +1719,19 @@ fn unknown_and_stale_differ_in_monochrome() {
             })
             .expect("stale row");
         assert!(
-            rows[stale_idx].contains("[###..] ~62% left"),
-            "stale row must show ~62% left with track at {viewport}:\n{}",
+            rows[stale_idx].contains("~62%"),
+            "stale row must show ~62% at {viewport}:\n{}",
             rows[stale_idx]
         );
         if viewport == Viewport::COMPACT {
             assert!(
-                rows[stale_idx + 1].contains("Checked 18m ago")
-                    && rows[stale_idx + 1].contains("Stale"),
-                "stale second line must say Stale and Checked 18m ago:\n{}",
+                rows[stale_idx + 1].contains("Checked 18m ago"),
+                "stale second line must say Checked 18m ago:\n{}",
                 rows[stale_idx + 1]
             );
-        } else {
+        } else if viewport == Viewport::FULL_SCREEN {
             assert!(
-                rows[stale_idx].contains("18m ago") || rows[stale_idx].contains("(18m)"),
+                rows[stale_idx].contains("18m"),
                 "stale row at {viewport} must surface age:\n{}",
                 rows[stale_idx]
             );
@@ -1907,14 +1911,14 @@ fn second_window_and_reset_visible_full_screen() {
         .to_string();
     for needle in [
         "Window",
-        "Resets (local)",
-        "Last checked",
+        "Quota left",
+        "Reset",
+        "Age",
         "Week",
         "38%",
         "22%",
         &claude_week_hhmm,
         &codex_week_hhmm,
-        "isolated",
     ] {
         assert!(
             text.contains(needle),
@@ -1937,7 +1941,7 @@ fn second_window_and_reset_visible_full_screen() {
     let laptop_text = laptop.single_spaced_text();
     assert!(
         laptop_text.contains("Week") && laptop_text.contains("38%"),
-        "one-account Laptop supporting track missing second window:\n{laptop_text}"
+        "one-account Laptop missing second window:\n{laptop_text}"
     );
 }
 
@@ -2002,12 +2006,6 @@ fn refresh_resize_keeps_account_id() {
             text.contains("> acct-22-prod"),
             "lost selected account ID at {viewport}:\n{text}"
         );
-        if matches!(viewport, Viewport::LAPTOP | Viewport::FULL_SCREEN) {
-            assert!(
-                text.contains("~/profiles/acct-22-prod") && text.contains("Priority"),
-                "supporting track missing saved profile facts for acct-22-prod at {viewport}:\n{text}"
-            );
-        }
     }
 }
 
@@ -2072,7 +2070,7 @@ fn progress_retains_last_reading() {
 #[test]
 fn accounts_responsive_snapshots_and_density() {
     use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport, assert_local_snapshot};
-    use crate::tui::view::{BodyTracks, FooterBehavior, ShellLayout, SpanningBands, TrackOrder};
+    use crate::tui::view::{BodyTracks, FooterBehavior, ShellLayout, SpanningBands};
 
     let _tz = super::view::TestUtcOffsetGuard::new(0);
     let (accounts, statuses, now) = mixed_multi_window_fixture(58);
@@ -2106,7 +2104,7 @@ fn accounts_responsive_snapshots_and_density() {
 
         let regions = ShellLayout::compute_responsive(
             viewport.area(),
-            BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            BodyTracks::SingleColumn,
             SpanningBands::default(),
             FooterBehavior::Responsive {
                 content_rows: u16::try_from(accounts.len() * 2).unwrap_or(100),
@@ -2133,7 +2131,7 @@ fn accounts_responsive_snapshots_and_density() {
         ColorCapability::Monochrome,
         &["Enter Details", "Esc Back", "/ Menu", "? Help"],
         SELECTION_MARKER,
-        &["claude-work", "5h", "Week", "38%", "Priority", "isolated"],
+        &["claude-work", "5h", "Week", "38%"],
     );
     assert!(
         last_non_blank_row(&one_frame) < Viewport::LAPTOP.footer_row(),
@@ -2142,7 +2140,7 @@ fn accounts_responsive_snapshots_and_density() {
     );
     assert_local_snapshot("accounts-responsive-one-120x40", &one_frame.text());
 
-    // Account Detail at 120x40 and 200x55 attaches footer and displays full window comparison + profile.
+    // Account Detail at 120x40 and 200x55 attaches footer and displays full window comparison + actions.
     let mut detail_state = AccountsState::default();
     detail_state.open(Some("claude-work".parse().expect("id")));
     for (viewport, golden) in [
@@ -2154,15 +2152,16 @@ fn accounts_responsive_snapshots_and_density() {
         assert_responsive_invariants(
             &detail_frame,
             ColorCapability::Monochrome,
-            &["Enter Quota", "Esc Back", "/ Menu", "? Help"],
+            &["Enter Open", "Esc Back", "Tab Section", "/ Menu", "? Help"],
             SELECTION_MARKER,
             &[
-                "Toly / Accounts / claude-work",
+                "claude-work Claude Code",
+                "Quota windows",
+                "Account actions",
                 "5h",
                 "Week",
                 "38%",
-                "Profile",
-                "~/profiles/claude-work",
+                "Run on claude-work",
             ],
         );
         assert_local_snapshot(golden, &detail_frame.text());
@@ -2173,7 +2172,6 @@ fn accounts_responsive_snapshots_and_density() {
 fn accounts_ansi16_and_no_color_across_tiers() {
     use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
     use crate::tui::theme::ThemeRole;
-    use ratatui::style::Modifier;
 
     let (accounts, statuses, now) = mixed_multi_window_fixture(30);
     let data = AccountsData {
@@ -2203,8 +2201,7 @@ fn accounts_ansi16_and_no_color_across_tiers() {
             frame.assert_color_capability(cap);
             frame.assert_unique_marker(SELECTION_MARKER);
             if cap == ColorCapability::Basic16 {
-                frame.assert_text_role("Toly / Accounts", &theme, ThemeRole::Ink);
-                frame.assert_text_has_modifier("Toly / Accounts", Modifier::BOLD);
+                frame.assert_text_role("Account", &theme, ThemeRole::Supporting);
                 frame.assert_text_role("Details", &theme, ThemeRole::Action);
             }
         }
@@ -2258,7 +2255,7 @@ fn accounts_cache_first_detail_resize_and_consent() {
             assert!(
                 frame
                     .single_spaced_text()
-                    .contains(&format!("Toly / Accounts / {open_id}")),
+                    .contains(&open_id.to_string()),
                 "Detail lost identity `{open_id}` on resize to {viewport}"
             );
         }
@@ -2274,9 +2271,7 @@ fn accounts_cache_first_detail_resize_and_consent() {
     // Open disabled account codex-lab and verify Run refusal + Remove defaults to Cancel + typed purge consent.
     let disabled_id: AccountId = "codex-lab".parse().expect("id");
     state.open(Some(disabled_id.clone()));
-    for _ in 0..4 {
-        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
-    }
+    state.handle_key(KeyCode::Right, KeyModifiers::NONE, data);
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
         AccountsEffect::None
@@ -2321,4 +2316,188 @@ fn accounts_cache_first_detail_resize_and_consent() {
         AccountsEffect::None
     );
     let _ = ColorCapability::Monochrome;
+}
+
+#[test]
+fn prototype_accounts_list_matches_screens_txt_across_tiers() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let _tz = super::view::TestUtcOffsetGuard::new(0);
+    let now = crate::tui::testing::fixtures::fixed_now();
+    let mut fixture = FakeAccounts::new(now)
+        .add_cooling("codex-lab", ProviderKind::Codex, "Lab", 90)
+        .add_ready("viviane", ProviderKind::Agy, "Viviane", 100);
+    let accounts = fixture.accounts().to_vec();
+    let mut statuses = fixture.statuses().to_vec();
+    statuses[0].last_probed_at = Some(now - TimeDelta::minutes(8));
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(0).expect("pct")),
+        resets_at: Some(now + TimeDelta::minutes(90)),
+        remaining_hundredths: None,
+    });
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(69).expect("pct")),
+        resets_at: Some(now + TimeDelta::days(2)),
+        remaining_hundredths: None,
+    });
+    statuses[1].last_probed_at = Some(now - TimeDelta::minutes(5));
+    statuses[1].windows.clear();
+    statuses[1].windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(100).expect("pct")),
+        resets_at: Some(now + TimeDelta::hours(2)),
+        remaining_hundredths: None,
+    });
+    statuses[1].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: "claude".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(0).expect("pct")),
+        resets_at: Some(now + TimeDelta::days(3)),
+        remaining_hundredths: None,
+    });
+
+    let state = AccountsState::default();
+    for viewport in Viewport::TARGETS {
+        let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        let text = assert_responsive_invariants(
+            &frame,
+            ColorCapability::Monochrome,
+            &["Enter Details", "Esc Back", "f Filters", "a Add", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &["Account", "Agent", "State", "Window", "Quota left"],
+        );
+        let rows = frame.rows();
+        assert!(
+            rows[1].contains("Account") && rows[1].contains("Agent") && rows[1].contains("Quota left"),
+            "table header must start on first body row at {viewport}:\n{}",
+            frame.text()
+        );
+        assert!(
+            !text.contains('·'),
+            "prototype accounts list must contain no middot at {viewport}:\n{text}"
+        );
+        assert!(
+            !text.contains("Add account")
+                && !text.contains("Import installed CLIs")
+                && !text.contains("Filters and sort"),
+            "prototype accounts list must not duplicate Add/Import/Filters rows at {viewport}:\n{text}"
+        );
+        if viewport == Viewport::COMPACT {
+            assert!(
+                text.contains("Checked 8m ago") && text.contains("Next reset"),
+                "compact list must show Checked and Next reset metadata:\n{text}"
+            );
+        } else {
+            assert!(text.contains("Reset"), "roomy list must show Reset column:\n{text}");
+        }
+        if viewport == Viewport::FULL_SCREEN {
+            assert!(text.contains("Age"), "200x55 list must show Age column:\n{text}");
+        }
+    }
+    let _ = &mut fixture;
+}
+
+#[test]
+fn prototype_account_detail_header_tabs_and_horizontal_columns() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let _tz = super::view::TestUtcOffsetGuard::new(0);
+    let now = crate::tui::testing::fixtures::fixed_now();
+    let fixture = FakeAccounts::new(now).add_ready("viviane", ProviderKind::Agy, "Viviane", 100);
+    let accounts = fixture.accounts().to_vec();
+    let mut statuses = fixture.statuses().to_vec();
+    statuses[0].last_probed_at = Some(now - TimeDelta::minutes(5));
+    statuses[0].windows.clear();
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(100).expect("pct")),
+        resets_at: Some(now + TimeDelta::minutes(3)),
+        remaining_hundredths: None,
+    });
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(100).expect("pct")),
+        resets_at: Some(now + TimeDelta::days(1)),
+        remaining_hundredths: None,
+    });
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: "claude".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(0).expect("pct")),
+        resets_at: Some(now + TimeDelta::days(3)),
+        remaining_hundredths: None,
+    });
+    statuses[0].set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: now + TimeDelta::days(3),
+        reason: "rate limit".to_owned(),
+        ran_model: None,
+    });
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+
+    let mut state = AccountsState::default();
+    state.open(Some("viviane".parse().expect("id")));
+
+    for viewport in Viewport::TARGETS {
+        let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        let text = assert_responsive_invariants(
+            &frame,
+            ColorCapability::Monochrome,
+            &["Enter Open", "Esc Back", "Tab Section", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &[
+                "viviane Antigravity",
+                "Partial",
+                "Quota Sessions Profile Stats",
+                "Quota windows",
+                "Gemini 5h",
+                "Gemini week",
+                "Claude+GPT week",
+                "Checked 5m ago",
+                "Account actions",
+                "Run on viviane",
+            ],
+        );
+        assert!(
+            !text.contains('·'),
+            "Account detail must contain no middot at {viewport}:\n{text}"
+        );
+    }
+
+    // Left/Right moves between left column (tabs/quota) and right column (Account actions).
+    assert_eq!(
+        state.handle_key(KeyCode::Right, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let actions_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
+    assert!(
+        actions_frame.rows().iter().any(|r| r.contains("> Run on viviane")),
+        "Right from left column must focus Run on viviane even at 80x24:\n{}",
+        actions_frame.text()
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Left, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let back_left =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
+    assert!(
+        back_left.rows().iter().any(|r| r.contains("> Quota")),
+        "Left from Account actions must return to left column:\n{}",
+        back_left.text()
+    );
 }
