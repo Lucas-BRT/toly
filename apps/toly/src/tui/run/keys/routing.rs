@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Choose"),
     ActionHint::new("n", "New chain"),
-    ActionHint::new("d", "Delete chain"),
+    ActionHint::new("x", "Delete chain"),
     ActionHint::new("?", "Help"),
 ];
 
@@ -36,7 +36,7 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
         ];
     }
     ordered_browse_hints(
-        ActionHint::new("Enter", "Choose"),
+        ActionHint::new("Enter", interface.routing.selected_action()),
         &[ActionHint::new("n", "New chain")],
         !interface.visits.is_at_root(),
         true,

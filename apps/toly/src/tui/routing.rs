@@ -105,18 +105,18 @@ impl RoutingChange {
 pub(super) enum RoutingRow {
     ProjectPolicy,
     ProjectChain,
-    GlobalPolicy,
-    /// Per-provider preference & live selection queue at index in `preferences`.
+    /// Per-provider preference at index in `preferences` (only listed when configured).
     Preferred(usize),
+    /// Row to add a per-provider project preference.
+    AddPreference,
+    GlobalPolicy,
     /// Fallback chain row at index in `chains`.
     Chain(usize),
-    /// Button row to add a new custom global chain.
-    NewChain,
 }
 
 impl RoutingRow {
     pub(super) const fn is_global(self) -> bool {
-        matches!(self, Self::GlobalPolicy | Self::Chain(_) | Self::NewChain)
+        matches!(self, Self::GlobalPolicy | Self::Chain(_))
     }
 
     pub(super) const fn is_selector(self) -> bool {
@@ -129,14 +129,15 @@ impl RoutingRow {
 
 impl RoutingView {
     pub(super) fn rows(&self) -> Vec<RoutingRow> {
-        let mut rows = vec![
-            RoutingRow::ProjectPolicy,
-            RoutingRow::ProjectChain,
-            RoutingRow::GlobalPolicy,
-        ];
-        rows.extend((0..self.preferences.len()).map(RoutingRow::Preferred));
+        let mut rows = vec![RoutingRow::ProjectPolicy, RoutingRow::ProjectChain];
+        for (idx, pref) in self.preferences.iter().enumerate() {
+            if pref.current.is_some() {
+                rows.push(RoutingRow::Preferred(idx));
+            }
+        }
+        rows.push(RoutingRow::AddPreference);
+        rows.push(RoutingRow::GlobalPolicy);
         rows.extend((0..self.chains.len()).map(RoutingRow::Chain));
-        rows.push(RoutingRow::NewChain);
         rows
     }
 
@@ -205,14 +206,9 @@ impl RoutingView {
                     );
                 }
             }
-            RoutingRow::Chain(_) | RoutingRow::NewChain => {}
+            RoutingRow::Chain(_) | RoutingRow::AddPreference => {}
         }
         (choices, current)
-    }
-
-    /// Live queue entries for `provider`, if any.
-    pub(super) fn queue_for(&self, provider: ProviderKind) -> Option<&ProviderQueue> {
-        self.queues.iter().find(|q| q.provider == provider)
     }
 }
 
@@ -236,16 +232,27 @@ pub(super) enum RoutingEffect {
     Save(RoutingChange),
 }
 
+/// Two-step chooser for `+ Add preference`: first pick agent, then pick account.
+#[derive(Debug, Clone)]
+pub(super) struct AddPreferencePicker {
+    pub(super) providers: Vec<(ProviderKind, Vec<AccountId>)>,
+    pub(super) provider_cursor: usize,
+    pub(super) chosen_provider: Option<usize>,
+    pub(super) account_cursor: usize,
+}
+
 /// Interactive state of the routing screen.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RoutingState {
     view: Option<RoutingView>,
     cursor: usize,
     locked: Option<LockedRoutingSelector>,
+    adding_preference: Option<AddPreferencePicker>,
     editor: Option<editor::ChainEditor>,
     /// The chain asked to be deleted, and whether the cursor is on confirming deletion.
     deletion: Option<(ChainName, bool)>,
     help: bool,
+    help_scroll: usize,
     notice: Option<String>,
 }
 
@@ -256,7 +263,29 @@ impl RoutingState {
     }
 
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
-        self.locked.is_some() || self.editor.is_some() || self.deletion.is_some() || self.help
+        self.locked.is_some()
+            || self.adding_preference.is_some()
+            || self.editor.is_some()
+            || self.deletion.is_some()
+            || self.help
+    }
+
+    /// Footer action verb for the currently focused row.
+    pub(in crate::tui) fn selected_action(&self) -> &'static str {
+        let Some(view) = &self.view else {
+            return "Change";
+        };
+        match view.rows().get(self.cursor).copied() {
+            Some(RoutingRow::AddPreference) => "Add",
+            Some(RoutingRow::Chain(idx)) => {
+                if view.chains.get(idx).is_some_and(|c| c.built_in) {
+                    "View"
+                } else {
+                    "Edit"
+                }
+            }
+            _ => "Change",
+        }
     }
 
     /// Shows the settings as read, keeping the selection valid.
@@ -411,9 +440,95 @@ impl RoutingState {
                     }
                 }
             }
-            RoutingRow::NewChain => self.open_new_chain(),
+            RoutingRow::AddPreference => self.open_add_preference(),
             _ => {}
         }
+    }
+
+    fn open_add_preference(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let mut providers: Vec<(ProviderKind, Vec<AccountId>)> = view
+            .preferences
+            .iter()
+            .filter(|pref| pref.current.is_none() && !pref.choices.is_empty())
+            .map(|pref| (pref.provider, pref.choices.clone()))
+            .collect();
+        if providers.is_empty() {
+            providers = view
+                .preferences
+                .iter()
+                .filter(|pref| !pref.choices.is_empty())
+                .map(|pref| (pref.provider, pref.choices.clone()))
+                .collect();
+        }
+        if providers.is_empty() {
+            self.notice = Some("No accounts configured yet.".to_owned());
+            return;
+        }
+        self.notice = None;
+        self.adding_preference = Some(AddPreferencePicker {
+            providers,
+            provider_cursor: 0,
+            chosen_provider: None,
+            account_cursor: 0,
+        });
+    }
+
+    fn handle_add_preference_key(&mut self, code: KeyCode) -> RoutingEffect {
+        let Some(picker) = &mut self.adding_preference else {
+            return RoutingEffect::None;
+        };
+        if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+            if picker.chosen_provider.is_some() {
+                picker.chosen_provider = None;
+                picker.account_cursor = 0;
+            } else {
+                self.adding_preference = None;
+            }
+            return RoutingEffect::None;
+        }
+        if let Some(provider_idx) = picker.chosen_provider {
+            let count = picker
+                .providers
+                .get(provider_idx)
+                .map_or(0, |(_, accounts)| accounts.len());
+            match code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    picker.account_cursor = stepped(picker.account_cursor, count, true);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    picker.account_cursor = stepped(picker.account_cursor, count, false);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    if let Some((provider, accounts)) = picker.providers.get(provider_idx)
+                        && let Some(id) = accounts.get(picker.account_cursor).cloned()
+                    {
+                        let provider = *provider;
+                        self.adding_preference = None;
+                        return RoutingEffect::Save(RoutingChange::Preferred(provider, Some(id)));
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            let count = picker.providers.len();
+            match code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    picker.provider_cursor = stepped(picker.provider_cursor, count, true);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    picker.provider_cursor = stepped(picker.provider_cursor, count, false);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => {
+                    picker.chosen_provider = Some(picker.provider_cursor);
+                    picker.account_cursor = 0;
+                }
+                _ => {}
+            }
+        }
+        RoutingEffect::None
     }
 
     fn delete_selected_chain(&mut self) {
@@ -450,9 +565,25 @@ impl RoutingState {
         if self.deletion.is_some() {
             return self.handle_deletion_key(code);
         }
+        if self.adding_preference.is_some() {
+            return self.handle_add_preference_key(code);
+        }
         let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
-            self.help = !(closes || code == KeyCode::Char('?'));
+            if closes || code == KeyCode::Char('?') {
+                self.help = false;
+            } else {
+                match code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.help_scroll = self.help_scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.help_scroll = self.help_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Home => self.help_scroll = 0,
+                    _ => {}
+                }
+            }
             return RoutingEffect::None;
         }
         if self.locked.is_some() {
@@ -462,18 +593,21 @@ impl RoutingState {
             return RoutingEffect::Back;
         }
         match code {
-            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('?') => {
+                self.help_scroll = 0;
+                self.help = true;
+            }
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => {
                 if let Some(view) = &self.view {
                     self.cursor = view.rows().len().saturating_sub(1);
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => self.step(true),
-            KeyCode::Up | KeyCode::Char('k') => self.step(false),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.step(true),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.step(false),
             KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected(),
             KeyCode::Char('n') => self.open_new_chain(),
-            KeyCode::Char('d') => self.delete_selected_chain(),
+            KeyCode::Char('d' | 'x') => self.delete_selected_chain(),
             _ => {}
         }
         RoutingEffect::None

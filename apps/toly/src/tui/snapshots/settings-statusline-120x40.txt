@@ -1,0 +1,40 @@
+
+  > Show status line     [ ] off                  Status line preview  ───────────────────────────────────────────────
+
+    For [x] agy [x] claude [x] codex              Bridge disabled
+        [x] copilot [x] opencode
+                                                  Shows account and quota in launched sessions; records quota without
+    Count                ‹ left ›   (left / u…    extra polling.
+
+    Format               ‹ percent ›
+
+    Show reset time      [ ] off
+
+    Color                ‹ mascot ›
+
+    Show summary         [ ] off
+
+    Detail               ‹ compact ›   cache,…
+
+    Summary format       ‹ default ›
+
+  Enter Change  Esc Back  / Menu  ? Help                                    /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

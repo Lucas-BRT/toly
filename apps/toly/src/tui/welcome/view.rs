@@ -1,10 +1,13 @@
-//! Drawing the first run inside the 80x24 minimum.
+//! Drawing the first-run setup flow across responsive tiers.
 
 use super::{Step, WelcomeState};
 use crate::ops::import::Imported;
 use crate::tui::accounts::import::render_list;
-use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer};
+use crate::tui::theme::{Theme, ThemeRole};
+use crate::tui::view::{
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
+    choice_line, render_responsive_shell,
+};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -12,13 +15,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use std::time::Duration;
 use toly_mascot::{Armadillo, Coat, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
-
-/// Rows of the answer to a choice.
-const NOTICE_ROWS: u16 = 2;
-/// Rows of the rule above the footer and the footer.
-const BOTTOM_ROWS: u16 = 2;
-/// How many steps there are.
-const STEPS: u8 = 4;
 
 /// Everything one frame of the setup is drawn from.
 pub(in crate::tui) struct WelcomeFrame<'a> {
@@ -28,93 +24,116 @@ pub(in crate::tui) struct WelcomeFrame<'a> {
     pub(in crate::tui) elapsed: Duration,
 }
 
+struct StepChrome {
+    selected_action: Option<&'static str>,
+    esc_label: Option<&'static str>,
+    secondary: &'static [(&'static str, &'static str)],
+    content_rows: u16,
+}
+
 impl WelcomeFrame<'_> {
+    fn step_chrome(&self) -> StepChrome {
+        match &self.state.step {
+            Step::Import(list) if list.has_nothing_to_import() => StepChrome {
+                selected_action: Some("Next"),
+                esc_label: Some("Skip"),
+                secondary: &[("s", "Skip step")],
+                content_rows: 8,
+            },
+            Step::Import(_) => StepChrome {
+                selected_action: Some("Import"),
+                esc_label: Some("Skip"),
+                secondary: &[("Space", "Mark"), ("s", "Skip step")],
+                content_rows: 12,
+            },
+            Step::Share { .. } => StepChrome {
+                selected_action: Some("Next"),
+                esc_label: Some("Skip"),
+                secondary: &[("s", "Skip step")],
+                content_rows: 12,
+            },
+            Step::Armadillo { .. } => StepChrome {
+                selected_action: Some("Next"),
+                esc_label: Some("Skip"),
+                secondary: &[("s", "Skip step")],
+                content_rows: SPRITE_ROWS + 9,
+            },
+            Step::Summary { imported, .. } => {
+                let has_login = imported.iter().any(|a| a.needs_login);
+                let verb = if has_login { "Continue" } else { "Home" };
+                StepChrome {
+                    selected_action: Some(verb),
+                    esc_label: Some("Home"),
+                    secondary: &[],
+                    content_rows: 12,
+                }
+            }
+            Step::Done => StepChrome {
+                selected_action: None,
+                esc_label: None,
+                secondary: &[],
+                content_rows: 1,
+            },
+        }
+    }
+
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let number = match self.state.step {
-            Step::Import(_) => 1,
-            Step::Share { .. } => 2,
-            Step::Armadillo { .. } => 3,
-            Step::Summary { .. } | Step::Done => STEPS,
+        let StepChrome {
+            selected_action,
+            esc_label,
+            secondary,
+            content_rows,
+        } = self.step_chrome();
+        let status = self.state.notice.as_deref().map(|text| ShellStatus {
+            text,
+            role: ThemeRole::Attention,
+        });
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Welcome",
+            title_right: None,
+            context: "First-run setup",
+            selected_action,
+            hints: ShellHints {
+                esc_label,
+                menu: false,
+                help: false,
+                secondary,
+                override_mode: None,
+            },
+            status,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
         };
-        let title = format!(" Welcome to toly, step {number} of {STEPS} ");
-        let block = panel(title, true, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let [_, body, notice, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(NOTICE_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
-            )
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
         };
-        let keys: &[(&str, &str)] = match &self.state.step {
+
+        match &self.state.step {
             Step::Share { share } => {
-                self.render_share(frame, padded(body), *share);
-                &[
-                    ("↑↓", "choose"),
-                    ("enter", "next"),
-                    ("s", "skip (no sharing)"),
-                    ("esc", "skip setup"),
-                ]
+                self.render_share(frame, regions.primary, *share);
             }
             Step::Armadillo { text_only } => {
-                self.render_armadillo(frame, padded(body), *text_only);
-                &[
-                    ("↑↓", "choose"),
-                    ("enter", "next"),
-                    ("s", "skip step"),
-                    ("esc", "skip setup"),
-                ]
+                self.render_armadillo(frame, regions.primary, *text_only);
             }
             Step::Import(list) => {
                 render_list(
                     self.theme,
                     list,
                     frame,
-                    padded(body),
-                    "Press enter or s to continue; you can add accounts on Home.",
+                    regions.primary,
+                    "Press Enter or s to continue; you can add accounts on Home.",
                 );
-                if list.has_nothing_to_import() {
-                    &[("enter", "next"), ("s", "skip step"), ("esc", "skip setup")]
-                } else {
-                    &[
-                        ("↑↓", "move"),
-                        ("space", "mark"),
-                        ("enter", "import"),
-                        ("s", "skip step"),
-                        ("esc", "skip setup"),
-                    ]
-                }
             }
             Step::Summary { imported, button } => {
                 let lines = self.summary_lines(imported, *button);
                 frame.render_widget(
                     Paragraph::new(lines).wrap(Wrap { trim: false }),
-                    padded(body),
+                    regions.primary,
                 );
-                let has_login = imported.iter().any(|a| a.needs_login);
-                if has_login {
-                    &[("←→", "choose"), ("enter", "continue"), ("esc", "home")]
-                } else {
-                    &[("enter", "go to home"), ("esc", "home")]
-                }
             }
-            Step::Done => &[],
-        };
-        if let Some(text) = &self.state.notice {
-            let paragraph = Paragraph::new(Line::styled(text.clone(), self.theme.ink()))
-                .wrap(Wrap { trim: true });
-            frame.render_widget(paragraph, padded(notice));
+            Step::Done => {}
         }
-        render_footer(frame, bottom, keys, self.theme);
     }
 
     /// What sharing sends and what it never sends, with the choice.
@@ -229,7 +248,7 @@ impl WelcomeFrame<'_> {
         lines.extend([
             Line::raw(""),
             Line::styled("Top tabs (press 1-6 anytime):", self.theme.muted()),
-            Line::raw("  1 Home · 2 Accounts · 3 Sessions · 4 Usage · 5 Settings · 6 Doctor"),
+            Line::raw("  1 Home   2 Accounts   3 Sessions   4 Usage   5 Settings   6 Doctor"),
         ]);
         lines
     }

@@ -40,7 +40,10 @@ fn the_first_step_lists_the_logins_to_import() {
     // Still looking: enter does not skip what has not been shown.
     assert_eq!(press(&mut state, KeyCode::Enter), WelcomeEffect::None);
     let looking = screen(&state, Appearance::Armadillo);
-    assert!(looking.contains("step 1 of 4"), "{looking}");
+    assert!(
+        looking.contains("Import accounts from installed CLIs"),
+        "{looking}"
+    );
     state.found(vec![candidate(ImportSource::Files(1))]);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
@@ -57,7 +60,6 @@ fn sharing_is_offered_after_the_import_and_says_what_it_sends() {
     state.found(Vec::new());
     press(&mut state, KeyCode::Enter);
     let share = screen(&state, Appearance::Armadillo);
-    assert!(share.contains("step 2 of 4"), "{share}");
     assert!(share.contains("Share anonymous usage"), "{share}");
     assert!(share.contains("Never sent: prompts"), "{share}");
     assert_eq!(
@@ -77,7 +79,7 @@ fn the_armadillo_comes_third_and_draws_as_chosen() {
     state.imported(Vec::new());
     state.go_to_armadillo();
     let drawn = screen(&state, Appearance::Armadillo);
-    assert!(drawn.contains("step 3 of 4"), "{drawn}");
+    assert!(drawn.contains("Does the armadillo look right?"), "{drawn}");
     // The armadillo is made of block characters.
     assert!(
         drawn
@@ -107,14 +109,14 @@ fn each_step_can_be_skipped_down_to_the_summary_which_lists_the_import() {
     state.found(vec![candidate(ImportSource::Files(1))]);
     // Skipping the import.
     assert_eq!(press(&mut state, KeyCode::Char('s')), WelcomeEffect::None);
-    assert!(screen(&state, Appearance::Armadillo).contains("step 2 of 4"));
+    assert!(screen(&state, Appearance::Armadillo).contains("Share anonymous usage"));
     // Skipping sharing leaves it off, then skipping the armadillo keeps it.
     assert_eq!(press(&mut state, KeyCode::Char('s')), WelcomeEffect::None);
-    assert!(screen(&state, Appearance::Armadillo).contains("step 3 of 4"));
+    assert!(screen(&state, Appearance::Armadillo).contains("Does the armadillo look right?"));
     assert_eq!(press(&mut state, KeyCode::Char('s')), WelcomeEffect::None);
     let summary = screen(&state, Appearance::Armadillo);
     assert!(
-        summary.contains("step 4 of 4") && summary.contains("Nothing was imported"),
+        summary.contains("Ready") && summary.contains("Nothing was imported"),
         "{summary}"
     );
     assert_eq!(press(&mut state, KeyCode::Enter), WelcomeEffect::Finish);
@@ -150,16 +152,16 @@ fn with_nothing_to_import_enter_goes_on_and_escape_leaves_the_setup() {
     state.found(Vec::new());
     let empty_import = screen(&state, Appearance::Armadillo);
     assert!(
-        empty_import.contains("Press enter or s to continue"),
+        empty_import.contains("Press Enter or s to continue"),
         "{empty_import}"
     );
     assert!(empty_import.contains("install one"), "{empty_import}");
     assert!(
-        empty_import.contains("enter next"),
-        "empty import footer should show enter next:\n{empty_import}"
+        empty_import.contains("Enter Next"),
+        "empty import footer should show Enter Next:\n{empty_import}"
     );
     press(&mut state, KeyCode::Enter);
-    assert!(screen(&state, Appearance::Armadillo).contains("step 2 of 4"));
+    assert!(screen(&state, Appearance::Armadillo).contains("Share anonymous usage"));
 
     for step in [WelcomeState::start(), state] {
         let mut step = step;
@@ -193,7 +195,7 @@ proptest::proptest! {
         candidate_kind in 0usize..4,
         viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+        use crate::tui::testing::{RenderedFrame, VIEWPORTS};
 
         let mut state = WelcomeState::start();
         state.found(candidates_for(candidate_kind));
@@ -232,7 +234,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Welcome to toly"], |frame| {
+        let frame = RenderedFrame::draw_at(w, h, |frame| {
             WelcomeFrame {
                 state: &state,
                 theme: &theme,
@@ -241,5 +243,72 @@ proptest::proptest! {
             }
             .render(frame, frame.area());
         });
+        frame.assert_bounds();
+        let text = frame.single_spaced_text();
+        proptest::prop_assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
     }
+}
+
+#[test]
+fn welcome_snapshots_match_prototype() {
+    use crate::tui::testing::{RenderedFrame, Viewport};
+
+    let mut state = WelcomeState::start();
+    state.found(vec![
+        candidate(ImportSource::Files(1)),
+        ImportCandidate {
+            provider: ProviderKind::Codex,
+            id: "codex-host".parse().expect("id"),
+            source: ImportSource::Nothing,
+            replaces_login: false,
+        },
+    ]);
+    let theme = Theme::default();
+    let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+
+    for (viewport, golden) in [
+        (Viewport::COMPACT, "welcome-80x24"),
+        (Viewport::LAPTOP, "welcome-120x40"),
+    ] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            WelcomeFrame {
+                state: &state,
+                theme: &theme,
+                mascot,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        let text = frame.text();
+        assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
+        assert!(!text.contains('╭'), "no outer panel border:\n{text}");
+        assert!(
+            !text.contains("Welcome to toly"),
+            "no shell title row:\n{text}"
+        );
+        frame.assert_snapshot(golden);
+    }
+
+    // Summary step must also contain zero middots.
+    state.imported(vec![Imported {
+        id: "claude-host".parse().expect("id"),
+        needs_login: true,
+    }]);
+    state.go_to_armadillo();
+    state.go_to_summary();
+    let summary_frame = RenderedFrame::draw(Viewport::COMPACT, |frame| {
+        WelcomeFrame {
+            state: &state,
+            theme: &theme,
+            mascot,
+            elapsed: Duration::ZERO,
+        }
+        .render(frame, frame.area());
+    });
+    assert!(
+        !summary_frame.text().contains('\u{00b7}'),
+        "summary must have no middots:\n{}",
+        summary_frame.text()
+    );
 }

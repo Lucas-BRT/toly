@@ -1,0 +1,24 @@
+
+  Project (.toly.toml)  ──────────────────────────────────────────────────────
+
+  > Project policy                ‹ inherit (most-quota) ›
+
+    Default chain                 ‹ coding ›
+
+    Preferred Claude Code account ‹ work ›
+
+    + Add preference
+
+
+  Global (config.toml)  ──────────────────────────────────────────────────────
+
+    Global policy                 ‹ most-quota ›
+
+
+  Fallback chains  ───────────────────────────────────────────────────────────
+
+    coding
+    all-priority  (built-in)
+
+
+  Enter Change  n New chain  Esc Back  / Menu  ? Help

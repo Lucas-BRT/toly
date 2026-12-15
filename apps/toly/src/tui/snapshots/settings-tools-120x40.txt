@@ -1,0 +1,40 @@
+
+  > [ Add server… ]   [ Add skill… ]   [ Sync profiles ]                  Scope  ─────────────────────────────────────
+
+  MCP SERVERS     claude  codex                                           MCP servers and skills shared with agent
+                                                                          profiles.
+    mem           [x]     [ ]
+                                                                          User configuration: config.toml
+  SKILLS          claude  codex
+                                                                          Add takes what follows `toly mcp add` or
+    pdf           [ ]     own                                             `toly skill add`. Sync gives every profile
+                                                                          your home's servers.
+
+
+  Enter Configure  Esc Back  / Menu  ? Help                                 /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

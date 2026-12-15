@@ -76,7 +76,11 @@ impl ChainEditor {
             return self.handle_name_key(code, modifiers);
         }
         if modifiers.contains(KeyModifiers::CONTROL) {
-            return Edited::Open;
+            return if code == KeyCode::Char('g') {
+                self.save()
+            } else {
+                Edited::Open
+            };
         }
         if let Some(cursor) = self.adding {
             self.handle_adding_key(code, cursor);
