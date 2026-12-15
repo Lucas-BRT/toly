@@ -1,19 +1,19 @@
 
-  ▸ [ Add server… ]   [ Add skill… ]   [ Sync profiles ]                  Scope  ─────────────────────────────────────
+  ▸ [ Add server… ]                               Tools matrix  ──────────────────────────────────────────────────────
 
-  MCP SERVERS     claude  codex                                           MCP servers and skills shared with agent
-                                                                          profiles.
-    mem           ●       ○
-                                                                          User configuration: config.toml
-  SKILLS          claude  codex
-                                                                          Add takes what follows `toly mcp add` or
-    pdf           ○       own                                             `toly skill add`. Sync gives every profile
-                                                                          your home's servers.
+    [ Add skill… ]                                MCP SERVERS claude  codex
+                                                    mem       ●       ○
+    [ Sync profiles ]
+                                                  SKILLS      claude  codex
+  MCP SERVERS                                       pdf       ○       own
 
+    mem (claude)         ● on                     Scope  ─────────────────────────────────────────────────────────────
+    mem (codex)          ○ off
+                                                  Shared MCP configs and linked skill folders across home and
+  SKILLS                                          profiles.
 
-
-
-
+    pdf (claude)         ○ off                    Takes what follows `toly mcp add` (for example `mem -- npx -y
+    pdf (codex)          own                      mem-server`).
 
 
 

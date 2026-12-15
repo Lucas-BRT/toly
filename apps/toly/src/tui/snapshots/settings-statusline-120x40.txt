@@ -1,10 +1,17 @@
 
   ▸ Show status line     ○ off                    Status line preview  ───────────────────────────────────────────────
 
-    For ● agy ● claude ● codex                    Bridge disabled
-        ● copilot ● opencode
-                                                  Shows account and quota in launched sessions; records quota without
-    Count                ‹ left ›   (left / u…    extra polling.
+    Show for agy         ● on                     Bridge disabled
+
+    Show for claude      ● on                     Scope: User configuration: config.toml
+
+    Show for codex       ● on                     Shows account and quota in launched sessions; records quota without
+                                                  extra polling.
+    Show for copilot     ● on
+
+    Show for opencode    ● on
+
+    Count                ‹ left ›
 
     Format               ‹ percent ›
 
@@ -14,16 +21,9 @@
 
     Show summary         ○ off
 
-    Detail               ‹ compact ›   cache,…
+    Detail               ‹ compact ›
 
     Summary format       ‹ default ›
-
-
-
-
-
-
-
 
 
 
