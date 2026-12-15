@@ -19,6 +19,6 @@
 
     coding
     all-priority  (built-in)
-
+    all-quota  (built-in)
 
   Enter Change  n New chain  Esc Back  / Menu  ? Help   ~/Projects/toly (main)

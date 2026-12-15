@@ -1,24 +1,24 @@
 
   > Interface
-
     Status line
-
     Quota checks
-
     Autocompact
-
     Routing
-
     Profiles
-
     Tools
-
     Privacy
-
     Updates
-
     Background
-    ↓ 4 more
+    Advanced
+    Doctor
+
+
+
+
+
+
+
+
 
 
   Enter Open  Esc Back  / Menu  ? Help                  ~/Projects/toly (main)

@@ -117,8 +117,10 @@ fn routing_shows_project_global_live_queue_and_chains() {
         "all-priority (built-in)",
         "all-quota (built-in)",
         "Selection queue",
-        "★ work ████▌───── 45%",
-        "× home ────────── 0%",
+        "★ work",
+        "45%",
+        "× home",
+        "0%",
     ] {
         assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
@@ -710,5 +712,75 @@ fn add_preference_row_selects_agent_and_account_and_n_opens_chain_editor() {
             RoutingEffect::Save(RoutingChange::Preferred(_, Some(_)))
         ),
         "expected saving new provider preference, got {effect:?}"
+    );
+}
+
+#[test]
+fn routing_table_of_sizes_invariants() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(prototype_routing_view());
+    let theme = Theme::default();
+
+    let mut meter_len_120 = 0usize;
+    let mut meter_len_200 = 0usize;
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            RoutingFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_footer_at(h - 1, &["Enter Change", "Esc Back", "? Help"]);
+        let text = frame.text();
+        assert!(text.contains("Project (.toly.toml)"), "{w}x{h}:\n{text}");
+        if w >= 100 {
+            assert!(text.contains("Selection queue"), "{w}x{h}:\n{text}");
+            assert!(text.contains("Login required"), "{w}x{h}:\n{text}");
+        }
+        if w >= 120 {
+            let rows = frame.rows();
+            let heading_row = rows
+                .iter()
+                .find(|r| r.contains("Selection queue"))
+                .expect("selection queue heading");
+            let entry_row = rows
+                .iter()
+                .find(|r| r.contains("★ work"))
+                .expect("work entry row");
+            let heading_right = heading_row.trim_end().chars().count();
+            let entry_right = entry_row.trim_end().chars().count();
+            assert!(
+                heading_right.abs_diff(entry_right) <= 2,
+                "selection queue right edge mismatch at {w}x{h}: heading={heading_right} entry={entry_right}\n{heading_row}\n{entry_row}"
+            );
+            let blocks = entry_row
+                .chars()
+                .filter(|c| *c == '█' || *c == '─' || ('▏'..='▉').contains(c))
+                .count();
+            if w == 120 {
+                meter_len_120 = blocks;
+            } else if w == 200 {
+                meter_len_200 = blocks;
+            }
+        }
+    }
+    assert!(
+        meter_len_200 > meter_len_120,
+        "expected queue meter to grow from 120 ({meter_len_120}) to 200 ({meter_len_200})"
     );
 }

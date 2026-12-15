@@ -1633,3 +1633,58 @@ fn arrow_right_opens_category_and_arrow_left_returns_to_index() {
         SettingsEffect::OpenDoctor
     );
 }
+
+#[test]
+fn settings_table_of_sizes_invariants() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut index_state = SettingsState::default();
+    index_state.open();
+    index_state.show(Preferences::of(&AppConfig::default()));
+    let mut category_state = opened();
+    go_tab(&mut category_state, Tab::Autocompact);
+    let theme = Theme::default();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let index_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            SettingsFrame {
+                state: &index_state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        index_frame.assert_bounds();
+        index_frame.assert_unique_marker(SELECTION_MARKER);
+        index_frame.assert_footer_at(h - 1, &["Enter Open", "Esc Back", "? Help"]);
+        let text = index_frame.text();
+        assert!(
+            text.contains("Interface"),
+            "index missing Interface at {w}x{h}"
+        );
+        if w >= 100 {
+            assert!(
+                text.contains("Theme") && text.contains("auto"),
+                "index preview missing at {w}x{h}:\n{text}"
+            );
+        }
+
+        let cat_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            SettingsFrame {
+                state: &category_state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        cat_frame.assert_bounds();
+        cat_frame.assert_unique_marker(SELECTION_MARKER);
+        cat_frame.assert_footer_at(h - 1, &["Esc Back", "? Help"]);
+    }
+}

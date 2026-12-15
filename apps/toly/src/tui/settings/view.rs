@@ -1,17 +1,17 @@
 //! Drawing the settings index and category pages across responsive tiers.
 
 use super::{
-    CalibrationPreviewState, LockedSelector, Preferences, ReleaseStatus, STATUSLINE_PROVIDERS,
-    Setting, SettingsOverlay, SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
-    statusline_metric_style_choices,
+    CalibrationChangeRow, CalibrationPreviewState, LockedSelector, Preferences, ReleaseStatus,
+    STATUSLINE_PROVIDERS, Setting, SettingsOverlay, SettingsPane, SettingsState, Tab,
+    statusline_metric_enabled_choices, statusline_metric_style_choices,
 };
 use crate::ops::tools::{ToolCell, ToolKind};
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellRegions,
-    ShellStatus, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_prefix, clip_line_cells,
-    display_width, fit_cells, group_gap, locked_options_line, locked_selector_text,
-    render_responsive_shell, wrap_prose, wrapped_line_count,
+    ShellStatus, SpanningBands, TWO_TRACK_MIN_WIDTH, TrackOrder, UNSELECTED_PREFIX, action_prefix,
+    clip_line_cells, display_width, fit_cells, group_gap, locked_options_line,
+    locked_selector_text, render_responsive_shell, wrap_prose, wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -208,33 +208,22 @@ impl SettingsFrame<'_> {
             return;
         };
 
-        let list_w = if regions.tier.supports_tracks() {
-            INDEX_LIST_WIDTH.min(regions.primary.width)
-        } else {
-            regions.primary.width
-        };
-        let list_rect = Rect::new(
-            regions.primary.x,
-            regions.primary.y,
-            list_w,
-            regions.primary.height,
-        );
-        self.render_index_categories(frame, list_rect);
-
-        if regions.tier.supports_tracks()
-            && !self.state.doctor_selected
-            && let Some(preferences) = prefs
-        {
-            let offset = INDEX_LIST_WIDTH + INDEX_GUTTER_WIDTH;
-            if regions.primary.width > offset {
-                let preview_rect = Rect::new(
-                    regions.primary.x + offset,
-                    regions.primary.y,
-                    regions.primary.width - offset,
-                    regions.primary.height,
-                );
+        let wide = area.width >= TWO_TRACK_MIN_WIDTH;
+        if wide {
+            let [list_rect, _, preview_rect] = Layout::horizontal([
+                Constraint::Length(INDEX_LIST_WIDTH),
+                Constraint::Length(INDEX_GUTTER_WIDTH),
+                Constraint::Fill(1),
+            ])
+            .areas(regions.primary);
+            self.render_index_categories(frame, list_rect);
+            if !self.state.doctor_selected
+                && let Some(preferences) = prefs
+            {
                 self.render_index_preview(frame, preview_rect, preferences);
             }
+        } else {
+            self.render_index_categories(frame, regions.primary);
         }
     }
 
@@ -246,10 +235,11 @@ impl SettingsFrame<'_> {
             .collect();
         let selected_idx = self.state.index_cursor();
         let width = usize::from(area.width);
+        let gapped = names.len().saturating_mul(2).saturating_sub(1) <= usize::from(area.height);
         let mut rendered: Vec<(Line<'static>, usize)> = Vec::new();
         let mut selected_row = 0usize;
         for (idx, name) in names.iter().enumerate() {
-            if idx > 0 {
+            if idx > 0 && gapped {
                 rendered.push((Line::raw(""), 1));
             }
             let active = idx == selected_idx;
@@ -273,13 +263,14 @@ impl SettingsFrame<'_> {
         let items = self.state.tab.lines(Some(preferences));
         let width = usize::from(area.width);
         let max_rows = usize::from(area.height);
+        let gapped = items.len().saturating_mul(2).saturating_sub(1) <= max_rows;
         let val_col = 30.min(width / 2);
         let mut lines: Vec<Line<'static>> = Vec::new();
         for (idx, setting) in items.into_iter().enumerate() {
             if lines.len() >= max_rows {
                 break;
             }
-            if idx > 0 {
+            if idx > 0 && gapped {
                 lines.push(Line::raw(""));
                 if lines.len() >= max_rows {
                     break;
@@ -1515,9 +1506,31 @@ impl SettingsFrame<'_> {
         }
         let consequences = now.preview_calibration();
         let outcome = consequences.outcome;
+        let title_str = format!("CALIBRATE ({}) ", outcome.preset);
+        let summary_str = format!(
+            "{} adaptive, {} native, {} cleared, {} manual kept",
+            outcome.adaptive_models_applied,
+            outcome.native_models_kept,
+            outcome.stale_overrides_cleared,
+            outcome.manual_overrides_preserved,
+        );
+        let area_w = usize::from(area.width);
+        let mut hdr_lines = Vec::new();
+        if display_width(&title_str) + display_width(&summary_str) <= area_w {
+            hdr_lines.push(Line::from(vec![
+                Span::styled(title_str, self.theme.heading()),
+                Span::styled(summary_str, self.theme.muted()),
+            ]));
+        } else {
+            hdr_lines.push(Line::styled(title_str, self.theme.heading()));
+            hdr_lines.push(Line::styled(summary_str, self.theme.muted()));
+        }
+        let hdr_rows = u16::try_from(wrapped_line_count(&hdr_lines, area.width))
+            .unwrap_or(1)
+            .max(1);
         let [rule, header, diff_area, action_area] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(hdr_rows),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
@@ -1528,49 +1541,9 @@ impl SettingsFrame<'_> {
                 .border_style(self.theme.line()),
             rule,
         );
-        let hdr = Line::from(vec![
-            Span::styled(
-                format!("CALIBRATE ({}) ", outcome.preset),
-                self.theme.heading(),
-            ),
-            Span::styled(
-                format!(
-                    "{} adaptive, {} native, {} cleared, {} manual kept",
-                    outcome.adaptive_models_applied,
-                    outcome.native_models_kept,
-                    outcome.stale_overrides_cleared,
-                    outcome.manual_overrides_preserved,
-                ),
-                self.theme.muted(),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(hdr), header);
+        frame.render_widget(Paragraph::new(hdr_lines).wrap(Wrap { trim: false }), header);
 
-        let mut rows: Vec<Line<'static>> = Vec::new();
-        if consequences.rows.is_empty() {
-            rows.push(Line::styled(
-                "No session logs calibrated yet; saving records preset and timestamp only.",
-                self.theme.muted(),
-            ));
-        } else {
-            for row in &consequences.rows {
-                let style = if row.preserved_manual {
-                    self.theme.muted()
-                } else {
-                    self.theme.ink()
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(format!("  {}  ", row.model_key), self.theme.heading()),
-                    Span::styled(row.summary.replace("->", "→"), style),
-                ]));
-                if !row.impact.is_empty() {
-                    rows.push(Line::styled(
-                        format!("    {}", row.impact),
-                        self.theme.muted(),
-                    ));
-                }
-            }
-        }
+        let rows = self.calibration_diff_rows(&consequences.rows, usize::from(diff_area.width));
         let total = wrapped_line_count(&rows, diff_area.width);
         let max_scroll = total.saturating_sub(usize::from(diff_area.height));
         self.state.calibration_max_scroll.set(Some(max_scroll));
@@ -1607,6 +1580,48 @@ impl SettingsFrame<'_> {
             ])),
             action_area,
         );
+    }
+
+    fn calibration_diff_rows(
+        &self,
+        consequence_rows: &[CalibrationChangeRow],
+        diff_w: usize,
+    ) -> Vec<Line<'static>> {
+        if consequence_rows.is_empty() {
+            return vec![Line::styled(
+                "No session logs calibrated yet; saving records preset and timestamp only.",
+                self.theme.muted(),
+            )];
+        }
+        let mut rows = Vec::new();
+        for row in consequence_rows {
+            let style = if row.preserved_manual {
+                self.theme.muted()
+            } else {
+                self.theme.ink()
+            };
+            let summary_text = row.summary.replace("->", "→");
+            let key_cell = format!("  {}  ", row.model_key);
+            if display_width(&key_cell) + display_width(&summary_text) <= diff_w {
+                rows.push(Line::from(vec![
+                    Span::styled(key_cell, self.theme.heading()),
+                    Span::styled(summary_text, style),
+                ]));
+            } else {
+                rows.push(Line::styled(
+                    format!("  {}", row.model_key),
+                    self.theme.heading(),
+                ));
+                rows.push(Line::styled(format!("    {summary_text}"), style));
+            }
+            if !row.impact.is_empty() {
+                rows.push(Line::styled(
+                    format!("    {}", row.impact),
+                    self.theme.muted(),
+                ));
+            }
+        }
+        rows
     }
 }
 

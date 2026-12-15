@@ -8,11 +8,11 @@ use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
     TrackOrder, UNSELECTED_PREFIX, action_prefix, choice_line, clip_line_cells, display_width,
-    fit_cells, group_gap, locked_options_line, locked_selector_text, render_responsive_shell,
-    scroll_offset, wrap_prose,
+    fit_cells, fit_right, group_gap, locked_options_line, locked_selector_text,
+    render_responsive_shell, scroll_offset, wrap_prose,
 };
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -20,10 +20,15 @@ use toly_core::ProviderKind;
 
 /// Width of field labels in the Routing left column.
 const FIELD_LABEL_WIDTH: usize = 30;
-/// Width of the account ID column in the Selection queue.
-const QUEUE_ACCOUNT_WIDTH: usize = 16;
-/// Number of cells in the Selection queue quota meter.
-const QUEUE_METER_WIDTH: usize = 10;
+/// Width of the leading mark + space in the Selection queue.
+const QUEUE_MARK_WIDTH: u16 = 2;
+/// Minimum/maximum width of the Selection queue quota meter in cells.
+const QUEUE_METER_MIN_WIDTH: u16 = 6;
+const QUEUE_METER_MAX_WIDTH: u16 = 24;
+/// Fixed width of `" 100%"` right-aligned percentage column in the Selection queue.
+const QUEUE_PCT_WIDTH: u16 = 5;
+/// Proportion of Selection queue width allocated to the meter (`width / div`).
+const QUEUE_METER_DIVISOR: usize = 4;
 /// Maximum columns shown for the chain name text field.
 const CHAIN_NAME_INPUT_WIDTH: usize = 36;
 /// Maximum inline options shown horizontally before switching to a compact vertical slice.
@@ -179,7 +184,7 @@ impl RoutingFrame<'_> {
             let right_w = usize::from(preview.width);
             let right_h = usize::from(preview.height).max(1);
             let queue_lines: Vec<Line<'static>> = self
-                .selection_queue_lines(view, right_w)
+                .selection_queue_lines(view, right_w, right_h)
                 .into_iter()
                 .take(right_h)
                 .map(|l| clip_line_cells(&l, right_w))
@@ -261,7 +266,7 @@ impl RoutingFrame<'_> {
 
         if include_queue {
             lines.push(Line::raw(""));
-            lines.extend(self.selection_queue_lines(view, width));
+            lines.extend(self.selection_queue_lines(view, width, height));
         }
 
         let first = scroll_offset(selected_line, height);
@@ -356,7 +361,12 @@ impl RoutingFrame<'_> {
         }
     }
 
-    fn selection_queue_lines(&self, view: &RoutingView, width: usize) -> Vec<Line<'static>> {
+    fn selection_queue_lines(
+        &self,
+        view: &RoutingView,
+        width: usize,
+        max_height: usize,
+    ) -> Vec<Line<'static>> {
         let mut lines = vec![
             self.section_heading("Selection queue", width),
             Line::raw(""),
@@ -366,36 +376,55 @@ impl RoutingFrame<'_> {
             lines.push(Line::styled("(no accounts)", self.theme.muted()));
             return lines;
         }
+        let gapped = entries.len().saturating_mul(2).saturating_add(1) <= max_height;
         for (idx, entry) in entries.iter().enumerate() {
-            if idx > 0 {
+            if idx > 0 && gapped {
                 lines.push(Line::raw(""));
             }
-            lines.push(self.queue_entry_line(entry));
+            lines.push(self.queue_entry_line(entry, width));
         }
         lines
     }
 
-    fn queue_entry_line(&self, entry: &QueueEntry) -> Line<'static> {
+    fn queue_entry_line(&self, entry: &QueueEntry, width: usize) -> Line<'static> {
         let (mark, mark_role, pct_opt, state_word) = classify_queue_entry(entry);
         let mark_style = self.theme.role(mark_role);
-        let id_fit = fit_cells(entry.id.as_str(), QUEUE_ACCOUNT_WIDTH.saturating_sub(1));
-        let id_pad = QUEUE_ACCOUNT_WIDTH.saturating_sub(display_width(&id_fit));
+        let row_w = u16::try_from(width).unwrap_or(u16::MAX);
+        let meter_w = u16::try_from(width / QUEUE_METER_DIVISOR)
+            .unwrap_or(QUEUE_METER_MAX_WIDTH)
+            .clamp(QUEUE_METER_MIN_WIDTH, QUEUE_METER_MAX_WIDTH);
+        let [_, id_area, _, meter_area, pct_area] = Layout::horizontal([
+            Constraint::Length(QUEUE_MARK_WIDTH),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(meter_w),
+            Constraint::Length(QUEUE_PCT_WIDTH),
+        ])
+        .areas(Rect::new(0, 0, row_w, 1));
+        let id_w = usize::from(id_area.width);
+        let id_fit = fit_cells(entry.id.as_str(), id_w);
+        let id_pad = id_w.saturating_sub(display_width(&id_fit));
         let mut spans = vec![
             Span::styled(format!("{mark} "), mark_style),
             Span::styled(format!("{id_fit}{}", " ".repeat(id_pad)), self.theme.ink()),
+            Span::raw(" "),
         ];
         if let Some(pct) = pct_opt {
-            let (filled_str, empty_str) = meter_segments(pct, QUEUE_METER_WIDTH);
+            let meter_cells = usize::from(meter_area.width);
+            let (filled_str, empty_str) = meter_segments(pct, meter_cells);
             let meter_role = if pct == 0 || !entry.available {
                 ThemeRole::Attention
             } else {
                 ThemeRole::Healthy
             };
+            let pct_text = fit_right(&format!("{pct}%"), usize::from(pct_area.width));
             spans.push(Span::styled(filled_str, self.theme.role(meter_role)));
             spans.push(Span::styled(empty_str, self.theme.line()));
-            spans.push(Span::styled(format!(" {pct}%"), self.theme.ink()));
+            spans.push(Span::styled(pct_text, self.theme.ink()));
         } else {
-            spans.push(Span::styled(state_word, mark_style));
+            let right_w = usize::from(meter_area.width + pct_area.width);
+            let state_fit = fit_cells(&state_word, right_w);
+            spans.push(Span::styled(state_fit, mark_style));
         }
         Line::from(spans)
     }
