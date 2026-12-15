@@ -1,0 +1,40 @@
+  Toly / Accounts                                                                                          58 accounts
+  Problems first  ·  12 ready, 11 unknown, 12 unavailable, 12 failed, 11 off
+
+    Account        Provider State           Next window                   claude-work
+    acct-05-prod   Codex    Cooldown        Resets in 50m · 12m ago       Claude Code  ·  Work  ·  Priority 50
+    acct-10-prod   Agy      Cooldown        Resets in 55m · 12m ago       Login ok  ·  Checked 2m ago  ·  0 active
+    acct-15-prod   Copilot  Cooldown        Resets in 1h00m · 12m ago
+    acct-20-prod   Claude   Cooldown        Resets in 1h05m · 12m ago     Quota left             Resets (local)
+    acct-25-prod   Codex    Cooldown        Resets in 1h10m · 12m ago     5h    [###..] 72% left Today 16:40 (4h40m)
+    acct-30-prod   Agy      Cooldown        Resets in 1h15m · 12m ago     Week  [#....] 38% left Sun 17:00 (3d)
+    acct-35-prod   Copilot  Cooldown        Resets in 1h20m · 12m ago
+    acct-40-prod   Claude   Cooldown        Resets in 1h25m · 12m ago     Ready
+    acct-45-prod   Codex    Cooldown        Resets in 1h30m · 12m ago     Eligible for automatic selection.
+    acct-50-prod   Agy      Cooldown        Resets in 1h35m · 12m ago
+    acct-55-prod   Copilot  Cooldown        Resets in 1h40m · 12m ago     Profile
+    codex-home     Codex    Cooldown        Resets in 1h30m · 12m ago     profile  ~/profiles/claude-work
+    acct-07-prod   Copilot  Unknown         unknown · Never checked       sharing isolated login: provider login is
+    acct-12-prod   Claude   Unknown         unknown · Never checked       separate; other tools shared
+    acct-17-prod   Codex    Unknown         unknown · Never checked       added    2026-01-14  ·  priority 50
+    acct-22-prod   Agy      Unknown         unknown · Never checked
+    acct-27-prod   Copilot  Unknown         unknown · Never checked       Fleet
+    acct-32-prod   Claude   Unknown         unknown · Never checked       12 ready, 11 unknown, 12 unavailable, 12
+    acct-37-prod   Codex    Unknown         unknown · Never checked       failed, 11 off
+    acct-42-prod   Agy      Unknown         unknown · Never checked
+    acct-47-prod   Copilot  Unknown         unknown · Never checked       Scoped actions
+    acct-52-prod   Claude   Unknown         unknown · Never checked       Enter  Open detail & subviews
+    acct-57-prod   Codex    Unknown         unknown · Never checked       o / e  Options or edit metadata
+    acct-04-prod   Claude   Ready           5h [##...] 48% left (12m)     l / r  Log in or probe accounts
+    acct-09-prod   Codex    Ready           5h [####.] 83% left (12m)     Space  Enable or disable routing
+    acct-14-prod   Agy      Ready           5h [##...] 43% left (12m)
+    acct-19-prod   Copilot  Ready           5h [###..] 78% left (12m)
+    acct-24-prod   Claude   Ready           5h [#....] 38% left (12m)
+    acct-29-prod   Codex    Ready           5h [###..] 73% left (12m)
+    acct-34-prod   Agy      Ready           5h [#....] 33% left (12m)
+    acct-39-prod   Copilot  Ready           5h [###..] 68% left (12m)
+    acct-44-prod   Claude   Ready           5h [#....] 28% left (12m)
+    acct-49-prod   Codex    Ready           5h [###..] 63% left (12m)
+    acct-54-prod   Agy      Ready           5h [#....] 23% left (12m)
+  > claude-work    Claude   Ready           5h [###..] 72% left (2m)
+  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help

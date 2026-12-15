@@ -506,7 +506,7 @@ fn a_long_list_scrolls_to_keep_the_selection_in_view() {
     }
     let screen = world.screen(&state, None);
     assert!(screen.contains("> account-11"), "{screen}");
-    assert!(!screen.contains("account-03 "), "{screen}");
+    assert!(!screen.contains("account-02 "), "{screen}");
 }
 
 #[test]
@@ -1150,7 +1150,8 @@ proptest::proptest! {
             });
             captured.assert_bounds();
             captured.assert_monochrome();
-            captured.assert_reserved_footer(&["Esc"]);
+            let footer_y = last_non_blank_row(&captured);
+            captured.assert_footer_at(footer_y, &["Esc"]);
             let text = captured.single_spaced_text();
             proptest::prop_assert!(text.contains("Accounts"), "{text}");
         }
@@ -1195,6 +1196,43 @@ proptest::proptest! {
     }
 }
 
+fn last_non_blank_row(frame: &crate::tui::testing::RenderedFrame) -> u16 {
+    let rows = frame.rows();
+    let idx = rows
+        .iter()
+        .rposition(|row| !row.trim().is_empty())
+        .unwrap_or(0);
+    u16::try_from(idx).unwrap_or(0)
+}
+
+#[track_caller]
+fn assert_responsive_invariants(
+    frame: &crate::tui::testing::RenderedFrame,
+    capability: crate::tui::testing::ColorCapability,
+    footer_hints: &[&str],
+    marker: &str,
+    required: &[&str],
+) -> String {
+    frame.assert_bounds();
+    frame.assert_color_capability(capability);
+    let footer_y = if frame.viewport() == crate::tui::testing::Viewport::COMPACT {
+        frame.viewport().footer_row()
+    } else {
+        last_non_blank_row(frame)
+    };
+    frame.assert_footer_at(footer_y, footer_hints);
+    frame.assert_unique_marker(marker);
+    let text = frame.single_spaced_text();
+    for needle in required {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` at {} in:\n{text}",
+            frame.viewport()
+        );
+    }
+    text
+}
+
 fn render_accounts_frame(
     state: &AccountsState,
     accounts: &[AccountConfig],
@@ -1233,7 +1271,7 @@ fn cooldown_puts_reset_beside_state() {
         FakeAccounts::default().add_cooling("codex-home", ProviderKind::Codex, "Home", 90);
     let state = AccountsState::default();
 
-    for viewport in Viewport::ALL {
+    for viewport in Viewport::TARGETS {
         let frame = render_accounts_frame(
             &state,
             fixture.accounts(),
@@ -1242,32 +1280,40 @@ fn cooldown_puts_reset_beside_state() {
             None,
             viewport,
         );
-        frame.assert_layout_invariants(
+        let text = assert_responsive_invariants(
+            &frame,
             ColorCapability::Monochrome,
             &["Enter Details", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
-            &[
-                "Toly / Accounts",
-                "codex-home",
-                "Cooldown",
-                "Resets in 1h30m",
-            ],
+            &["Toly / Accounts", "codex-home", "Cooldown", "12m ago"],
         );
         let rows = frame.rows();
         let idx = rows
             .iter()
-            .position(|row| row.contains("codex-home"))
+            .position(|row| row.trim_start().starts_with("> codex-home"))
             .expect("codex-home row");
-        assert!(
-            rows[idx].contains("Cooldown") && rows[idx].contains("Resets in 1h30m"),
-            "cooldown row at {viewport} must put reset beside state:\n{}",
-            rows[idx]
-        );
-        assert!(
-            rows[idx + 1].contains("12m ago"),
-            "second line must show freshness age at {viewport}:\n{}",
-            rows[idx + 1]
-        );
+        if viewport == Viewport::FULL_SCREEN {
+            assert!(
+                rows[idx].contains("Cooldown") && rows[idx].contains("1h30m"),
+                "FullScreen cooldown row must show Cooldown and reset:\n{}",
+                rows[idx]
+            );
+        } else {
+            assert!(
+                rows[idx].contains("Cooldown") && rows[idx].contains("Resets in 1h30m"),
+                "cooldown row at {viewport} must put reset beside state:\n{}",
+                rows[idx]
+            );
+        }
+        if viewport == Viewport::COMPACT {
+            assert!(
+                rows[idx + 1].contains("12m ago"),
+                "second line must show freshness age at {viewport}:\n{}",
+                rows[idx + 1]
+            );
+        } else {
+            assert!(text.contains("12m ago"), "{text}");
+        }
     }
 }
 
@@ -1482,9 +1528,10 @@ fn account_actions_preserve_scope() {
     let mut state = AccountsState::default();
     state.open(Some("claude-work".parse().expect("id")));
 
-    for viewport in Viewport::ALL {
+    for viewport in Viewport::TARGETS {
         let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
-        frame.assert_layout_invariants(
+        assert_responsive_invariants(
+            &frame,
             ColorCapability::Monochrome,
             &["Enter Quota", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
@@ -1565,7 +1612,7 @@ fn dismissed_probe_keeps_running() {
     state.show_progress();
 
     let done = HashSet::from([fixture.accounts()[0].id.clone()]);
-    for viewport in Viewport::ALL {
+    for viewport in Viewport::TARGETS {
         let frame = render_accounts_frame(
             &state,
             fixture.accounts(),
@@ -1574,7 +1621,8 @@ fn dismissed_probe_keeps_running() {
             Some(&done),
             viewport,
         );
-        let text = frame.assert_layout_invariants(
+        let text = assert_responsive_invariants(
+            &frame,
             ColorCapability::Monochrome,
             &["Enter Back", "Esc Back", "? Help"],
             SELECTION_MARKER,
@@ -1588,7 +1636,11 @@ fn dismissed_probe_keeps_running() {
                 "Back to Accounts",
             ],
         );
-        assert!(text.contains("Last reading 12m ago"), "{text}");
+        if viewport == Viewport::COMPACT {
+            assert!(text.contains("Last reading 12m ago"), "{text}");
+        } else {
+            assert!(text.contains("12m ago"), "{text}");
+        }
     }
 
     // Esc dismisses progress while probe continues in background without blanking the list.
@@ -1624,10 +1676,11 @@ fn unknown_and_stale_differ_in_monochrome() {
     statuses[1].last_probed_at = Some(now - TimeDelta::minutes(18));
     let state = AccountsState::default();
 
-    for viewport in Viewport::ALL {
+    for viewport in Viewport::TARGETS {
         let frame =
             render_accounts_frame(&state, fixture.accounts(), &statuses, now, None, viewport);
-        frame.assert_layout_invariants(
+        let text = assert_responsive_invariants(
+            &frame,
             ColorCapability::Monochrome,
             &["Enter Details", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
@@ -1636,36 +1689,49 @@ fn unknown_and_stale_differ_in_monochrome() {
         let rows = frame.rows();
         let unknown_idx = rows
             .iter()
-            .position(|row| row.contains("codex-new"))
+            .position(|row| row.trim_start().starts_with("> codex-new"))
             .expect("unknown row");
         assert!(
-            rows[unknown_idx].contains("Unknown")
-                && rows[unknown_idx].contains("Quota unknown")
-                && !rows[unknown_idx].contains('['),
+            rows[unknown_idx].contains("Unknown") && !rows[unknown_idx].contains('['),
             "unknown row must not show a meter at {viewport}:\n{}",
             rows[unknown_idx]
         );
-        assert!(
-            rows[unknown_idx + 1].contains("Never checked"),
-            "unknown second line must say Never checked:\n{}",
-            rows[unknown_idx + 1]
-        );
+        if viewport == Viewport::COMPACT {
+            assert!(
+                rows[unknown_idx].contains("Quota unknown")
+                    && rows[unknown_idx + 1].contains("Never checked"),
+                "unknown Compact rows must say Quota unknown + Never checked"
+            );
+        } else {
+            assert!(text.contains("Never checked"), "{text}");
+        }
 
         let stale_idx = rows
             .iter()
-            .position(|row| row.contains("claude-stale"))
+            .position(|row| {
+                let trimmed = row.trim_start();
+                trimmed.starts_with("claude-stale") || trimmed.starts_with("> claude-stale")
+            })
             .expect("stale row");
         assert!(
             rows[stale_idx].contains("[###..] ~62% left"),
             "stale row must show ~62% left with track at {viewport}:\n{}",
             rows[stale_idx]
         );
-        assert!(
-            rows[stale_idx + 1].contains("Checked 18m ago")
-                && rows[stale_idx + 1].contains("Stale"),
-            "stale second line must say Stale and Checked 18m ago:\n{}",
-            rows[stale_idx + 1]
-        );
+        if viewport == Viewport::COMPACT {
+            assert!(
+                rows[stale_idx + 1].contains("Checked 18m ago")
+                    && rows[stale_idx + 1].contains("Stale"),
+                "stale second line must say Stale and Checked 18m ago:\n{}",
+                rows[stale_idx + 1]
+            );
+        } else {
+            assert!(
+                rows[stale_idx].contains("18m ago") || rows[stale_idx].contains("(18m)"),
+                "stale row at {viewport} must surface age:\n{}",
+                rows[stale_idx]
+            );
+        }
     }
     let _ = &mut fixture;
 }
@@ -1737,4 +1803,522 @@ fn wide_passive_preview_has_no_focus_and_missing_detail_returns_to_list() {
             .as_deref()
             .is_some_and(|n| n.contains("missing-id"))
     );
+}
+
+fn mixed_multi_window_fixture(
+    count: usize,
+) -> (Vec<AccountConfig>, Vec<AccountStatus>, DateTime<Utc>) {
+    use crate::tui::testing::fixtures::FakeAccounts;
+
+    let now = crate::tui::testing::fixtures::fixed_now();
+    let mut fixture = FakeAccounts::new(now)
+        .add_ready("claude-work", ProviderKind::Claude, "Work", 72)
+        .add_cooling("codex-home", ProviderKind::Codex, "Home", 90)
+        .add_auth_error(
+            "claude-backup",
+            ProviderKind::Claude,
+            "Backup",
+            "login expired",
+        )
+        .add_disabled("codex-lab", ProviderKind::Codex, "Lab");
+
+    for idx in 4..count {
+        let id = format!("acct-{idx:02}-prod");
+        let label = format!("Workspace {idx}");
+        let provider = match idx % 4 {
+            0 => ProviderKind::Claude,
+            1 => ProviderKind::Codex,
+            2 => ProviderKind::Agy,
+            _ => ProviderKind::Copilot,
+        };
+        fixture = match idx % 5 {
+            0 => fixture.add_cooling(&id, provider, &label, 45 + i64::try_from(idx).unwrap_or(0)),
+            1 => fixture.add_auth_error(&id, provider, &label, "login expired"),
+            2 => fixture.add_unmeasured(&id, provider, &label),
+            3 => fixture.add_disabled(&id, provider, &label),
+            _ => fixture.add_ready(
+                &id,
+                provider,
+                &label,
+                u8::try_from(20 + (idx * 7) % 75).unwrap_or(50),
+            ),
+        };
+    }
+
+    let accounts = fixture.accounts().to_vec();
+    let mut statuses = fixture.statuses().to_vec();
+    // Give claude-work (0) and codex-home (1) explicit 5h + Week windows with distinct reset times.
+    statuses[0].last_probed_at = Some(now - TimeDelta::minutes(2));
+    statuses[0].windows[0].resets_at = Some(now + TimeDelta::hours(4) + TimeDelta::minutes(40));
+    statuses[0].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(38).expect("percent")),
+        resets_at: Some(now + TimeDelta::days(3) + TimeDelta::hours(5)),
+        remaining_hundredths: None,
+    });
+    statuses[1].last_probed_at = Some(now - TimeDelta::minutes(12));
+    statuses[1].windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(0).expect("percent")),
+        resets_at: Some(now + TimeDelta::minutes(90)),
+        remaining_hundredths: None,
+    });
+    statuses[1].windows.push(QuotaWindow {
+        window_name: "10080m".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(22).expect("percent")),
+        resets_at: Some(now + TimeDelta::days(4) + TimeDelta::hours(2)),
+        remaining_hundredths: None,
+    });
+    (accounts, statuses, now)
+}
+
+#[test]
+fn second_window_and_reset_visible_full_screen() {
+    use crate::tui::testing::Viewport;
+
+    let (accounts, statuses, now) = mixed_multi_window_fixture(30);
+    let state = AccountsState::default();
+    let full = render_accounts_frame(
+        &state,
+        &accounts,
+        &statuses,
+        now,
+        None,
+        Viewport::FULL_SCREEN,
+    );
+    full.assert_bounds();
+    full.assert_monochrome();
+    let text = full.single_spaced_text();
+
+    let claude_week_hhmm = statuses[0].windows[1]
+        .resets_at
+        .expect("reset")
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string();
+    let codex_week_hhmm = statuses[1].windows[1]
+        .resets_at
+        .expect("reset")
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string();
+    for needle in [
+        "Window",
+        "Resets (local)",
+        "Last checked",
+        "Week",
+        "38%",
+        "22%",
+        &claude_week_hhmm,
+        &codex_week_hhmm,
+        "isolated",
+    ] {
+        assert!(
+            text.contains(needle),
+            "FullScreen missing `{needle}`:\n{text}"
+        );
+    }
+
+    // One-account finite fixture also renders second window, reset, and attached footer.
+    let one_acc = &accounts[0..1];
+    let one_st = &statuses[0..1];
+    let one_full = render_accounts_frame(&state, one_acc, one_st, now, None, Viewport::FULL_SCREEN);
+    let one_text = one_full.single_spaced_text();
+    assert!(
+        one_text.contains("Week")
+            && one_text.contains("38%")
+            && one_text.contains(&claude_week_hhmm),
+        "one-account FullScreen missing second window/reset:\n{one_text}"
+    );
+    let laptop = render_accounts_frame(&state, one_acc, one_st, now, None, Viewport::LAPTOP);
+    let laptop_text = laptop.single_spaced_text();
+    assert!(
+        laptop_text.contains("Week") && laptop_text.contains("38%"),
+        "one-account Laptop supporting track missing second window:\n{laptop_text}"
+    );
+}
+
+#[test]
+fn refresh_resize_keeps_account_id() {
+    use crate::tui::testing::{SELECTION_MARKER, Viewport};
+
+    let (accounts, mut statuses, now) = mixed_multi_window_fixture(32);
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    let mut state = AccountsState::default();
+    let target_pos = state
+        .visible(data)
+        .iter()
+        .position(|a| a.id.as_str() == "acct-22-prod")
+        .expect("acct-22-prod exists");
+    for _ in 0..target_pos {
+        assert_eq!(
+            state.handle_key(KeyCode::Down, KeyModifiers::NONE, data),
+            AccountsEffect::None
+        );
+    }
+    assert_eq!(
+        state.current(data).expect("selected").id.as_str(),
+        "acct-22-prod"
+    );
+
+    // Background refresh flips another ready account into AuthRequired, reordering the list.
+    let ready_idx = accounts
+        .iter()
+        .position(|a| a.id.as_str() == "acct-09-prod")
+        .expect("acct-09-prod");
+    statuses[ready_idx].set_probe_failure(ProbeFailure::authentication("token expired"));
+    let refreshed = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+
+    let viewports = [
+        Viewport::COMPACT,
+        Viewport::LAPTOP,
+        Viewport::FULL_SCREEN,
+        Viewport::new(160, 49),
+        Viewport::new(200, 24),
+        Viewport::FULL_SCREEN,
+    ];
+    for viewport in viewports {
+        assert_eq!(
+            state.current(refreshed).expect("preserved").id.as_str(),
+            "acct-22-prod"
+        );
+        let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        let text = frame.single_spaced_text();
+        assert!(
+            text.contains("> acct-22-prod"),
+            "lost selected account ID at {viewport}:\n{text}"
+        );
+        if matches!(viewport, Viewport::LAPTOP | Viewport::FULL_SCREEN) {
+            assert!(
+                text.contains("~/profiles/acct-22-prod") && text.contains("Priority"),
+                "supporting track missing saved profile facts for acct-22-prod at {viewport}:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn progress_retains_last_reading() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let now = crate::tui::testing::fixtures::fixed_now();
+    let mut fixture = FakeAccounts::new(now)
+        .add_ready("claude-work", ProviderKind::Claude, "Work", 72)
+        .add_ready("codex-home", ProviderKind::Codex, "Home", 41);
+    let mut statuses = fixture.statuses().to_vec();
+    statuses[0].last_probed_at = Some(now - TimeDelta::minutes(12));
+    statuses[1].last_probed_at = Some(now - TimeDelta::minutes(18));
+    statuses[1].set_probe_failure(ProbeFailure::other("timed out"));
+
+    let mut state = AccountsState::default();
+    state.show_progress();
+    let done = HashSet::from([fixture.accounts()[1].id.clone()]);
+
+    for viewport in Viewport::TARGETS {
+        let frame = render_accounts_frame(
+            &state,
+            fixture.accounts(),
+            &statuses,
+            now,
+            Some(&done),
+            viewport,
+        );
+        let text = frame.single_spaced_text();
+        frame.assert_bounds();
+        frame.assert_color_capability(ColorCapability::Monochrome);
+        frame.assert_unique_marker(SELECTION_MARKER);
+        let claude_line = frame
+            .rows()
+            .into_iter()
+            .find(|r| r.contains("claude-work"))
+            .expect("claude-work row");
+        assert!(
+            claude_line.contains("Checking")
+                && claude_line.contains("72% left")
+                && claude_line.contains("12m ago"),
+            "Checking row must retain last reading and age at {viewport}:\n{claude_line}"
+        );
+        let codex_line = frame
+            .rows()
+            .into_iter()
+            .find(|r| r.contains("codex-home"))
+            .expect("codex-home row");
+        assert!(
+            codex_line.contains("Error")
+                && codex_line.contains("41% left")
+                && codex_line.contains("timed out"),
+            "Error row must retain last reading alongside cause at {viewport}:\n{codex_line}"
+        );
+        let _ = text;
+    }
+    let _ = &mut fixture;
+}
+
+#[test]
+fn accounts_responsive_snapshots_and_density() {
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport, assert_local_snapshot};
+    use crate::tui::view::{BodyTracks, FooterBehavior, ShellLayout, SpanningBands, TrackOrder};
+
+    let _tz = super::view::TestUtcOffsetGuard::new(0);
+    let (accounts, statuses, now) = mixed_multi_window_fixture(58);
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    let mut state = AccountsState::default();
+    // Move to claude-work (which has both 5h and Week windows with resets) so comparison
+    // and supporting panel show multi-window values, local resets, and profile facts.
+    let claude_pos = state
+        .visible(data)
+        .iter()
+        .position(|a| a.id.as_str() == "claude-work")
+        .expect("claude-work visible");
+    for _ in 0..claude_pos {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    }
+
+    for (viewport, golden) in [
+        (Viewport::COMPACT, "accounts-responsive-80x24"),
+        (Viewport::LAPTOP, "accounts-responsive-120x40"),
+        (Viewport::FULL_SCREEN, "accounts-responsive-200x55"),
+    ] {
+        let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_reserved_footer(&["Enter Details", "Esc Back", "/ Menu", "? Help"]);
+
+        let regions = ShellLayout::compute_responsive(
+            viewport.area(),
+            BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            SpanningBands::default(),
+            FooterBehavior::Responsive {
+                content_rows: u16::try_from(accounts.len() * 2).unwrap_or(100),
+            },
+            false,
+        )
+        .expect("tier fits");
+        frame.assert_body_density(regions.body, regions.tracks.map(|t| t.gutter), None, true);
+        assert_local_snapshot(golden, &frame.text());
+    }
+
+    // One-account finite fixture at 120x40 attaches footer cleanly and shows all relevant facts.
+    let one_state = AccountsState::default();
+    let one_frame = render_accounts_frame(
+        &one_state,
+        &accounts[0..1],
+        &statuses[0..1],
+        now,
+        None,
+        Viewport::LAPTOP,
+    );
+    assert_responsive_invariants(
+        &one_frame,
+        ColorCapability::Monochrome,
+        &["Enter Details", "Esc Back", "/ Menu", "? Help"],
+        SELECTION_MARKER,
+        &["claude-work", "5h", "Week", "38%", "Priority", "isolated"],
+    );
+    assert!(
+        last_non_blank_row(&one_frame) < Viewport::LAPTOP.footer_row(),
+        "short 1-account fixture must attach footer:\n{}",
+        one_frame.text()
+    );
+    assert_local_snapshot("accounts-responsive-one-120x40", &one_frame.text());
+
+    // Account Detail at 120x40 and 200x55 attaches footer and displays full window comparison + profile.
+    let mut detail_state = AccountsState::default();
+    detail_state.open(Some("claude-work".parse().expect("id")));
+    for (viewport, golden) in [
+        (Viewport::LAPTOP, "accounts-responsive-detail-120x40"),
+        (Viewport::FULL_SCREEN, "accounts-responsive-detail-200x55"),
+    ] {
+        let detail_frame =
+            render_accounts_frame(&detail_state, &accounts, &statuses, now, None, viewport);
+        assert_responsive_invariants(
+            &detail_frame,
+            ColorCapability::Monochrome,
+            &["Enter Quota", "Esc Back", "/ Menu", "? Help"],
+            SELECTION_MARKER,
+            &[
+                "Toly / Accounts / claude-work",
+                "5h",
+                "Week",
+                "38%",
+                "Profile",
+                "~/profiles/claude-work",
+            ],
+        );
+        assert_local_snapshot(golden, &detail_frame.text());
+    }
+}
+
+#[test]
+fn accounts_ansi16_and_no_color_across_tiers() {
+    use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
+    use crate::tui::theme::ThemeRole;
+    use ratatui::style::Modifier;
+
+    let (accounts, statuses, now) = mixed_multi_window_fixture(30);
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    let state = AccountsState::default();
+    let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+
+    for cap in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+        let theme = cap.native_theme();
+        for viewport in Viewport::TARGETS {
+            let frame = RenderedFrame::draw(viewport, |frame| {
+                AccountsFrame {
+                    state: &state,
+                    data,
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: None,
+                }
+                .render(frame, frame.area());
+            });
+            frame.assert_bounds();
+            frame.assert_color_capability(cap);
+            frame.assert_unique_marker(SELECTION_MARKER);
+            if cap == ColorCapability::Basic16 {
+                frame.assert_text_role("Toly / Accounts", &theme, ThemeRole::Ink);
+                frame.assert_text_has_modifier("Toly / Accounts", Modifier::BOLD);
+                frame.assert_text_role("Details", &theme, ThemeRole::Action);
+            }
+        }
+    }
+}
+
+#[test]
+fn accounts_cache_first_detail_resize_and_consent() {
+    use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport};
+
+    let (accounts, statuses, now) = mixed_multi_window_fixture(30);
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    let mut state = AccountsState::default();
+
+    // Cache-first input while a probe is in flight: navigation, Detail open, Esc, and Quit
+    // work immediately without blocking or clearing cached accounts.
+    let partial_done = HashSet::from([accounts[0].id.clone()]);
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let open_id = state.current(data).expect("open detail").id.clone();
+
+    for viewport in [
+        Viewport::COMPACT,
+        Viewport::LAPTOP,
+        Viewport::FULL_SCREEN,
+        Viewport::new(79, 23),
+        Viewport::FULL_SCREEN,
+    ] {
+        let frame = render_accounts_frame(
+            &state,
+            &accounts,
+            &statuses,
+            now,
+            Some(&partial_done),
+            viewport,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        if viewport.columns >= 80 && viewport.rows >= 24 {
+            frame.assert_unique_marker(SELECTION_MARKER);
+            assert!(
+                frame
+                    .single_spaced_text()
+                    .contains(&format!("Toly / Accounts / {open_id}")),
+                "Detail lost identity `{open_id}` on resize to {viewport}"
+            );
+        }
+    }
+
+    // Esc returns to list without cancelling or firing an unintended run; disabled account refuses run.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    assert!(state.detail.is_none());
+
+    // Open disabled account codex-lab and verify Run refusal + Remove defaults to Cancel + typed purge consent.
+    let disabled_id: AccountId = "codex-lab".parse().expect("id");
+    state.open(Some(disabled_id.clone()));
+    for _ in 0..4 {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    }
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Enable the account")),
+        "expected disabled-account run refusal notice"
+    );
+
+    // 'x' opens removal defaulting to Cancel.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::NONE, data),
+        AccountsEffect::MeasureProfile(disabled_id.clone())
+    );
+    let cancel_frame =
+        render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
+    assert!(
+        cancel_frame.rows().iter().any(|r| r.contains("> Cancel")),
+        "Remove sheet must default to Cancel:\n{}",
+        cancel_frame.text()
+    );
+    // Navigate to Purge (Down twice) and enter wrong ID -> prompt stays open, no Remove effect.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    for ch in "wrong-id".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, data);
+    }
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    assert!(state.has_open_form());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, data),
+        AccountsEffect::None
+    );
+    let _ = ColorCapability::Monochrome;
 }

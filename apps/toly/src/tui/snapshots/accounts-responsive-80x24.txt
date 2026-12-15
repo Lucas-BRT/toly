@@ -1,0 +1,24 @@
+  Toly / Accounts                                                  58 accounts
+  Problems first  ·  12 ready, 11 unknown, 12 unavailable, 12 failed, 11 off
+
+    acct-19-prod   Copilot  Ready           5h [###..] 78% left
+    Resets in 4h00m · Checked 12m ago · Workspace 19 · Priority 50
+    acct-24-prod   Claude   Ready           5h [#....] 38% left
+    Resets in 4h00m · Checked 12m ago · Workspace 24 · Priority 50
+    acct-29-prod   Codex    Ready           5h [###..] 73% left
+    Resets in 4h00m · Checked 12m ago · Workspace 29 · Priority 50
+    acct-34-prod   Agy      Ready           5h [#....] 33% left
+    Resets in 4h00m · Checked 12m ago · Workspace 34 · Priority 50
+    acct-39-prod   Copilot  Ready           5h [###..] 68% left
+    Resets in 4h00m · Checked 12m ago · Workspace 39 · Priority 50
+    acct-44-prod   Claude   Ready           5h [#....] 28% left
+    Resets in 4h00m · Checked 12m ago · Workspace 44 · Priority 50
+    acct-49-prod   Codex    Ready           5h [###..] 63% left
+    Resets in 4h00m · Checked 12m ago · Workspace 49 · Priority 50
+    acct-54-prod   Agy      Ready           5h [#....] 23% left
+    Resets in 4h00m · Checked 12m ago · Workspace 54 · Priority 50
+  > claude-work    Claude   Ready           5h [###..] 72% left
+    Week 38% left · Resets in 3d · Checked 2m ago · Work · Priority 50
+
+
+  Enter Details  f Filters  a Add  i Import  Esc Back  / Menu  ? Help
