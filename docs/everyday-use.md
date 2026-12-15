@@ -475,7 +475,7 @@ Claude Code, `agy`, Codex (MCP footer), GitHub Copilot CLI (`$COPILOT_HOME/setti
   leaves symlinks or invalid JSON untouched. Because Copilot CLI's status line
   input does not carry plan quota, the bar shows the account's last probed
   quota alongside local session telemetry.
-- Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
+- Every quota style (`percent`, `blocks`, `compact`) labels whether the
   percentage is `left` or `used` and, with `statusline-reset on`, shows
   `(resets in ...)`.
 - When a live reading hits a usage limit (0% left / 100% used), toly records a
