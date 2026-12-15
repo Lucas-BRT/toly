@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
 use crate::integrations::shell::{model_candidates, provider_candidates};
-use crate::render::StatusTable;
+use crate::render::{OutputMode, StatusTable};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Args;
@@ -77,7 +77,7 @@ impl Execute for Ls {
                 .context("failed to write model quota")
         } else {
             table
-                .write_to(&mut out, now)
+                .write_for_mode(&mut out, now, OutputMode::detect_stdout())
                 .context("failed to write status table")
         }
     }

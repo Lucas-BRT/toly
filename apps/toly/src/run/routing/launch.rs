@@ -3,7 +3,8 @@
 use crate::app::App;
 use crate::integrations::statusline;
 use crate::ops::login::sign_in;
-use crate::run::decision::Selection;
+use crate::render::OutputMode;
+use crate::run::decision::{Selection, write_native_preview};
 use crate::run::handover::Carried;
 use crate::run::observer::RunObserver;
 use crate::run::routing::handover::confirm_handover;
@@ -103,8 +104,9 @@ impl App {
             return Ok(exit);
         }
         if req.dry_run {
+            let mode = OutputMode::detect_stdout();
             self.plan_run(req, project, &cwd, &self.state)?
-                .write_to(&mut out, req)?;
+                .write_for_mode(&mut out, req, &self.state.statuses, mode)?;
             return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
@@ -159,8 +161,14 @@ impl App {
             )
             .with_context(|| format!("{name} executable not found"))?;
         if req.dry_run {
-            writeln!(out, "selection: native {name} configuration")?;
-            writeln!(out, "executable: {}", executable.display())?;
+            write_native_preview(
+                out,
+                provider,
+                name,
+                &executable,
+                req,
+                OutputMode::detect_stdout(),
+            )?;
             return Ok(Some(AgentExit::SUCCESS));
         }
         let status = process::Command::new(executable)
