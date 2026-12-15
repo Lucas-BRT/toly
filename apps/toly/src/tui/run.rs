@@ -11,6 +11,7 @@ mod maintenance;
 mod preferences;
 mod screen;
 mod sessions;
+mod settings_jobs;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +106,8 @@ struct Interface {
     welcome: WelcomeState,
     /// The release search that has not ended.
     searching: Option<Receiver<Result<ReleaseCheck, String>>>,
+    /// Latest newer release tag discovered during the session (persisted across screen exits).
+    discovered_update: Option<String>,
     /// A saved preference changed how the interface looks or behaves.
     restyled: Option<UiOptions>,
     /// The settings behind [`Surroundings`] changed.
@@ -120,6 +123,7 @@ struct Interface {
     /// The last run, until the next one.
     ended: Option<Ended>,
     account_reads: account_reads::AccountReads,
+    settings_jobs: settings_jobs::SettingsJobs,
 }
 
 impl Interface {
@@ -157,12 +161,14 @@ impl Interface {
             account_telemetry: BTreeMap::new(),
             cwd,
             searching: None,
+            discovered_update: None,
             redescribe: false,
             options: None,
             options_baseline: None,
             mascot: options.mascot(),
             ended: None,
             account_reads: account_reads::AccountReads::default(),
+            settings_jobs: settings_jobs::SettingsJobs::default(),
         }
     }
     pub(in crate::tui::run) fn has_background_job(&self) -> bool {
@@ -171,6 +177,7 @@ impl Interface {
             || self.doctor_job.is_some()
             || self.searching.is_some()
             || self.account_reads.has_pending()
+            || self.settings_jobs.has_pending()
     }
 
     fn start_sessions_job_with(
@@ -200,7 +207,11 @@ impl Interface {
         runtime_state: &RuntimeState,
         focus: Option<&AccountId>,
     ) {
-        if let Ok(prefs) = host.preferences() {
+        if let Some(prefs) = host.cached_preferences() {
+            self.telemetry.set_autocompact(prefs.autocompact);
+        } else if host.preferences_job().is_none()
+            && let Ok(prefs) = host.preferences()
+        {
             self.telemetry.set_autocompact(prefs.autocompact);
         }
         self.telemetry.set_refreshing(true);
@@ -297,7 +308,7 @@ impl Interface {
         }
     }
 
-    fn poll_background(&mut self, host: &impl Host) {
+    fn poll_background(&mut self, host: &mut impl Host) {
         self.receive_release();
         self.receive_sessions();
         self.receive_doctor();
@@ -305,6 +316,7 @@ impl Interface {
         self.maybe_refresh_telemetry(host);
         self.account_reads
             .poll(self.screen, &mut self.welcome, &mut self.accounts);
+        self.poll_settings_jobs(host);
     }
 
     fn receive_sessions(&mut self) {
@@ -461,6 +473,7 @@ pub(crate) fn run_with_sessions(
     }
 
     interface.account_reads.cancel_all();
+    interface.settings_jobs.cancel_reads();
     Ok(())
 }
 

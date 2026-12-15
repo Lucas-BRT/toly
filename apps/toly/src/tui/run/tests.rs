@@ -316,7 +316,7 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
     interface.load_telemetry(&mut host, &state, None);
     assert!(interface.telemetry_job.is_some());
     for _ in 0..200 {
-        interface.poll_background(&host);
+        interface.poll_background(&mut host);
         if interface.telemetry_job.is_none() {
             break;
         }
@@ -337,7 +337,7 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
     interface.check(&mut host);
     assert!(interface.doctor_job.is_some());
     for _ in 0..200 {
-        interface.poll_background(&host);
+        interface.poll_background(&mut host);
         if interface.doctor_job.is_none() {
             break;
         }
@@ -1107,7 +1107,7 @@ fn stalled_welcome_scan_accepts_escape() {
     let mut state = RuntimeState::default();
     interface.manage(&mut host, &mut state, change);
     assert_eq!(interface.screen, Screen::Home);
-    interface.poll_background(&host);
+    interface.poll_background(&mut host);
     let _ = tx.send(Vec::new());
 }
 
@@ -1222,7 +1222,7 @@ fn stale_preview_cannot_authorize_replacement() {
         .expect("send stale preview");
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
-        interface.poll_background(&host);
+        interface.poll_background(&mut host);
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -1310,4 +1310,518 @@ fn partial_import_rescan_is_async() {
         Step::Manage(Manage::Welcome(WelcomeEffect::Finish))
     ));
     let _ = tx_rescan.send(Vec::new());
+}
+
+struct SyncBlockedSettingsHost {
+    accounts: Vec<AccountConfig>,
+    cwd: std::path::PathBuf,
+    setup_apply_calls: std::sync::atomic::AtomicUsize,
+    applied_changes: Arc<Mutex<Vec<PreferenceChange>>>,
+    prefs_rxs:
+        Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<crate::tui::run::host::PreferencesScan>>>>>,
+    tools_rxs: Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<crate::ops::tools::ToolsView>>>>>,
+    providers_rxs: Arc<
+        Mutex<Vec<std::sync::mpsc::Receiver<Vec<crate::ops::providers::ProviderUpdateTarget>>>>,
+    >,
+    setup_rxs: Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<crate::ops::setup::SetupStatus>>>>>,
+    setup_apply_rxs:
+        Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<crate::ops::setup::SetupOutcome>>>>>,
+    prefer_rxs:
+        Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<crate::tui::run::host::PreferenceSave>>>>>,
+    release_rxs: Arc<Mutex<Vec<std::sync::mpsc::Receiver<Result<ReleaseCheck>>>>>,
+}
+
+impl SyncBlockedSettingsHost {
+    fn new(accounts: Vec<AccountConfig>) -> Self {
+        Self {
+            accounts,
+            cwd: std::path::PathBuf::from("/tmp/toly-settings-sync-blocked"),
+            setup_apply_calls: std::sync::atomic::AtomicUsize::new(0),
+            applied_changes: Arc::default(),
+            prefs_rxs: Arc::default(),
+            tools_rxs: Arc::default(),
+            providers_rxs: Arc::default(),
+            setup_rxs: Arc::default(),
+            setup_apply_rxs: Arc::default(),
+            prefer_rxs: Arc::default(),
+            release_rxs: Arc::default(),
+        }
+    }
+}
+
+impl Host for SyncBlockedSettingsHost {
+    fn accounts(&self) -> &[AccountConfig] {
+        &self.accounts
+    }
+    fn routes(&self, _: &RuntimeState) -> Vec<AgentRoute> {
+        Vec::new()
+    }
+    fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn edit_account(
+        &mut self,
+        _: &AccountId,
+        _: Option<&AccountId>,
+        _: Option<AccountLabel>,
+        _: Option<Priority>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn profile_size(&self, _: &AccountId) -> Option<FolderSize> {
+        None
+    }
+    fn remove_account(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn add_preview(&self, _: ProviderKind, _: Option<&AccountId>) -> AddPreview {
+        unreachable!()
+    }
+    fn add_account(&mut self, _: NewAccount) -> Result<AccountId> {
+        unreachable!()
+    }
+    fn import_candidates(&self) -> Vec<ImportCandidate> {
+        Vec::new()
+    }
+    fn import(&mut self, _: Vec<ProviderKind>) -> Result<Vec<Imported>> {
+        Ok(Vec::new())
+    }
+    fn routing(&mut self, _: &RuntimeState) -> Result<RoutingView> {
+        unreachable!()
+    }
+    fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
+        Ok(())
+    }
+    fn describe_project(&self) -> (String, String, Vec<ChainName>) {
+        (String::new(), String::new(), Vec::new())
+    }
+    fn cached_preferences(&self) -> Option<Preferences> {
+        Some(Preferences::of(&toly_store::AppConfig::default()))
+    }
+    fn preferences(&mut self) -> Result<Preferences> {
+        panic!("preferences must not run synchronously on the input thread")
+    }
+    fn preferences_job(&self) -> Option<crate::tui::run::host::PreferencesJob> {
+        let rx = {
+            let mut q = self.prefs_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Some(Box::new(move || match rx {
+            Some(rx) => rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))),
+            None => Ok((Preferences::of(&toly_store::AppConfig::default()), None)),
+        }))
+    }
+    fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+        panic!("set_preference must not run synchronously on the input thread")
+    }
+    fn prefer_job(&self, change: &PreferenceChange) -> Option<crate::tui::run::host::PreferJob> {
+        self.applied_changes
+            .lock()
+            .expect("lock")
+            .push(change.clone());
+        let rx = {
+            let mut q = self.prefer_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        let change = change.clone();
+        Some(Box::new(move || {
+            if let Some(rx) = rx {
+                rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+            } else {
+                let mut cfg = toly_store::AppConfig::default();
+                change.apply(&mut cfg);
+                Ok((no_color_options(), Some(cfg)))
+            }
+        }))
+    }
+    fn calibrate_autocompact(&mut self, _: AutocompactPreset) -> Result<CalibrationApplyOutcome> {
+        Ok(CalibrationApplyOutcome::default())
+    }
+    fn release_check_job(&self) -> ReleaseCheckJob {
+        let rx = self.release_rxs.lock().expect("lock").remove(0);
+        Box::new(move || rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))))
+    }
+    fn update(&mut self, _: &str) -> UpdateOutcome {
+        unreachable!()
+    }
+    fn provider_update_targets(&self) -> Vec<crate::ops::providers::ProviderUpdateTarget> {
+        panic!("provider_update_targets must not run synchronously on the input thread")
+    }
+    fn provider_targets_job(&self) -> Option<crate::tui::run::host::ProviderTargetsJob> {
+        let rx = {
+            let mut q = self.providers_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Some(Box::new(move || {
+            rx.and_then(|rx| rx.recv().ok()).unwrap_or_default()
+        }))
+    }
+    fn tools(&self) -> Result<crate::ops::tools::ToolsView> {
+        panic!("tools must not run synchronously on the input thread")
+    }
+    fn tools_job(&self) -> Option<crate::tui::run::host::ToolsJob> {
+        let rx = {
+            let mut q = self.tools_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Some(Box::new(move || match rx {
+            Some(rx) => rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))),
+            None => Ok(crate::ops::tools::ToolsView::default()),
+        }))
+    }
+    fn setup_status(&self) -> Result<crate::ops::setup::SetupStatus> {
+        panic!("setup_status must not run synchronously on the input thread")
+    }
+    fn setup_status_job(&self) -> Option<crate::tui::run::host::SetupStatusJob> {
+        let rx = {
+            let mut q = self.setup_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Some(Box::new(move || match rx {
+            Some(rx) => rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))),
+            None => Ok(crate::ops::setup::SetupStatus::default()),
+        }))
+    }
+    fn apply_setup(
+        &mut self,
+        _: crate::ops::setup::SetupOperation,
+    ) -> Result<crate::ops::setup::SetupOutcome> {
+        panic!("apply_setup must not run synchronously on the input thread")
+    }
+    fn setup_apply_job(
+        &self,
+        _: crate::ops::setup::SetupOperation,
+    ) -> Option<crate::tui::run::host::SetupApplyJob> {
+        self.setup_apply_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let rx = {
+            let mut q = self.setup_apply_rxs.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Some(Box::new(move || match rx {
+            Some(rx) => rx.recv().unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))),
+            None => Ok(crate::ops::setup::SetupOutcome {
+                lines: Vec::new(),
+                summary: "Timer installed".to_owned(),
+            }),
+        }))
+    }
+    fn finish_setup(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn doctor(&mut self) -> Result<Vec<CheckItem>> {
+        Ok(Vec::new())
+    }
+    fn profile_of(&self, _: &AccountConfig) -> String {
+        String::new()
+    }
+    fn plan(&self, _: &RunRequest, _: &RuntimeState) -> Result<RunPlan> {
+        unreachable!()
+    }
+    fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
+        unreachable!()
+    }
+    fn login(&mut self, _: &AccountId) -> Result<()> {
+        unreachable!()
+    }
+    fn probe_job(&self, _: Option<&AccountId>) -> ProbeJob {
+        Box::new(|_, _| Ok(String::new()))
+    }
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+    fn sessions_job(
+        &self,
+        _: &RuntimeState,
+        _: &crate::ops::sessions::SessionFilter,
+    ) -> crate::tui::run::host::SessionsJob {
+        Box::new(|| crate::ops::sessions::SessionScanReport {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn settings_accepts_back_during_tools_scan() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tools_tx, tools_rx) = mpsc::channel();
+    let mut host = SyncBlockedSettingsHost::new(fixture.accounts.clone());
+    host.tools_rxs.lock().expect("lock").push(tools_rx);
+    let mut interface = init_interface(&host, &RuntimeState::default(), no_color_options(), None);
+    let mut state = RuntimeState::default();
+
+    let step = interface.on_key(
+        KeyCode::Char('5'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    );
+    let Step::Manage(change) = step else {
+        panic!("expected ReadPreferences on entering Settings, got {step:?}");
+    };
+    interface.manage(&mut host, &mut state, change);
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(text.contains("Interface"), "Settings missing:\n{text}");
+    }
+    let back = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    assert!(matches!(back, Step::Stay));
+    assert_eq!(interface.screen, Screen::Home);
+
+    // Completing the held tools scan after leaving Settings delivers the result cleanly.
+    let _ = tools_tx.send(Ok(crate::ops::tools::ToolsView::default()));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while interface.has_background_job() && Instant::now() < deadline {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(interface.screen, Screen::Home);
+}
+
+#[test]
+fn slow_timer_discovery_does_not_block_keys() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (setup_tx, setup_rx) = mpsc::channel();
+    let (prov_tx, prov_rx) = mpsc::channel();
+    let mut host = SyncBlockedSettingsHost::new(fixture.accounts.clone());
+    host.setup_rxs.lock().expect("lock").push(setup_rx);
+    host.providers_rxs.lock().expect("lock").push(prov_rx);
+    let mut interface = init_interface(&host, &RuntimeState::default(), no_color_options(), None);
+    let mut state = RuntimeState::default();
+
+    let step =
+        interface.open_maintenance_in_settings(crate::tui::maintenance::MaintenanceStart::Setup);
+    let Step::Manage(change) = step else {
+        panic!("expected ReadPreferences, got {step:?}");
+    };
+    interface.manage(&mut host, &mut state, change);
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Install timer") || text.contains("Timer interval"),
+            "Background view missing while timer scan held:\n{text}"
+        );
+    }
+    assert_eq!(
+        interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO),
+        Step::Stay
+    );
+
+    let _ = setup_tx.send(Ok(crate::ops::setup::SetupStatus::default()));
+    let _ = prov_tx.send(Vec::new());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while interface.has_background_job() && Instant::now() < deadline {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn late_metadata_cannot_replace_new_settings() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use toly_store::{AppConfig, ThemeSetting};
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (stale_tx, stale_rx) = mpsc::channel();
+    let (fresh_tx, fresh_rx) = mpsc::channel();
+    let mut host = SyncBlockedSettingsHost::new(fixture.accounts.clone());
+    {
+        let mut q = host.prefs_rxs.lock().expect("lock");
+        q.push(stale_rx);
+        q.push(fresh_rx);
+    }
+    let mut interface = init_interface(&host, &RuntimeState::default(), no_color_options(), None);
+    let mut state = RuntimeState::default();
+    interface.screen = Screen::Settings;
+    interface
+        .settings
+        .open_tab(crate::tui::settings::Tab::Interface);
+
+    // Start first read (stale Light theme still in flight), then save Dark theme.
+    interface.manage(&mut host, &mut state, Manage::ReadPreferences);
+    interface.manage(
+        &mut host,
+        &mut state,
+        Manage::Prefer(PreferenceChange::Theme(ThemeSetting::Dark)),
+    );
+    let save_deadline = Instant::now() + Duration::from_secs(1);
+    while host.applied_changes.lock().expect("lock").is_empty() && Instant::now() < save_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Wait until the Dark preference write settles and triggers G2 read.
+    for _ in 0..20 {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Late G1 metadata carrying ThemeSetting::Light arrives AFTER the Dark write.
+    let stale_cfg = AppConfig {
+        theme: ThemeSetting::Light,
+        ..AppConfig::default()
+    };
+    let _ = stale_tx.send(Ok((Preferences::of(&stale_cfg), None)));
+    for _ in 0..10 {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            !text.contains("Theme ‹ light ›"),
+            "late G1 metadata overwrote newly saved dark theme:\n{text}"
+        );
+        assert!(
+            text.contains("Theme ‹ dark ›"),
+            "newly saved dark theme must stay visible:\n{text}"
+        );
+    }
+
+    let fresh_cfg = AppConfig {
+        theme: ThemeSetting::Dark,
+        ..AppConfig::default()
+    };
+    let _ = fresh_tx.send(Ok((Preferences::of(&fresh_cfg), None)));
+}
+
+#[test]
+fn apply_is_not_submitted_twice() {
+    use crate::ops::setup::{SetupOperation, SetupOutcome};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fixture = NavFixture::new();
+    let (apply_tx, apply_rx) = mpsc::channel();
+    let mut host = SyncBlockedSettingsHost::new(fixture.accounts.clone());
+    host.setup_apply_rxs.lock().expect("lock").push(apply_rx);
+    let mut interface = init_interface(&host, &RuntimeState::default(), no_color_options(), None);
+    let mut state = RuntimeState::default();
+    let op = SetupOperation::InstallTimer(crate::minutes::Minutes::declared(15));
+
+    interface.manage(&mut host, &mut state, Manage::ApplySetup(op));
+    interface.manage(&mut host, &mut state, Manage::ApplySetup(op));
+    assert_eq!(
+        host.setup_apply_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "duplicate in-flight apply must be rejected"
+    );
+
+    let _ = apply_tx.send(Ok(SetupOutcome {
+        lines: Vec::new(),
+        summary: "Timer installed".to_owned(),
+    }));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while interface.has_background_job() && Instant::now() < deadline {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn update_finishes_after_leaving_view() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx, rx) = mpsc::channel();
+    let mut host = SyncBlockedSettingsHost::new(fixture.accounts.clone());
+    host.release_rxs.lock().expect("lock").push(rx);
+    let mut interface = init_interface(&host, &RuntimeState::default(), no_color_options(), None);
+    let mut state = RuntimeState::default();
+
+    let step =
+        interface.open_maintenance_in_settings(crate::tui::maintenance::MaintenanceStart::Menu);
+    interface.manage(&mut host, &mut state, Manage::SearchRelease);
+    let _ = step;
+    // Navigate away to Home before release check completes.
+    let _ = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    let _ = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    assert_eq!(interface.screen, Screen::Home);
+
+    tx.send(Ok(ReleaseCheck {
+        latest: "v9.8.0".to_owned(),
+        is_newer: true,
+    }))
+    .expect("send release check");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while interface.searching.is_some() && Instant::now() < deadline {
+        interface.poll_background(&mut host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut surroundings = Surroundings {
+        state_file: Path::new("state.json"),
+        project: String::new(),
+        default_policy: String::new(),
+        chains: Vec::new(),
+        update: None,
+    };
+    interface.describe(&host, &mut surroundings);
+    assert_eq!(
+        surroundings.update.as_deref(),
+        Some("v9.8.0"),
+        "completed release check after leaving view must surface to Home/surroundings"
+    );
+
+    // Returning to Settings -> Updates still shows the completed release result.
+    let step =
+        interface.open_maintenance_in_settings(crate::tui::maintenance::MaintenanceStart::Menu);
+    if let Step::Manage(change) = step {
+        interface.manage(&mut host, &mut state, change);
+    }
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("v9.8.0 available") && text.contains("Install v9.8.0"),
+            "completed release result lost after re-entering Updates:\n{text}"
+        );
+    }
 }

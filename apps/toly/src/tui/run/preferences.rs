@@ -5,60 +5,45 @@ use crate::tui::routing::RoutingChange;
 use crate::tui::run::Interface;
 use crate::tui::run::feed::Feed;
 use crate::tui::run::host::{Host, Surroundings};
+use crate::tui::run::settings_jobs::SettingsMutation;
 use crate::tui::settings::PreferenceChange;
 use crate::tui::terminal::TerminalGuard;
 use anyhow::Result;
 use toly_core::AutocompactPreset;
 use toly_store::RuntimeState;
 
+macro_rules! settings_effects {
+    ($self:ident) => {
+        $crate::tui::run::settings_jobs::SettingsEffects {
+            settings: &mut $self.settings,
+            theme: &mut $self.theme,
+            mascot: &mut $self.mascot,
+            restyled: &mut $self.restyled,
+            redescribe: &mut $self.redescribe,
+            status: &mut $self.status,
+        }
+    };
+}
+pub(in crate::tui::run) use settings_effects;
+
 impl Interface {
     pub(in crate::tui::run) fn read_preferences(&mut self, host: &mut impl Host) {
-        self.settings
-            .set_provider_targets(host.provider_update_targets());
-        if let Ok(status) = host.setup_status() {
-            self.settings.set_setup_status(status);
-        }
-        match host.preferences() {
-            Ok(preferences) => self.settings.show(preferences),
-            Err(error) => self
-                .settings
-                .set_notice(format!("Could not read the settings: {error:#}")),
-        }
-        self.read_tools(host);
-    }
-
-    fn read_tools(&mut self, host: &impl Host) {
-        match host.tools() {
-            Ok(tools) => self.settings.set_tools(tools),
-            Err(error) => self
-                .settings
-                .set_notice(format!("Could not read MCP servers and skills: {error:#}")),
-        }
+        self.settings_jobs.start_all(host, &mut self.settings);
     }
 
     pub(in crate::tui::run) fn change_tool(&mut self, host: &mut impl Host, change: &ToolChange) {
-        let notice = match host.change_tool(change) {
-            Ok(summary) => summary,
-            Err(error) => format!("Could not change it: {error:#}"),
-        };
-        self.settings.set_notice(notice);
-        self.read_tools(host);
+        let mut effects = settings_effects!(self);
+        self.settings_jobs.enqueue_mutation(
+            SettingsMutation::Tool(change.clone()),
+            host,
+            &mut effects,
+        );
     }
 
     pub(in crate::tui::run) fn prefer(&mut self, host: &mut impl Host, change: PreferenceChange) {
-        match host.set_preference(change) {
-            Ok(options) => {
-                self.theme = options.theme;
-                self.mascot = options.mascot();
-                self.restyled = Some(options);
-                self.redescribe = true;
-                self.settings.set_notice("Saved.");
-            }
-            Err(error) => self
-                .settings
-                .set_notice(format!("Could not save: {error:#}")),
-        }
-        self.read_preferences(host);
+        let mut effects = settings_effects!(self);
+        self.settings_jobs
+            .enqueue_mutation(SettingsMutation::Prefer(change), host, &mut effects);
     }
 
     pub(in crate::tui::run) fn calibrate_autocompact(
@@ -66,21 +51,17 @@ impl Interface {
         host: &mut impl Host,
         preset: AutocompactPreset,
     ) {
-        match host.calibrate_autocompact(preset) {
-            Ok(outcome) => {
-                self.settings.set_notice(format!(
-                    "Calibrated ({}): {} adaptive, {} native, {} cleared.",
-                    outcome.preset,
-                    outcome.adaptive_models_applied,
-                    outcome.native_models_kept,
-                    outcome.stale_overrides_cleared
-                ));
-            }
-            Err(error) => self
-                .settings
-                .set_notice(format!("Calibration failed: {error:#}")),
-        }
-        self.read_preferences(host);
+        let mut effects = settings_effects!(self);
+        self.settings_jobs.enqueue_mutation(
+            SettingsMutation::Calibrate(preset),
+            host,
+            &mut effects,
+        );
+    }
+
+    pub(in crate::tui::run) fn poll_settings_jobs(&mut self, host: &mut impl Host) {
+        let mut effects = settings_effects!(self);
+        self.settings_jobs.poll(host, &mut effects);
     }
 
     /// Passes on to the terminal and the refresh what a saved preference changed.
@@ -102,6 +83,9 @@ impl Interface {
         host: &impl Host,
         surroundings: &mut Surroundings<'_>,
     ) {
+        if let Some(tag) = &self.discovered_update {
+            surroundings.update = Some(tag.clone());
+        }
         if std::mem::take(&mut self.redescribe) {
             (
                 surroundings.project,

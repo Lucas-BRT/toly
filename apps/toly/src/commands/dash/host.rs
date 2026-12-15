@@ -2,6 +2,8 @@
 
 #[path = "account_reads.rs"]
 mod account_reads;
+#[path = "settings_jobs.rs"]
+mod settings_jobs;
 
 use crate::app::App;
 use crate::app::Execute;
@@ -163,6 +165,117 @@ impl tui::Host for DashHost<'_> {
             replaced: program.as_ref().and_then(identity) != before,
             result,
         }
+    }
+
+    fn cached_preferences(&self) -> Option<tui::Preferences> {
+        Some(settings_jobs::cached_preferences(
+            &self.app.config,
+            self.calibration_cache.as_ref(),
+        ))
+    }
+
+    fn preferences_job(
+        &self,
+    ) -> Option<
+        Box<dyn FnOnce() -> Result<(tui::Preferences, Option<CalibrationBatchReport>)> + Send>,
+    > {
+        let paths = self.app.paths.clone();
+        let existing_cache = self.calibration_cache.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_preferences(&paths, existing_cache)
+        }))
+    }
+
+    fn prefer_job(
+        &self,
+        change: &tui::PreferenceChange,
+    ) -> Option<Box<dyn FnOnce() -> Result<(tui::UiOptions, Option<AppConfig>)> + Send>> {
+        let paths = self.app.paths.clone();
+        let change = change.clone();
+        Some(Box::new(move || {
+            settings_jobs::save_preference(&paths, &change)
+        }))
+    }
+
+    fn calibrate_job(
+        &self,
+        preset: AutocompactPreset,
+    ) -> Option<
+        Box<
+            dyn FnOnce() -> Result<(
+                    CalibrationApplyOutcome,
+                    Option<CalibrationBatchReport>,
+                    Option<AppConfig>,
+                )> + Send,
+        >,
+    > {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::calibrate_and_save(&config, &paths, preset)
+        }))
+    }
+
+    fn merge_saved_config(
+        &mut self,
+        config: AppConfig,
+        calibration: Option<CalibrationBatchReport>,
+    ) {
+        self.app.config = config;
+        if let Some(report) = calibration {
+            self.calibration_cache = Some(report);
+        }
+    }
+
+    fn merge_calibration_cache(&mut self, report: CalibrationBatchReport) {
+        self.calibration_cache = Some(report);
+    }
+
+    fn provider_targets_job(
+        &self,
+    ) -> Option<Box<dyn FnOnce() -> Vec<ProviderUpdateTarget> + Send>> {
+        let home = self.app.paths.home_dir.clone();
+        let accounts = self.app.config.accounts.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_provider_targets(&home, &accounts)
+        }))
+    }
+
+    fn setup_status_job(&self) -> Option<Box<dyn FnOnce() -> Result<SetupStatus> + Send>> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_setup_status(config, paths)
+        }))
+    }
+
+    fn setup_apply_job(
+        &self,
+        operation: SetupOperation,
+    ) -> Option<Box<dyn FnOnce() -> Result<SetupOutcome> + Send>> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::run_setup_operation(config, paths, operation)
+        }))
+    }
+
+    fn tools_job(&self) -> Option<Box<dyn FnOnce() -> Result<ToolsView> + Send>> {
+        let paths = self.app.paths.clone();
+        let config = self.app.config.clone();
+        Some(Box::new(move || settings_jobs::scan_tools(&paths, &config)))
+    }
+
+    fn tool_change_job(
+        &self,
+        change: &ToolChange,
+    ) -> Option<Box<dyn FnOnce() -> Result<String> + Send>> {
+        let paths = self.app.paths.clone();
+        let config = self.app.config.clone();
+        let change = change.clone();
+        Some(Box::new(move || {
+            settings_jobs::apply_tool_change(paths, config, &change)
+        }))
     }
 
     fn provider_update_targets(&self) -> Vec<ProviderUpdateTarget> {

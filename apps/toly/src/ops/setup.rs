@@ -80,6 +80,23 @@ pub(crate) struct SetupStatus {
 }
 
 impl SetupStatus {
+    /// Inspects background probe timer and shell status from owned paths without borrowing `&App`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if configuration or unit directories cannot be inspected.
+    pub(crate) fn inspect_owned(
+        config: toly_store::AppConfig,
+        paths: toly_store::XdgPaths,
+    ) -> Result<Self> {
+        let app = App {
+            paths,
+            config,
+            state: toly_store::RuntimeState::default(),
+        };
+        Self::inspect(&app)
+    }
+
     /// Inspects current `systemd --user` timer and shell integration files without changing anything.
     ///
     /// # Errors
@@ -178,6 +195,24 @@ pub(crate) fn install_artifact(app: &App, step: &dyn ManagedArtifact) -> Result<
         .into_iter()
         .map(|line| format!("{}: {line}", step.label()))
         .collect())
+}
+
+/// Runs a [`SetupOperation`] using owned config and XDG paths for background workers.
+///
+/// # Errors
+///
+/// Returns an error if writing units or shell configuration fails.
+pub(crate) fn apply_setup_owned(
+    config: toly_store::AppConfig,
+    paths: toly_store::XdgPaths,
+    operation: SetupOperation,
+) -> Result<SetupOutcome> {
+    let app = App {
+        paths,
+        config,
+        state: toly_store::RuntimeState::default(),
+    };
+    apply_setup(&app, operation)
 }
 
 /// Runs a [`SetupOperation`] and returns both detailed lines and a concise user notice.

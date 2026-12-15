@@ -64,6 +64,25 @@ pub(crate) enum ToolChange {
     Sync,
 }
 
+/// Reads Tools state from owned config and paths without borrowing `&App`.
+///
+/// # Errors
+///
+/// Returns an error if the config or skills store cannot be read.
+pub(crate) fn read_owned(
+    paths: &toly_store::XdgPaths,
+    fallback_config: &toly_store::AppConfig,
+) -> Result<ToolsView> {
+    let config =
+        toly_store::AppConfig::load(&paths.config_file).unwrap_or_else(|_| fallback_config.clone());
+    let app = App {
+        paths: paths.clone(),
+        config,
+        state: toly_store::RuntimeState::default(),
+    };
+    read(&app)
+}
+
 /// The Tools settings as they are on disk now.
 pub(crate) fn read(app: &App) -> Result<ToolsView> {
     let providers: Vec<ProviderKind> = crate::ops::mcp::PROVIDERS

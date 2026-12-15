@@ -62,6 +62,9 @@ impl Interface {
     }
 
     pub(in crate::tui::run) fn search_release(&mut self, host: &impl Host) {
+        if self.searching.is_some() {
+            return;
+        }
         let job = host.release_check_job();
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
@@ -82,6 +85,12 @@ impl Interface {
             Err(TryRecvError::Disconnected) => Err("the search stopped".to_owned()),
         };
         self.searching = None;
+        if let Ok(check) = &found
+            && check.is_newer
+        {
+            self.discovered_update = Some(check.latest.clone());
+            self.status = format!("toly {} available", check.latest);
+        }
         self.settings.set_release_result(found);
     }
 
@@ -118,14 +127,12 @@ impl Interface {
         host: &mut impl Host,
         operation: SetupOperation,
     ) {
-        let notice = match host.apply_setup(operation) {
-            Ok(outcome) => outcome.summary,
-            Err(error) => format!("Setup failed: {error:#}"),
-        };
-        self.settings.set_notice(notice);
-        if let Ok(status) = host.setup_status() {
-            self.settings.set_setup_status(status);
-        }
+        let mut effects = crate::tui::run::preferences::settings_effects!(self);
+        self.settings_jobs.enqueue_mutation(
+            crate::tui::run::settings_jobs::SettingsMutation::Setup(operation),
+            host,
+            &mut effects,
+        );
     }
 
     /// Runs native self-updaters for provider CLIs on the shell screen.
@@ -138,13 +145,13 @@ impl Interface {
         guard.release();
         let result = host.update_providers(provider);
         take_back(guard)?;
-        let targets = host.provider_update_targets();
-        self.settings.set_provider_targets(targets);
         let notice = match result {
             Ok(summary) => summary.notice(),
             Err(error) => format!("Could not update provider CLIs: {error:#}"),
         };
         self.settings.set_notice(notice);
+        self.settings_jobs
+            .start_provider_targets(host, &mut self.settings);
         Ok(())
     }
 
