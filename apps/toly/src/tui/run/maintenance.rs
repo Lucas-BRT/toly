@@ -44,8 +44,8 @@ impl Interface {
             WelcomeEffect::Import(providers) => match host.import(providers) {
                 Ok(imported) => self.welcome.imported(imported),
                 Err(error) => {
-                    // What was imported before the failure is listed as registered now.
-                    self.welcome.found(host.import_candidates());
+                    // Refresh what was imported before the failure off the input thread.
+                    self.account_reads.start_welcome_import(host);
                     self.welcome
                         .set_notice(format!("Could not import: {error:#}"));
                 }

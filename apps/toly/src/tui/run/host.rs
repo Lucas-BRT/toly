@@ -61,6 +61,15 @@ pub(crate) trait Host {
     /// What the profile folder of `account` holds; `None` for an unknown account.
     fn profile_size(&self, account: &AccountId) -> Option<FolderSize>;
 
+    /// Background walk of the profile folder size of `account`.
+    fn profile_size_job(
+        &self,
+        account: &AccountId,
+    ) -> Box<dyn FnOnce() -> Option<FolderSize> + Send> {
+        let size = self.profile_size(account);
+        Box::new(move || size)
+    }
+
     /// Removes an account, deleting its profile folder too with `purge`.
     ///
     /// # Errors
@@ -71,6 +80,16 @@ pub(crate) trait Host {
     /// What adding an account of `provider`, named `id` if it is given, would meet.
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> AddPreview;
 
+    /// Background check of what adding `(provider, id)` would meet.
+    fn add_preview_job(
+        &self,
+        provider: ProviderKind,
+        id: Option<&AccountId>,
+    ) -> Box<dyn FnOnce() -> AddPreview + Send> {
+        let preview = self.add_preview(provider, id);
+        Box::new(move || preview)
+    }
+
     /// Adds an account, without logging it in.
     ///
     /// # Errors
@@ -80,6 +99,12 @@ pub(crate) trait Host {
 
     /// The installed CLIs whose logins could be imported.
     fn import_candidates(&self) -> Vec<ImportCandidate>;
+
+    /// Background scan of installed CLIs whose logins could be imported.
+    fn import_candidates_job(&self) -> Box<dyn FnOnce() -> Vec<ImportCandidate> + Send> {
+        let candidates = self.import_candidates();
+        Box::new(move || candidates)
+    }
 
     /// Imports the CLIs of `providers`, keeping their original logins.
     ///

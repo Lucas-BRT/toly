@@ -12,7 +12,7 @@ use crate::tui::accounts::{AddPreview, FolderSize};
 use crate::tui::maintenance::UpdateOutcome;
 use crate::tui::probe::ProbeJob;
 use crate::tui::routing::{RoutingChange, RoutingView};
-use crate::tui::run::screen::import_notice;
+use crate::tui::run::screen::{Manage, import_notice};
 use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use chrono::Utc;
@@ -875,4 +875,439 @@ fn launch_startup_session_scan_populates_recent_sessions_without_opening_session
         after_text.contains("Startup scanned thread"),
         "startup session scan must populate Launch Recent sessions:\n{after_text}"
     );
+}
+
+#[derive(Clone, Copy)]
+struct StalledTarget {
+    provider: ProviderKind,
+    id_eq: Option<&'static str>,
+}
+
+type PreviewQueue = Arc<Mutex<Vec<(StalledTarget, std::sync::mpsc::Receiver<AddPreview>)>>>;
+
+struct StalledDiscoveryHost {
+    accounts: Vec<AccountConfig>,
+    cwd: std::path::PathBuf,
+    welcome_rx: Arc<Mutex<Vec<std::sync::mpsc::Receiver<Vec<ImportCandidate>>>>>,
+    profile_rx: Arc<Mutex<Option<std::sync::mpsc::Receiver<Option<FolderSize>>>>>,
+    add_rxs: PreviewQueue,
+}
+
+impl StalledDiscoveryHost {
+    fn new(accounts: Vec<AccountConfig>) -> Self {
+        Self {
+            accounts,
+            cwd: std::path::PathBuf::from("/tmp/toly-stalled-test"),
+            welcome_rx: Arc::default(),
+            profile_rx: Arc::default(),
+            add_rxs: Arc::default(),
+        }
+    }
+}
+
+impl Host for StalledDiscoveryHost {
+    fn accounts(&self) -> &[AccountConfig] {
+        &self.accounts
+    }
+    fn probe_job(&self, _: Option<&AccountId>) -> ProbeJob {
+        Box::new(|_, _| Ok(String::new()))
+    }
+    fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        unimplemented!()
+    }
+    fn edit_account(
+        &mut self,
+        _: &AccountId,
+        _: Option<&AccountId>,
+        _: Option<AccountLabel>,
+        _: Option<Priority>,
+    ) -> Result<()> {
+        unimplemented!()
+    }
+    fn profile_size(&self, _: &AccountId) -> Option<FolderSize> {
+        panic!("profile_size must not run synchronously on the input thread")
+    }
+    fn profile_size_job(&self, _: &AccountId) -> Box<dyn FnOnce() -> Option<FolderSize> + Send> {
+        let rx = self.profile_rx.lock().expect("lock").take();
+        Box::new(move || rx.and_then(|rx| rx.recv().ok().flatten()))
+    }
+    fn remove_account(&mut self, _: &AccountId, _: bool) -> Result<()> {
+        unimplemented!()
+    }
+    fn add_preview(&self, _: ProviderKind, _: Option<&AccountId>) -> AddPreview {
+        panic!("add_preview must not run synchronously on the input thread")
+    }
+    fn add_preview_job(
+        &self,
+        provider: ProviderKind,
+        id: Option<&AccountId>,
+    ) -> Box<dyn FnOnce() -> AddPreview + Send> {
+        let mut queue = self.add_rxs.lock().expect("lock");
+        let idx = queue.iter().position(|(target, _)| {
+            target.provider == provider && target.id_eq == id.map(AccountId::as_str)
+        });
+        let rx = idx.map(|i| queue.remove(i).1);
+        let default_id: AccountId = match provider {
+            ProviderKind::Claude => "claude",
+            ProviderKind::Codex => "codex",
+            ProviderKind::Agy => "agy",
+            ProviderKind::Copilot => "copilot",
+            ProviderKind::Opencode => "opencode",
+        }
+        .parse()
+        .expect("default id");
+        Box::new(move || {
+            rx.and_then(|rx| rx.recv().ok()).unwrap_or(AddPreview {
+                default_id,
+                saved_login: false,
+            })
+        })
+    }
+    fn add_account(&mut self, _: NewAccount) -> Result<AccountId> {
+        unimplemented!()
+    }
+    fn import_candidates(&self) -> Vec<ImportCandidate> {
+        panic!("import_candidates must not run synchronously on the input thread")
+    }
+    fn import_candidates_job(&self) -> Box<dyn FnOnce() -> Vec<ImportCandidate> + Send> {
+        let rx = {
+            let mut q = self.welcome_rx.lock().expect("lock");
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        Box::new(move || rx.and_then(|rx| rx.recv().ok()).unwrap_or_default())
+    }
+    fn import(&mut self, _: Vec<ProviderKind>) -> Result<Vec<Imported>> {
+        Err(anyhow::anyhow!("partial import failure"))
+    }
+    fn routing(&mut self, _: &RuntimeState) -> Result<RoutingView> {
+        unimplemented!()
+    }
+    fn routes(&self, _: &RuntimeState) -> Vec<AgentRoute> {
+        Vec::new()
+    }
+    fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
+        unimplemented!()
+    }
+    fn describe_project(&self) -> (String, String, Vec<ChainName>) {
+        (String::new(), String::new(), Vec::new())
+    }
+    fn preferences(&mut self) -> Result<Preferences> {
+        Ok(Preferences::of(&toly_store::AppConfig::default()))
+    }
+    fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+        Ok(no_color_options())
+    }
+    fn calibrate_autocompact(&mut self, _: AutocompactPreset) -> Result<CalibrationApplyOutcome> {
+        unimplemented!()
+    }
+    fn finish_setup(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn release_check_job(&self) -> ReleaseCheckJob {
+        Box::new(|| Err(anyhow::anyhow!("disabled")))
+    }
+    fn update(&mut self, _: &str) -> UpdateOutcome {
+        unimplemented!()
+    }
+    fn doctor(&mut self) -> Result<Vec<CheckItem>> {
+        Ok(Vec::new())
+    }
+    fn profile_of(&self, _: &AccountConfig) -> String {
+        String::new()
+    }
+    fn plan(&self, _: &RunRequest, _: &RuntimeState) -> Result<RunPlan> {
+        unimplemented!()
+    }
+    fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
+        unimplemented!()
+    }
+    fn login(&mut self, _: &AccountId) -> Result<()> {
+        unimplemented!()
+    }
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+    fn sessions_job(
+        &self,
+        _: &RuntimeState,
+        _: &crate::ops::sessions::SessionFilter,
+    ) -> crate::tui::run::host::SessionsJob {
+        Box::new(|| crate::ops::sessions::SessionScanReport {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+    fn telemetry_job(&self) -> TelemetryJob {
+        Box::new(|| (Vec::new(), toly_store::TelemetryStore::default()))
+    }
+}
+
+fn render_all_tiers_no_color(interface: &Interface, shown: Shown<'_>) -> Vec<((u16, u16), String)> {
+    use crate::tui::testing::with_single_spaces;
+    [(80, 24), (120, 40), (200, 55)]
+        .into_iter()
+        .map(|(cols, rows)| {
+            let (lines, colors) = draw_interface_text(interface, shown, cols, rows);
+            assert!(
+                colors.iter().all(|(fg, bg)| {
+                    !matches!(fg, ratatui::style::Color::Rgb(..))
+                        && !matches!(bg, ratatui::style::Color::Rgb(..))
+                }),
+                "NO_COLOR at {cols}x{rows} must not emit RGB truecolor escapes"
+            );
+            let populated = lines.iter().filter(|line| !line.trim().is_empty()).count();
+            assert!(
+                populated >= 4,
+                "rendered screen at {cols}x{rows} left too much empty body ({populated} rows)"
+            );
+            assert!(
+                !lines[usize::from(rows - 1)].trim().is_empty(),
+                "footer row must be populated at {cols}x{rows}"
+            );
+            ((cols, rows), with_single_spaces(&lines))
+        })
+        .collect()
+}
+
+#[test]
+fn stalled_welcome_scan_accepts_escape() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx, rx) = mpsc::channel();
+    let mut host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    host.welcome_rx.lock().expect("lock").push(rx);
+
+    let mut options = no_color_options();
+    options.first_run = true;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    assert_eq!(interface.screen, Screen::Welcome);
+
+    for ((cols, rows), text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Welcome") || text.contains("Looking for") || text.contains("import"),
+            "unexpected welcome text at {cols}x{rows}:\n{text}"
+        );
+    }
+
+    let step = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    let Step::Manage(change) = step else {
+        panic!("Esc on Welcome must ask to finish setup, got {step:?}");
+    };
+    let mut state = RuntimeState::default();
+    interface.manage(&mut host, &mut state, change);
+    assert_eq!(interface.screen, Screen::Home);
+    interface.poll_background(&host);
+    let _ = tx.send(Vec::new());
+}
+
+#[test]
+fn stalled_profile_size_preserves_input() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx, rx) = mpsc::channel();
+    let mut host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    *host.profile_rx.lock().expect("lock") = Some(rx);
+
+    let mut options = no_color_options();
+    options.first_run = false;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    let target = fixture.accounts[0].id.clone();
+    interface.screen = Screen::Accounts;
+    interface.accounts.open(Some(target.clone()));
+
+    let mut state = RuntimeState::default();
+    interface.manage(&mut host, &mut state, Manage::MeasureProfile(target));
+
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Remove") || text.contains("Cancel") || text.contains("Keep"),
+            "expected accounts view while profile size scan stalls:\n{text}"
+        );
+    }
+
+    // Input remains responsive (Esc / navigation / Quit) while size scan is stalled.
+    let back_step = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    assert!(matches!(back_step, Step::Stay));
+    let quit_step = interface.on_key(
+        KeyCode::Char('q'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    );
+    assert!(matches!(quit_step, Step::Quit));
+    let _ = tx.send(None);
+}
+
+#[test]
+fn stale_preview_cannot_authorize_replacement() {
+    use crate::tui::testing::with_single_spaces;
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx_first, rx_first) = mpsc::channel();
+    let (tx_second, rx_second) = mpsc::channel();
+    let mut host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    host.add_rxs.lock().expect("lock").push((
+        StalledTarget {
+            provider: ProviderKind::Claude,
+            id_eq: None,
+        },
+        rx_first,
+    ));
+    host.add_rxs.lock().expect("lock").push((
+        StalledTarget {
+            provider: ProviderKind::Claude,
+            id_eq: Some("work"),
+        },
+        rx_second,
+    ));
+
+    let mut options = no_color_options();
+    options.first_run = false;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    interface.screen = Screen::Accounts;
+    interface.accounts.open(None);
+
+    let Step::Manage(open_add) = interface.on_key(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+        shown,
+        Duration::ZERO,
+    ) else {
+        panic!("pressing a on Accounts must start Add preview");
+    };
+    let mut state = RuntimeState::default();
+    interface.manage(&mut host, &mut state, open_add);
+
+    // Move from Provider to Name and rename target to "work" before first preview finishes.
+    let _ = interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+    for ch in "work".chars() {
+        if let Step::Manage(change) =
+            interface.on_key(KeyCode::Char(ch), KeyModifiers::NONE, shown, Duration::ZERO)
+        {
+            interface.manage(&mut host, &mut state, change);
+        }
+    }
+
+    // Release the STALE preview (Claude, None, saved_login = true) and poll background.
+    tx_first
+        .send(AddPreview {
+            default_id: "claude".parse().expect("id"),
+            saved_login: true,
+        })
+        .expect("send stale preview");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        interface.poll_background(&host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Late answer from first preview must NOT authorize overwrite warning on "work".
+    for (size, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            !text.contains("Delete saved login"),
+            "stale preview leaked overwrite prompt at {size:?}:\n{text}"
+        );
+    }
+    let attempted_stale_submit = NewAccount {
+        provider: ProviderKind::Claude,
+        id: Some("work".parse().expect("id")),
+        label: AccountLabel::default(),
+        priority: Priority::default(),
+        binary: None,
+        isolate_tools: false,
+        isolate_keyring: false,
+        share_between_accounts: toly_core::ShareBetweenAccounts::default(),
+        share: Vec::new(),
+        replace_login: true,
+    };
+    assert!(
+        interface
+            .account_reads
+            .can_dispatch_add(&attempted_stale_submit)
+            .is_err(),
+        "stale or pending preview must not authorize replace_login submission"
+    );
+
+    let esc = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    assert!(matches!(esc, Step::Stay));
+    let _ = with_single_spaces;
+    let _ = tx_second.send(AddPreview {
+        default_id: "claude".parse().expect("id"),
+        saved_login: false,
+    });
+}
+
+#[test]
+fn partial_import_rescan_is_async() {
+    use crate::tui::welcome::WelcomeEffect;
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+
+    let (tx_initial, rx_initial) = mpsc::channel();
+    let (tx_rescan, rx_rescan) = mpsc::channel();
+    let mut host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    {
+        let mut q = host.welcome_rx.lock().expect("lock");
+        q.push(rx_initial);
+        q.push(rx_rescan);
+    }
+
+    let mut options = no_color_options();
+    options.first_run = true;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    let _ = tx_initial.send(Vec::new());
+
+    let mut state = RuntimeState::default();
+    // Partial import fails; rescan of import_candidates MUST be async, not sync.
+    interface.manage(
+        &mut host,
+        &mut state,
+        Manage::Welcome(WelcomeEffect::Import(vec![ProviderKind::Claude])),
+    );
+
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Could not import") || text.contains("partial import failure"),
+            "partial import failure notice missing while async rescan stalls:\n{text}"
+        );
+    }
+
+    // User can escape Welcome before the stalled rescan settles.
+    let step = interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+    assert!(matches!(
+        step,
+        Step::Manage(Manage::Welcome(WelcomeEffect::Finish))
+    ));
+    let _ = tx_rescan.send(Vec::new());
 }

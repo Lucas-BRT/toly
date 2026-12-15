@@ -1,5 +1,8 @@
 //! What the dashboard asks of the application.
 
+#[path = "account_reads.rs"]
+mod account_reads;
+
 use crate::app::App;
 use crate::app::Execute;
 use crate::commands::dash::location::{branch_of, from_home, shorten_home};
@@ -25,8 +28,8 @@ use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
 use crate::run::routing::RunRequest;
 use crate::run::spawn::AgentExit;
+use crate::tui;
 use crate::tui::RoutingChange;
-use crate::{folder_size, tui};
 use anyhow::Context;
 use anyhow::Result;
 use std::os::unix::fs::MetadataExt;
@@ -35,7 +38,6 @@ use std::{env, fs, io};
 use toly_core::{
     AccountConfig, AccountId, AccountLabel, AutocompactPreset, ChainName, Priority, ProviderKind,
 };
-use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState, SetupProgress};
 
 /// The program behind the interface.
@@ -81,9 +83,22 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {
-        let account = self.app.account(account).ok()?;
-        let (bytes, partial) = folder_size::measure(&self.profile_dir(account));
-        Some(tui::FolderSize { bytes, partial })
+        self.profile_size_job(account)()
+    }
+
+    fn profile_size_job(
+        &self,
+        account: &AccountId,
+    ) -> Box<dyn FnOnce() -> Option<tui::FolderSize> + Send> {
+        let Some(dir) = self
+            .app
+            .account(account)
+            .ok()
+            .map(|found| self.profile_dir(found))
+        else {
+            return Box::new(|| None);
+        };
+        Box::new(move || Some(account_reads::measure_profile(&dir)))
     }
 
     fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()> {
@@ -91,20 +106,22 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> tui::AddPreview {
+        self.add_preview_job(provider, id)()
+    }
+
+    fn add_preview_job(
+        &self,
+        provider: ProviderKind,
+        id: Option<&AccountId>,
+    ) -> Box<dyn FnOnce() -> tui::AddPreview + Send> {
         let default_id = self.app.config.next_free_id(provider);
-        let id = id.unwrap_or(&default_id).clone();
-        // An existing name is refused when added, so nothing of it is at stake.
-        let saved_login = self.app.config.find_account(&id).is_none() && {
-            let adapter = AdapterRegistry.adapter_for(provider);
-            let account = AccountConfig::new(id, provider, AccountLabel::default());
-            let profile = adapter.build_environment(&account, &self.app.paths.profiles_dir);
-            // A profile that cannot be inspected is refused when added.
-            adapter.holds_login(&profile).unwrap_or(false)
-        };
-        tui::AddPreview {
-            default_id,
-            saved_login,
-        }
+        let inspected_id = id.unwrap_or(&default_id);
+        let already_registered = self.app.config.find_account(inspected_id).is_some();
+        let id = id.cloned();
+        let profiles_dir = self.app.paths.profiles_dir.clone();
+        Box::new(move || {
+            account_reads::add_preview(provider, default_id, id, already_registered, &profiles_dir)
+        })
     }
 
     fn add_account(&mut self, new: NewAccount) -> Result<AccountId> {
@@ -112,7 +129,13 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn import_candidates(&self) -> Vec<ImportCandidate> {
-        import::candidates(self.app)
+        self.import_candidates_job()()
+    }
+
+    fn import_candidates_job(&self) -> Box<dyn FnOnce() -> Vec<ImportCandidate> + Send> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Box::new(move || account_reads::import_candidates(&config, &paths))
     }
 
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
@@ -402,10 +425,7 @@ impl tui::Host for DashHost<'_> {
 
 impl DashHost<'_> {
     fn profile_dir(&self, account: &AccountConfig) -> PathBuf {
-        AdapterRegistry
-            .adapter_for(account.provider)
-            .build_environment(account, &self.app.paths.profiles_dir)
-            .profile_dir
+        account::profile_dir_for(account, &self.app.paths.profiles_dir)
     }
 
     fn reload_state(&mut self) -> Result<()> {

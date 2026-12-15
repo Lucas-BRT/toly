@@ -1,5 +1,6 @@
 //! The event loop of the dashboard.
 
+mod account_reads;
 mod accounts;
 mod appearance;
 mod draw;
@@ -118,6 +119,7 @@ struct Interface {
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
+    account_reads: account_reads::AccountReads,
 }
 
 impl Interface {
@@ -160,6 +162,7 @@ impl Interface {
             options_baseline: None,
             mascot: options.mascot(),
             ended: None,
+            account_reads: account_reads::AccountReads::default(),
         }
     }
     pub(in crate::tui::run) fn has_background_job(&self) -> bool {
@@ -167,6 +170,7 @@ impl Interface {
             || self.telemetry_job.is_some()
             || self.doctor_job.is_some()
             || self.searching.is_some()
+            || self.account_reads.has_pending()
     }
 
     fn start_sessions_job_with(
@@ -299,6 +303,8 @@ impl Interface {
         self.receive_doctor();
         let _ = self.receive_telemetry();
         self.maybe_refresh_telemetry(host);
+        self.account_reads
+            .poll(self.screen, &mut self.welcome, &mut self.accounts);
     }
 
     fn receive_sessions(&mut self) {
@@ -337,8 +343,8 @@ fn init_interface(
     let cwd = host.cwd().to_path_buf();
     let mut interface = Interface::new(options, cwd.clone());
     if interface.screen == Screen::Welcome {
-        // The first step lists the logins already on this computer.
-        interface.welcome.found(host.import_candidates());
+        // The first step scans installed logins off the input thread.
+        interface.account_reads.start_welcome_import(host);
     }
     if let Some(initial) = initial_sessions {
         interface.screen = Screen::Sessions;
@@ -448,40 +454,69 @@ pub(crate) fn run_with_sessions(
             }
             continue;
         }
-        match interface.on_key(code, modifiers, shown, opened.elapsed()) {
+        let step = interface.on_key(code, modifiers, shown, opened.elapsed());
+        if interface.dispatch_step(&mut guard, host, &mut feed, runtime_state, step)? {
+            break;
+        }
+    }
+
+    interface.account_reads.cancel_all();
+    Ok(())
+}
+
+impl Interface {
+    fn dispatch_step(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed,
+        runtime_state: &mut RuntimeState,
+        step: Step,
+    ) -> Result<bool> {
+        match step {
             Step::Stay => {}
-            Step::Quit => break,
-            Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
+            Step::Quit => return Ok(true),
+            Step::LoadSessions => self.start_sessions_job(host, runtime_state),
             Step::LoadTelemetry(focus) => {
-                interface.load_telemetry(host, runtime_state, focus.as_ref());
+                self.load_telemetry(host, runtime_state, focus.as_ref());
             }
-            Step::Update(tag) => {
-                if interface.update(&mut guard, host, &tag)? {
-                    break;
-                }
-            }
+            Step::Update(tag) => return self.update(guard, host, &tag),
             Step::UpdateProviders(provider) => {
-                interface.update_providers(&mut guard, host, provider)?;
+                self.update_providers(guard, host, provider)?;
             }
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
                 let handoff = Handoff::planned(host, runtime_state, asked, request);
-                interface.launch(&mut guard, host, &mut feed, runtime_state, handoff)?;
+                self.launch(guard, host, feed, runtime_state, handoff)?;
             }
             Step::Login(account) => {
-                interface.sign_in(&mut guard, host, &mut feed, runtime_state, &account)?;
+                self.sign_in(guard, host, feed, runtime_state, &account)?;
             }
             Step::Probe => {
                 if feed.probe(host, None, runtime_state) {
-                    "Probing all accounts...".clone_into(&mut interface.status);
+                    "Probing all accounts...".clone_into(&mut self.status);
                 }
             }
-            Step::Manage(change) => interface.manage(host, runtime_state, change),
+            Step::Manage(change) => self.manage(host, runtime_state, change),
             Step::Add(addition) => {
-                interface.add(&mut guard, host, &mut feed, runtime_state, *addition)?;
+                self.add_checked(guard, host, feed, runtime_state, *addition)?;
             }
         }
+        Ok(false)
     }
 
-    Ok(())
+    fn add_checked(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed,
+        runtime_state: &mut RuntimeState,
+        addition: crate::tui::accounts::Addition,
+    ) -> Result<()> {
+        if let Err(why) = self.account_reads.can_dispatch_add(&addition.account) {
+            self.accounts.set_notice(why);
+            return Ok(());
+        }
+        self.add(guard, host, feed, runtime_state, addition)
+    }
 }

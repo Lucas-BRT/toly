@@ -27,16 +27,14 @@ impl Interface {
             Manage::Route(change) => self.route(host, state, &change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
             Manage::Edit(change) => self.edit(host, state, change),
-            Manage::MeasureProfile(account) => self.measure_profile(host, &account),
+            Manage::MeasureProfile(account) => {
+                self.account_reads.start_profile_size(host, account);
+            }
             Manage::Remove(removal) => self.remove(host, &removal),
             Manage::PreviewAdd(provider, id) => {
-                let preview = host.add_preview(provider, id.as_ref());
-                self.accounts.set_add_preview(preview);
+                self.account_reads.start_add_preview(host, provider, id);
             }
-            Manage::ReadImport => {
-                self.accounts
-                    .set_import_candidates(host.import_candidates());
-            }
+            Manage::ReadImport => self.account_reads.start_accounts_import(host),
             Manage::Import(providers) => self.import(host, providers),
         }
     }
@@ -55,12 +53,6 @@ impl Interface {
                 Ok(()) => format!("Disabled account '{account}'"),
                 Err(error) => format!("Could not save: {error:#}"),
             });
-    }
-
-    fn measure_profile(&mut self, host: &impl Host, account: &AccountId) {
-        if let Some(size) = host.profile_size(account) {
-            self.accounts.set_profile_size(account, size);
-        }
     }
 
     fn remove(&mut self, host: &mut impl Host, removal: &Removal) {
