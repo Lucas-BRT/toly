@@ -6,10 +6,10 @@ use super::{EXPAND_ALL_WINDOWS_LIMIT, HomeState, LaunchFocus};
 use crate::run::decision::SelectionReason;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellSpec,
-    ShellSplit, ShellStatus, SpanningBands, TABLE_AGE_MIN_WIDTH, TWO_TRACK_MIN_WIDTH, action_line,
-    action_prefix, display_width, draws_armadillos, fit_cells, fit_path_cells, fit_right,
-    group_gap, render_responsive_shell, render_shell, truncate_project_line, wrap_cells,
+    AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus,
+    SpanningBands, TABLE_AGE_MIN_WIDTH, TWO_TRACK_MIN_WIDTH, action_line, action_prefix,
+    display_width, draws_armadillos, fit_cells, fit_path_cells, fit_right, group_gap,
+    render_responsive_shell, truncate_project_line, wrap_cells,
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use ratatui::Frame;
@@ -27,8 +27,9 @@ const MASCOT_GUTTER: usize = 2;
 const MIN_HERO_TEXT_WIDTH: usize = 24;
 /// Minimum rows needed before drawing top/bottom scroll indicators.
 const MIN_INDICATOR_ROWS: usize = 3;
-/// Width of the label column in Menu search results.
-const MENU_LABEL_WIDTH: usize = 28;
+/// Minimum/maximum width of the label column in Menu search results.
+const MENU_LABEL_MIN_WIDTH: usize = 28;
+const MENU_LABEL_MAX_WIDTH: usize = 44;
 /// Width of the key column in the Help view.
 const HELP_KEY_WIDTH: usize = 16;
 /// Minimum terminal width (`100`) for the two-column Launch layout.
@@ -870,7 +871,7 @@ impl HomeFrame<'_> {
             None => &[("Type", "Find"), ("Esc", "Back")],
         };
 
-        let spec = ShellSpec {
+        let spec = ResponsiveShellSpec {
             title: "Toly / Menu",
             title_right: None,
             context: "From Launch",
@@ -886,9 +887,13 @@ impl HomeFrame<'_> {
                 text,
                 role: ThemeRole::Attention,
             }),
-            split: ShellSplit::SingleColumn,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive {
+                content_rows: area.height,
+            },
         };
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
 
@@ -907,15 +912,17 @@ impl HomeFrame<'_> {
                 self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
             ),
         ]);
-        frame.render_widget(
-            Paragraph::new(find_line),
-            Rect::new(body.x, body.y, body.width, 1),
-        );
-
         if body.height <= 2 {
+            frame.render_widget(Paragraph::new(find_line), body);
             return;
         }
-        let list_rect = Rect::new(body.x, body.y + 2, body.width, body.height - 2);
+        let [find_rect, _, list_rect] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(body);
+        frame.render_widget(Paragraph::new(find_line), find_rect);
         if found.is_empty() {
             let empty = fit_cells("No matches. Backspace to edit or Esc to return.", max_w);
             frame.render_widget(
@@ -959,7 +966,7 @@ impl HomeFrame<'_> {
     fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
         let override_hints: &[(&str, &str)] =
             &[("Up/Down", "Scroll"), ("Esc", "Close"), ("?", "Close")];
-        let spec = ShellSpec {
+        let spec = ResponsiveShellSpec {
             title: "Toly / Launch / Help",
             title_right: None,
             context: "Keys and shortcuts",
@@ -972,9 +979,13 @@ impl HomeFrame<'_> {
                 override_mode: Some(override_hints),
             },
             status: None,
-            split: ShellSplit::SingleColumn,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive {
+                content_rows: area.height,
+            },
         };
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
 
@@ -1075,11 +1086,21 @@ fn push_help_group(
 fn menu_entry_line(entry: &Entry, selected: bool, max_w: usize, theme: &Theme) -> Line<'static> {
     let prefix = action_prefix(selected);
     let prefix_w = display_width(prefix);
-    let label_w = MENU_LABEL_WIDTH.min(max_w.saturating_sub(prefix_w + 4));
+    let label_cap = max_w.saturating_sub(prefix_w + 4);
+    let target_label = (max_w / 3)
+        .clamp(MENU_LABEL_MIN_WIDTH, MENU_LABEL_MAX_WIDTH)
+        .min(label_cap);
+    let [_, label_area, _, detail_area] = Layout::horizontal([
+        Constraint::Length(u16::try_from(prefix_w).unwrap_or(u16::MAX)),
+        Constraint::Length(u16::try_from(target_label).unwrap_or(u16::MAX)),
+        Constraint::Length(2),
+        Constraint::Fill(1),
+    ])
+    .areas(Rect::new(0, 0, u16::try_from(max_w).unwrap_or(u16::MAX), 1));
+    let label_w = usize::from(label_area.width);
     let label = fit_cells(&entry.label, label_w);
     let label_padded = format!("{label:<label_w$}");
-    let used = prefix_w + display_width(&label_padded) + 2;
-    let detail_budget = max_w.saturating_sub(used);
+    let detail_budget = usize::from(detail_area.width);
     let detail = if detail_budget > 0 && !entry.detail.is_empty() {
         format!("  {}", fit_cells(&entry.detail, detail_budget))
     } else {

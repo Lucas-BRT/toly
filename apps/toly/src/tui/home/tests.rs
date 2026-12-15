@@ -1663,3 +1663,67 @@ proptest::proptest! {
             .expect("draw");
     }
 }
+
+#[test]
+fn menu_and_help_table_of_sizes_invariants() {
+    let model = two_accounts().model();
+    let mut menu_home = HomeState::default();
+    menu_home.open_palette();
+    let mut help_home = HomeState::default();
+    press(&mut help_home, &model, KeyCode::Char('?'));
+    let theme = Theme::default();
+    let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let menu_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            HomeFrame {
+                state: &menu_home,
+                model: &model,
+                theme: &theme,
+                mascot,
+                project: PROJECT,
+                status: None,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        });
+        menu_frame.assert_bounds();
+        menu_frame.assert_footer_at(h - 1, &["Type Find", "Esc Back"]);
+        let menu_text = menu_frame.single_spaced_text();
+        assert!(menu_text.contains("DESTINATIONS"), "menu {w}x{h}");
+        if w >= 120 {
+            assert!(
+                menu_text.contains("Run Claude Code on claude-work"),
+                "menu label truncated unnecessarily at {w}x{h}:\n{menu_text}"
+            );
+        }
+
+        let help_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            HomeFrame {
+                state: &help_home,
+                model: &model,
+                theme: &theme,
+                mascot,
+                project: PROJECT,
+                status: None,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        });
+        help_frame.assert_bounds();
+        help_frame.assert_footer_at(h - 1, &["Up/Down Scroll", "Esc Close", "? Close"]);
+        let help_text = help_frame.single_spaced_text();
+        assert!(
+            help_text.contains("Here") && help_text.contains("Everywhere"),
+            "help {w}x{h}"
+        );
+    }
+}

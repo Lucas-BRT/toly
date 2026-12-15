@@ -18,7 +18,7 @@
     Probe quotas                  checked 12m ago
     Add account                   new isolated profile
     Import installed CLIs         copy existing CLI logins
-    ↓ 9 more
-
-
+    Run with options              agent, target, model, policy
+    Setup                         background probe timer and shell setup
+    ↓ 7 more
   Type Find  Up/Down Choose  Enter Open  Esc Back       ~/Projects/toly (main)

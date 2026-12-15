@@ -312,3 +312,72 @@ fn welcome_snapshots_match_prototype() {
         summary_frame.text()
     );
 }
+
+#[test]
+fn welcome_table_of_sizes_invariants() {
+    use crate::tui::testing::{RenderedFrame, Viewport};
+
+    let theme = Theme::default();
+    let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+
+    let mut import_state = WelcomeState::start();
+    import_state.found(vec![
+        candidate(ImportSource::Files(1)),
+        ImportCandidate {
+            provider: ProviderKind::Codex,
+            id: "codex-host".parse().expect("id"),
+            source: ImportSource::Nothing,
+            replaces_login: false,
+        },
+    ]);
+    let mut share_state = WelcomeState::start();
+    share_state.found(Vec::new());
+    press(&mut share_state, KeyCode::Char('s'));
+    let mut armadillo_state = import_state.clone();
+    armadillo_state.go_to_armadillo();
+    let mut summary_state = import_state.clone();
+    summary_state.imported(vec![Imported {
+        id: "claude-host".parse().expect("id"),
+        needs_login: true,
+    }]);
+    summary_state.go_to_summary();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        for (label, state, footer_needles) in [
+            ("import", &import_state, &["Enter Import", "Esc Skip"][..]),
+            ("share", &share_state, &["Enter Next", "Esc Skip"][..]),
+            (
+                "armadillo",
+                &armadillo_state,
+                &["Enter Next", "Esc Skip"][..],
+            ),
+            (
+                "summary",
+                &summary_state,
+                &["Enter Continue", "Esc Home"][..],
+            ),
+        ] {
+            let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+                WelcomeFrame {
+                    state,
+                    theme: &theme,
+                    mascot,
+                    elapsed: Duration::ZERO,
+                }
+                .render(frame, frame.area());
+            });
+            frame.assert_bounds();
+            frame.assert_footer_at(h - 1, footer_needles);
+            let text = frame.single_spaced_text();
+            assert!(!text.contains('\u{00b7}'), "{label} middot at {w}x{h}");
+        }
+    }
+}

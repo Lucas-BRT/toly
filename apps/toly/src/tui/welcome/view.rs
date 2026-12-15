@@ -177,8 +177,12 @@ impl WelcomeFrame<'_> {
             Constraint::Min(0),
         ])
         .areas(area);
-        let column = sprite.x + sprite.width.saturating_sub(MAIN_COLUMNS) / 2;
-        let place = Rect::new(column, sprite.y, MAIN_COLUMNS, SPRITE_ROWS).intersection(sprite);
+        let [_, place, _] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(MAIN_COLUMNS.min(sprite.width)),
+            Constraint::Fill(1),
+        ])
+        .areas(sprite);
         let coat = Coat::for_connected(&[toly_core::ProviderKind::Claude])[0];
         let armadillo = Armadillo::new(SpriteSize::Main, Posture::Open);
         frame.render_widget(self.mascot.widget(&armadillo, coat, self.elapsed), place);

@@ -4,8 +4,8 @@ use super::{DoctorFocus, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, choice_line, format_updated_ago, panel, render_footer, render_keys, render_tab_bar,
-    truncate_end, wrapped_line_count,
+    MainTab, TWO_TRACK_MIN_WIDTH, choice_line, format_updated_ago, panel, render_footer,
+    render_keys, render_tab_bar, truncate_end, wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -13,8 +13,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-/// Rows of the selected finding in full, with its rule.
-const DETAIL_ROWS: u16 = 9;
+/// Minimum/maximum rows of the stacked detail pane below the findings list.
+const MIN_DETAIL_ROWS: u16 = 8;
+const MAX_DETAIL_ROWS: u16 = 16;
 /// Rows of the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 2;
 /// Columns of what a finding is about.
@@ -56,17 +57,18 @@ impl DoctorFrame<'_> {
         frame.render_widget(block, area);
         let [body, bottom] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
-            )
+        let padded = |rect: Rect| {
+            let [_, mid, _] = Layout::horizontal([
+                Constraint::Length(2),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+            ])
+            .areas(rect);
+            mid
         };
         let findings = self.state.findings.as_deref();
         if let Some(findings) = findings {
-            let (list, detail) = if body.width >= 100 {
+            let (list, detail) = if area.width >= TWO_TRACK_MIN_WIDTH {
                 let [list, _, detail] = Layout::horizontal([
                     Constraint::Percentage(48),
                     Constraint::Length(1),
@@ -75,8 +77,9 @@ impl DoctorFrame<'_> {
                 .areas(body);
                 (list, detail)
             } else {
+                let detail_rows = (body.height / 2).clamp(MIN_DETAIL_ROWS, MAX_DETAIL_ROWS);
                 let [list, detail] =
-                    Layout::vertical([Constraint::Min(0), Constraint::Length(DETAIL_ROWS)])
+                    Layout::vertical([Constraint::Min(0), Constraint::Length(detail_rows)])
                         .areas(body);
                 (list, detail)
             };
@@ -207,12 +210,12 @@ impl DoctorFrame<'_> {
                 lines.push(Line::styled(part.to_owned(), self.theme.accent()));
             }
         }
-        let padded = Rect::new(
-            body.x + 2,
-            body.y,
-            body.width.saturating_sub(3),
-            body.height,
-        );
+        let [_, padded, _] = Layout::horizontal([
+            Constraint::Length(2),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(body);
         let total_rows = wrapped_line_count(&lines, padded.width);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         let visible_rows = usize::from(padded.height);

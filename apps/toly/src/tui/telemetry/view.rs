@@ -6,11 +6,10 @@ use super::{ControlChoice, CostKind, PreparedDetail, PreparedOverview, Telemetry
 use crate::tui::testing::RecordedExtents;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellRegions, ShellSpec,
-    ShellSplit, ShellStatus, SpanningBands, TWO_TRACK_MIN_WIDTH, TrackOrder, action_line,
-    action_prefix, display_width, fit_cells, fits_minimum, group_gap, render_clipped_lines,
-    render_keys, render_passive_track, render_responsive_shell, render_shell, scroll_offset,
-    wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellRegions, ShellStatus,
+    SpanningBands, TWO_TRACK_MIN_WIDTH, TrackOrder, action_line, action_prefix, display_width,
+    fit_cells, fits_minimum, group_gap, render_clipped_lines, render_keys, render_passive_track,
+    render_responsive_shell, scroll_offset, wrap_cells,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ratatui::Frame;
@@ -425,16 +424,18 @@ impl TelemetryFrame<'_> {
 
         if !fits_minimum(area) {
             // Let the common shell render the below-minimum notice consistently.
-            let spec = ShellSpec {
+            let spec = ResponsiveShellSpec {
                 title: "Toly / Usage",
                 title_right: None,
                 context: "",
                 selected_action: None,
                 hints: ShellHints::default(),
                 status: None,
-                split: ShellSplit::SingleColumn,
+                tracks: BodyTracks::SingleColumn,
+                bands: SpanningBands::default(),
+                footer: FooterBehavior::Responsive { content_rows: 0 },
             };
-            let _ = render_shell(frame, area, &spec, self.theme);
+            let _ = render_responsive_shell(frame, area, &spec, self.theme);
             return None;
         }
 

@@ -261,3 +261,52 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn doctor_table_of_sizes_invariants() {
+    use crate::tui::testing::SELECTION_MARKER;
+
+    let mut warn = finding(CheckLevel::Warn, "mcp", "settings differ across profiles");
+    warn.advice = Some("Sync MCP settings with toly doctor --fix.");
+    let state = checked(vec![
+        warn,
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    let theme = Theme::default();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_footer_at(h - 2, &["Enter Read finding", "Tab Section", "r Recheck"]);
+        let rows = frame.rows();
+        if w >= 100 {
+            assert!(
+                rows[4].contains("Checked"),
+                "expected side-by-side detail at {w}x{h}:\n{}",
+                frame.text()
+            );
+        } else {
+            assert!(
+                !rows[4].contains("Checked"),
+                "expected stacked detail below list at {w}x{h}:\n{}",
+                frame.text()
+            );
+        }
+    }
+}
