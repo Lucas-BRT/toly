@@ -1,11 +1,9 @@
-  Toly / Usage / claude-work
-  Last 7 days    By account    Updated 2m ago
 
-  account · claude-work
+  account claude-work
   Spend (API-price estimate): $0.14
-  Cache hit: 81% · Cache saved: +$0.19
+  Cache hit: 81% Cache saved: +$0.19
   Tokens: 132.0k total (read 100.0k, new 16.0k, write 8.0k, out 8.0k)
-  Sessions: 2 · Turns: 14 · Compactions: 0
+  Sessions: 2 Turns: 14 Compactions: 0
   Peak context: 60.0k
   Latest context: 60.0k/200.0k (30%)
   Average TTFT: 920ms
@@ -13,12 +11,14 @@
   Quota: 45% left
 
   Daily spend (USD)
-  2026-01-13 · $0.05 (est.)
-  2026-01-15 · $0.09 (est.)
+  2026-01-13 $0.05 (est.)
+  2026-01-15 $0.09 (est.)
 
   Recent sessions
-  claude-sonnet-5-5 · 8t · hit 80% · ctx 60.0k/200.0k (30%)
-  claude-sonnet-5-5 · 6t · hit 82% · ctx unknown
+  claude-sonnet-5-5 8t hit 80% ctx 60.0k/200.0k (30%)
+  claude-sonnet-5-5 6t hit 82% ctx unknown
+
+
 
 
   Up/Down Scroll  r Refresh  Esc Back  / Menu  ? Help
