@@ -11,11 +11,15 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::time::Instant;
-use toly_core::{AccountId, AccountTelemetrySummary, SessionTelemetrySummary};
+use toly_core::telemetry::model_profile_key;
+use toly_core::{
+    AccountId, AccountTelemetrySummary, AutocompactMode, ContextOccupancy, SessionTelemetrySummary,
+    TokenUsage,
+};
 use toly_providers::SessionState;
 use toly_store::{
-    AutocompactSettings, TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats,
-    TelemetryStore,
+    AutocompactSettings, RecordedSessionTelemetry, TelemetryAggregateReport, TelemetryGroupBy,
+    TelemetryGroupStats, TelemetryStore,
 };
 
 pub(in crate::tui) use view::{TelemetryFrame, side_panel_lines};
@@ -200,11 +204,28 @@ struct DetailCacheKey {
     group_key: String,
 }
 
-/// Precomputed daily trend for one selected group row.
+/// Prepared session row belonging to one selected group in the active period and scope.
+#[derive(Debug, Clone)]
+pub(in crate::tui::telemetry) struct PreparedSessionRow {
+    pub(in crate::tui::telemetry) session_id: String,
+    pub(in crate::tui::telemetry) model: Option<String>,
+    pub(in crate::tui::telemetry) last_activity: Option<DateTime<Utc>>,
+    pub(in crate::tui::telemetry) turns: u64,
+    pub(in crate::tui::telemetry) usage: TokenUsage,
+    pub(in crate::tui::telemetry) latest_context: Option<ContextOccupancy>,
+    pub(in crate::tui::telemetry) avg_ttft_ms: Option<u64>,
+    pub(in crate::tui::telemetry) live_state: SessionState,
+}
+
+/// Precomputed daily trend, metrics, and recent sessions for one selected group row.
 #[derive(Debug, Clone)]
 pub(in crate::tui::telemetry) struct PreparedDetail {
     key: DetailCacheKey,
     pub(in crate::tui::telemetry) daily_series: TelemetryAggregateReport,
+    pub(in crate::tui::telemetry) recent_sessions: Vec<PreparedSessionRow>,
+    pub(in crate::tui::telemetry) latest_context: Option<ContextOccupancy>,
+    pub(in crate::tui::telemetry) avg_ttft_ms: Option<u64>,
+    pub(in crate::tui::telemetry) sessions_scanned: Option<usize>,
 }
 
 /// Interactive state of the Usage screen (tab 4).
@@ -509,8 +530,8 @@ impl TelemetryState {
             .as_ref()
             .is_some_and(|cached| cached.key == key);
         if !cache_hit {
-            let daily_series = self.compute_detail_daily(group_key, now);
-            *self.detail_cache.borrow_mut() = Some(PreparedDetail { key, daily_series });
+            let computed = self.compute_detail(key.clone(), group_key, now);
+            *self.detail_cache.borrow_mut() = Some(computed);
         }
         Ref::map(self.detail_cache.borrow(), |opt| {
             opt.as_ref().expect("detail cache populated")
@@ -572,22 +593,130 @@ impl TelemetryState {
         }
     }
 
-    fn compute_detail_daily(
+    fn compute_detail(
         &self,
+        key: DetailCacheKey,
         group_key: &str,
         now: DateTime<Utc>,
-    ) -> TelemetryAggregateReport {
+    ) -> PreparedDetail {
         self.aggregation_count
             .set(self.aggregation_count.get().saturating_add(1));
         let (range, _) = self.period.bounds(now);
         let scoped = self.scope_store();
         let store_ref = scoped.as_ref().unwrap_or(&self.store);
-        store_ref.summarize_window_local(
+        let daily_series = store_ref.summarize_window_local(
             TelemetryGroupBy::Day,
             Some((self.group_by, group_key)),
             range,
             &self.autocompact,
-        )
+        );
+
+        let recent_sessions = self.collect_detail_sessions(store_ref, group_key, range);
+        let account_summary = (self.group_by == TelemetryGroupBy::Account)
+            .then(|| self.summary_for_account(group_key))
+            .flatten()
+            .filter(|acc| match range {
+                Some((start, end)) => acc.last_activity.is_some_and(|ts| ts >= start && ts < end),
+                None => true,
+            });
+
+        let latest_context = recent_sessions
+            .iter()
+            .find_map(|s| s.latest_context)
+            .or_else(|| account_summary.and_then(|s| s.latest_context));
+
+        let (ttft_sum, ttft_weight) = recent_sessions
+            .iter()
+            .filter_map(|s| s.avg_ttft_ms.map(|ms| (ms, s.turns.max(1))))
+            .fold((0u128, 0u128), |(acc, w), (ms, turns)| {
+                (
+                    acc + u128::from(ms) * u128::from(turns),
+                    w + u128::from(turns),
+                )
+            });
+        let avg_ttft_ms = ttft_sum
+            .checked_div(ttft_weight)
+            .and_then(|avg| u64::try_from(avg).ok())
+            .or_else(|| account_summary.and_then(|s| s.avg_ttft_ms));
+
+        let sessions_scanned = (self.group_by == TelemetryGroupBy::Account)
+            .then(|| {
+                self.summary_for_account(group_key)
+                    .map(|s| s.sessions_scanned)
+            })
+            .flatten();
+
+        PreparedDetail {
+            key,
+            daily_series,
+            recent_sessions,
+            latest_context,
+            avg_ttft_ms,
+            sessions_scanned,
+        }
+    }
+
+    fn collect_detail_sessions(
+        &self,
+        store_ref: &TelemetryStore,
+        group_key: &str,
+        range: Option<TimeRange>,
+    ) -> Vec<PreparedSessionRow> {
+        let mut session_modes: BTreeMap<(String, String), AutocompactMode> = BTreeMap::new();
+        for ev in &store_ref.compaction_events {
+            session_modes.insert(
+                (ev.account_id.as_str().to_owned(), ev.session_id.clone()),
+                ev.mode,
+            );
+        }
+
+        let live_sessions: BTreeMap<(&str, &str), &SessionTelemetrySummary> = self
+            .summaries
+            .iter()
+            .flat_map(|acc| {
+                let id = acc.account_id.as_str();
+                acc.recent_sessions
+                    .iter()
+                    .map(move |ses| ((id, ses.session_id.as_str()), ses))
+            })
+            .collect();
+
+        let mut recent_sessions: Vec<PreparedSessionRow> = Vec::new();
+        for ses in store_ref.sessions.values() {
+            if let Some((start, end)) = range {
+                let Some(ts) = ses.last_activity.or(ses.started_at) else {
+                    continue;
+                };
+                if ts < start || ts >= end {
+                    continue;
+                }
+            }
+            if session_group_key_local(ses, self.group_by, &session_modes, &self.autocompact)
+                != group_key
+            {
+                continue;
+            }
+            let live = live_sessions
+                .get(&(ses.account_id.as_str(), ses.session_id.as_str()))
+                .copied();
+            recent_sessions.push(PreparedSessionRow {
+                session_id: ses.session_id.clone(),
+                model: ses.model.clone(),
+                last_activity: ses.last_activity,
+                turns: ses.turns,
+                usage: ses.usage,
+                latest_context: live.and_then(|s| s.latest_context),
+                avg_ttft_ms: ses.avg_ttft_ms.or_else(|| live.and_then(|s| s.avg_ttft_ms)),
+                live_state: self.session_state_for(&ses.account_id, &ses.session_id),
+            });
+        }
+        recent_sessions.sort_by(|a, b| {
+            b.last_activity
+                .cmp(&a.last_activity)
+                .then_with(|| b.turns.cmp(&a.turns))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        recent_sessions
     }
 
     /// Live summary matching `key` when viewing by account.
@@ -597,16 +726,6 @@ impl TelemetryState {
         key: &str,
     ) -> Option<&AccountTelemetrySummary> {
         self.summaries.iter().find(|s| s.account_id.as_str() == key)
-    }
-
-    /// Sessions of the currently viewed account row in Detail or wide preview.
-    #[must_use]
-    pub(in crate::tui::telemetry) fn detail_sessions(
-        &self,
-        key: &str,
-    ) -> &[SessionTelemetrySummary] {
-        self.summary_for_account(key)
-            .map_or(&[], |acc| acc.recent_sessions.as_slice())
     }
 
     /// Ordered choices shown in the `Period and grouping` sheet.
@@ -935,6 +1054,39 @@ impl TelemetryState {
             _ => {}
         }
         TelemetryEffect::None
+    }
+}
+
+fn session_group_key_local(
+    ses: &RecordedSessionTelemetry,
+    dim: TelemetryGroupBy,
+    session_modes: &BTreeMap<(String, String), AutocompactMode>,
+    autocompact: &AutocompactSettings,
+) -> String {
+    match dim {
+        TelemetryGroupBy::Provider => ses.provider.as_str().to_owned(),
+        TelemetryGroupBy::Account => ses.account_id.as_str().to_owned(),
+        TelemetryGroupBy::Model => {
+            model_profile_key(ses.provider, ses.model.as_deref().unwrap_or("default"))
+        }
+        TelemetryGroupBy::Day => ses
+            .last_activity
+            .unwrap_or(ses.updated_at)
+            .with_timezone(&Local)
+            .format("%Y-%m-%d")
+            .to_string(),
+        TelemetryGroupBy::Month => ses
+            .last_activity
+            .unwrap_or(ses.updated_at)
+            .with_timezone(&Local)
+            .format("%Y-%m")
+            .to_string(),
+        TelemetryGroupBy::Mode => session_modes
+            .get(&(ses.account_id.as_str().to_owned(), ses.session_id.clone()))
+            .copied()
+            .unwrap_or_else(|| autocompact.mode_for(ses.provider, &ses.account_id))
+            .as_str()
+            .to_owned(),
     }
 }
 
