@@ -1,24 +1,24 @@
 
-    acct-14-prod   Agy      Ready           5h [##...] 43% left
-    Resets in 4h00m · Checked 12m ago · Workspace 14 · Priority 50
-    acct-19-prod   Copilot  Ready           5h [###..] 78% left
-    Resets in 4h00m · Checked 12m ago · Workspace 19 · Priority 50
-    acct-24-prod   Claude   Ready           5h [#....] 38% left
-    Resets in 4h00m · Checked 12m ago · Workspace 24 · Priority 50
-    acct-29-prod   Codex    Ready           5h [###..] 73% left
-    Resets in 4h00m · Checked 12m ago · Workspace 29 · Priority 50
-    acct-34-prod   Agy      Ready           5h [#....] 33% left
-    Resets in 4h00m · Checked 12m ago · Workspace 34 · Priority 50
-    acct-39-prod   Copilot  Ready           5h [###..] 68% left
-    Resets in 4h00m · Checked 12m ago · Workspace 39 · Priority 50
-    acct-44-prod   Claude   Ready           5h [#....] 28% left
-    Resets in 4h00m · Checked 12m ago · Workspace 44 · Priority 50
-    acct-49-prod   Codex    Ready           5h [###..] 63% left
-    Resets in 4h00m · Checked 12m ago · Workspace 49 · Priority 50
-    acct-54-prod   Agy      Ready           5h [#....] 23% left
-    Resets in 4h00m · Checked 12m ago · Workspace 54 · Priority 50
-  > claude-work    Claude   Ready           5h [###..] 72% left
-    Week 38% left · Resets in 3d · Checked 2m ago · Work · Priority 50
+    Account       Agent        State            Window          Quota left
+
+    acct-34-prod  Antigravity  ● Ready          5h              █▍──   33%
+    Checked 12m ago    Next reset 16:00
+
+    acct-39-prod  Copilot      ● Ready          5h              ██▊─   68%
+    Checked 12m ago    Next reset 16:00
+
+    acct-44-prod  Claude Code  ● Ready          5h              █▏──   28%
+    Checked 12m ago    Next reset 16:00
+
+    acct-49-prod  Codex        ● Ready          5h              ██▌─   63%
+    Checked 12m ago    Next reset 16:00
+
+    acct-54-prod  Antigravity  ● Ready          5h              ▉───   23%
+    Checked 12m ago    Next reset 16:00
+
+  > claude-work   Claude Code  ● Ready          5h              ██▉─   72%
+                                                Week            █▌──   38%
+    Checked 2m ago    Next reset 16:40
 
 
-  Enter Details  f Filters  a Add  i Import  Esc Back  / Menu  ? Help
+  Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help

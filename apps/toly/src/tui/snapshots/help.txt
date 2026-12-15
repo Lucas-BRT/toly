@@ -21,4 +21,4 @@
 
 
 
-  Up/Down Scroll  Esc Close  ? Close  q Close    ~/Projects/toly-ux-X1 (ux/X1)
+  Up/Down Scroll  Esc Close  ? Close  q Close

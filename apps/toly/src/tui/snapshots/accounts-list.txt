@@ -1,13 +1,11 @@
 
-  > codex-home     Codex    Cooldown        Resets in 1h30m
-    Never checked
+    Account       Agent        State            Window          Quota left
 
-    claude-work    Claude   Ready           5h [##...] 47% left
-    Checked 0m ago
+  > codex-home    Codex        ◷ Cooldown       —               Unknown
+    Checked never    Next reset 10:30
 
-    Filters and sort
-    Add account
-    Import installed CLIs
+    claude-work   Claude Code  ● Ready          5h              █▉──   47%
+    Checked 0m ago    Next reset Unknown
 
 
 
@@ -21,4 +19,6 @@
 
 
 
-  Enter Details  f Filters  a Add  i Import  Esc Back  / Menu  ? Help
+
+
+  Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help

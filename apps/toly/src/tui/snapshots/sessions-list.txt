@@ -1,14 +1,10 @@
-  Toly / Sessions                                                   2 sessions
-  Current folder    Updated 12s ago
 
-    [-] /repo/demo (current) · 2
+    ▾ /repo/demo
+
   >   Fix reset display                           claude-work  Yesterday 16:40
+
       Review defaults                             codex-home   Mon 09:10
 
-    Find in list
-    Show all folders
-    Clear scope
-    Reload
 
 
 
@@ -21,4 +17,8 @@
 
 
 
-  Enter Resume  f Find  a Folders  c Clear  m More  Esc Back  / Menu  ? Help
+
+
+
+
+  Enter Resume  f Find  a All folders  p Provider  Esc Back  / Menu  ? Help

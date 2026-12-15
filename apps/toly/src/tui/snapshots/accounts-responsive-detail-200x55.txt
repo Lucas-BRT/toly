@@ -1,21 +1,21 @@
-  Toly / Accounts / claude-work
-  Claude Code  ·  Work  ·  Login ok  ·  Ready
 
-  > Quota         5h 72% left · week 38% left                                     Account summary
-    Sessions      Current folder                                                  Quota (Checked 2m ago)
-    Profile       Priority 50                                                     Window           Quota left             Resets (local)
-    Stats         Local session metrics                                           5h               [###..] 72% left       Today 16:40 (4h40m)
-                                                                                  Week             [#....] 38% left       Sun 17:00 (3d)
-    Run on claude-work
-    Continue last in this folder                                                  Profile
-    Run with options                                                              priority 50  ·  enabled  ·  login ok
-                                                                                  profile ~/profiles/claude-work
-    Log in                                                                        sharing isolated login: provider login is separate; other tools shared
-    Edit account
-    Disable account
-    Remove account
+  claude-work   Claude Code   ● Ready
 
-  Enter Quota  o Options  e Edit  l Log in  r Probe  Esc Back  / Menu  ? Help
+  > Quota    Sessions    Profile    Stats
+
+  Quota windows  ─────────────────────────────────────────────────────────────────────────────────────────────────────    Account actions  ───────────────────────────────────────────────────────────
+
+  Window               Left                  Reset (local)                                                                Run on claude-work
+                                                                                                                          Run with options
+  5h                   █████████▍─── 72%     16:40                                                                        Probe quota
+                                                                                                                          Log in
+  Week                 █████──────── 38%     Sun 17:00                                                                    Edit account
+                                                                                                                          Pause account
+  Checked 2m ago                                                                                                          Remove account
+
+  Enter Open  Tab Section  Esc Back  / Menu  ? Help                                                                                                         /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
+
+
 
 
 

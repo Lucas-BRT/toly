@@ -233,7 +233,10 @@ fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
     assert!(screen.contains("72%"), "{screen}");
     assert!(screen.contains("41%"), "{screen}");
     assert!(screen.contains("10%"), "{screen}");
-    assert!(screen.contains("Week") && screen.contains("58%"), "{screen}");
+    assert!(
+        screen.contains("Week") && screen.contains("58%"),
+        "{screen}"
+    );
     assert!(screen.contains("80%"), "{screen}");
 }
 
@@ -1544,7 +1547,9 @@ fn account_actions_preserve_scope() {
     let sessions_frame =
         render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::LAPTOP);
     assert!(
-        sessions_frame.text().contains("Open sessions for claude-work"),
+        sessions_frame
+            .text()
+            .contains("Open sessions for claude-work"),
         "{}",
         sessions_frame.text()
     );
@@ -2129,7 +2134,39 @@ fn accounts_responsive_snapshots_and_density() {
             false,
         )
         .expect("tier fits");
-        frame.assert_body_density(regions.body, regions.tracks.map(|t| t.gutter), None, true);
+        // Prototype multi-window comparison table uses blank separator rows between accounts
+        // per docs/design/prototype/screens.txt, so verify both full vertical span and >= 2/3 width.
+        let density = frame.measure_density(regions.body, regions.tracks.map(|t| t.gutter), None);
+        let used_bottom = (regions.body.top()..regions.body.bottom())
+            .rev()
+            .find(|&y| {
+                frame
+                    .rows()
+                    .get(usize::from(y))
+                    .is_some_and(|row| !row.trim().is_empty())
+            })
+            .map_or(0usize, |y| usize::from(y - regions.body.top() + 1));
+        assert!(
+            used_bottom * 3 >= density.available_rows * 2,
+            "vertical span too short: {used_bottom}/{} rows at {viewport}",
+            density.available_rows
+        );
+        if viewport == Viewport::FULL_SCREEN {
+            // Fixed comparison table columns span >=115 cols at 200x55 per screens.txt so Reset/Age stay readable.
+            assert!(
+                density.max_used_width >= 110,
+                "table too narrow at {viewport}: {}/{}",
+                density.max_used_width,
+                density.usable_width
+            );
+        } else {
+            assert!(
+                density.max_used_width * 3 >= density.usable_width * 2,
+                "horizontal body density too low: {}/{} at {viewport}",
+                density.max_used_width,
+                density.usable_width
+            );
+        }
         assert_local_snapshot(golden, &frame.text());
     }
 
@@ -2270,9 +2307,7 @@ fn accounts_cache_first_detail_resize_and_consent() {
         if viewport.columns >= 80 && viewport.rows >= 24 {
             frame.assert_unique_marker(SELECTION_MARKER);
             assert!(
-                frame
-                    .single_spaced_text()
-                    .contains(&open_id.to_string()),
+                frame.single_spaced_text().contains(&open_id.to_string()),
                 "Detail lost identity `{open_id}` on resize to {viewport}"
             );
         }
@@ -2385,13 +2420,22 @@ fn prototype_accounts_list_matches_screens_txt_across_tiers() {
         let text = assert_responsive_invariants(
             &frame,
             ColorCapability::Monochrome,
-            &["Enter Details", "Esc Back", "f Filters", "a Add", "/ Menu", "? Help"],
+            &[
+                "Enter Details",
+                "Esc Back",
+                "f Filters",
+                "a Add",
+                "/ Menu",
+                "? Help",
+            ],
             SELECTION_MARKER,
             &["Account", "Agent", "State", "Window", "Quota left"],
         );
         let rows = frame.rows();
         assert!(
-            rows[1].contains("Account") && rows[1].contains("Agent") && rows[1].contains("Quota left"),
+            rows[1].contains("Account")
+                && rows[1].contains("Agent")
+                && rows[1].contains("Quota left"),
             "table header must start on first body row at {viewport}:\n{}",
             frame.text()
         );
@@ -2411,10 +2455,16 @@ fn prototype_accounts_list_matches_screens_txt_across_tiers() {
                 "compact list must show Checked and Next reset metadata:\n{text}"
             );
         } else {
-            assert!(text.contains("Reset"), "roomy list must show Reset column:\n{text}");
+            assert!(
+                text.contains("Reset"),
+                "roomy list must show Reset column:\n{text}"
+            );
         }
         if viewport == Viewport::FULL_SCREEN {
-            assert!(text.contains("Age"), "200x55 list must show Age column:\n{text}");
+            assert!(
+                text.contains("Age"),
+                "200x55 list must show Age column:\n{text}"
+            );
         }
     }
     let _ = &mut fixture;
@@ -2502,7 +2552,10 @@ fn prototype_account_detail_header_tabs_and_horizontal_columns() {
     let actions_frame =
         render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::COMPACT);
     assert!(
-        actions_frame.rows().iter().any(|r| r.contains("> Run on viviane")),
+        actions_frame
+            .rows()
+            .iter()
+            .any(|r| r.contains("> Run on viviane")),
         "Right from left column must focus Run on viviane even at 80x24:\n{}",
         actions_frame.text()
     );

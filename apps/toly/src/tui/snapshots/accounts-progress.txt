@@ -1,6 +1,6 @@
 
     claude-work     Done       5h 47% left
-    codex-home      Checking   Cooldown (1h30m) · Never checked
+    codex-home      Checking   Cooldown (1h30m), Never checked
 
   > Back to Accounts
 
@@ -21,4 +21,4 @@
 
 
 
-  Enter Back  Esc Back  ? Help                   ~/Projects/toly-ux-X1 (ux/X1)
+  Enter Back  Esc Back  ? Help      /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
