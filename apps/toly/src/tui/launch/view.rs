@@ -1,29 +1,35 @@
 //! The screens of a run: handoff and summary.
 
 use super::{Outcome, SessionEnd, SummaryState};
-use crate::tui::quota::{span, windows_left};
-use crate::tui::theme::Theme;
-use crate::tui::view::draws_armadillos;
-use crate::tui::view::{FRAMED_ROWS, framed, stage};
-use chrono::{DateTime, Utc};
+use crate::tui::quota::span;
+use crate::tui::theme::{Theme, ThemeRole};
+use crate::tui::view::{
+    BodyTracks, FRAMED_ROWS, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellTier,
+    SpanningBands, TrackOrder, action_line, display_width, fit_cells, framed, group_gap,
+    render_responsive_shell, stage, wrap_cells,
+};
+use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use std::time::Duration;
-use toly_core::{AccountId, AccountStatus, ModelBucket};
+use toly_core::{AccountId, AccountStatus, ModelBucket, ProviderKind, QuotaWindow};
 use toly_mascot::{
-    Armadillo, COMPANION_COLUMNS, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, SPRITE_ROWS,
-    SpriteSize,
+    Armadillo, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, SPRITE_ROWS, SpriteSize,
 };
 
-/// Columns before the text of the summary.
-const MARGIN: u16 = 4;
-/// Width of the names of the summary's facts.
-const FACT_WIDTH: usize = 16;
 /// Time the ball takes to roll one column away during the handoff.
 const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
+/// Minimum quota table width for wider columns (`Window`, `Left`, `Reset (local)`).
+const WIDE_QUOTA_TABLE_WIDTH: usize = 90;
+/// Narrow quota meter width (`120x40` / `80x24`).
+const NARROW_METER_WIDTH: usize = 7;
+/// Wide quota meter width (`200x55`).
+const WIDE_METER_WIDTH: usize = 13;
+/// Eighth-block characters for sub-cell progress bars.
+const EIGHTH_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /// Writes one line `row` rows below the top of `area`.
 fn put(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>, align: Alignment) {
@@ -41,26 +47,14 @@ fn centered(frame: &mut Frame<'_>, area: Rect, row: u16, text: String, style: St
     );
 }
 
-fn sprite(
-    frame: &mut Frame<'_>,
-    mascot: Mascot,
-    (size, posture): (SpriteSize, Posture),
-    coat: Coat,
-    (x, y): (u16, u16),
-    elapsed: Duration,
-) {
-    let columns = match size {
-        SpriteSize::Main => MAIN_COLUMNS,
-        SpriteSize::Companion => COMPANION_COLUMNS,
-    };
-    if !draws_armadillos(mascot) {
-        return;
+fn provider_display_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
     }
-    let area = Rect::new(x, y, columns, SPRITE_ROWS).intersection(frame.area());
-    frame.render_widget(
-        mascot.widget(&Armadillo::new(size, posture), coat, elapsed),
-        area,
-    );
 }
 
 fn main_coat() -> Coat {
@@ -138,117 +132,431 @@ pub(in crate::tui) struct SummaryFrame<'a> {
     pub(in crate::tui) state: &'a SummaryState,
     pub(in crate::tui) end: &'a SessionEnd,
     pub(in crate::tui) theme: &'a Theme,
+    #[allow(dead_code)]
     pub(in crate::tui) mascot: Mascot,
     /// The status of the last account that ran.
     pub(in crate::tui) status: Option<&'a AccountStatus>,
     /// Whether its quota is being read now.
     pub(in crate::tui) checking: bool,
+    /// Next eligible automatic route after a rate limit, if known.
+    pub(in crate::tui) next_run: Option<(ProviderKind, AccountId)>,
     pub(in crate::tui) now: DateTime<Utc>,
+    #[allow(dead_code)]
     pub(in crate::tui) elapsed: Duration,
 }
 
 impl SummaryFrame<'_> {
-    fn quota(&self) -> String {
-        if self.checking {
-            return "checking...".to_owned();
-        }
-        match self.status {
-            Some(status) if status.last_probe_error.is_some() => "could not be checked".to_owned(),
-            status => status
-                .and_then(|status| windows_left(status, &ModelBucket::default_bucket(), self.now))
-                .unwrap_or_else(|| "unmeasured".to_owned()),
-        }
-    }
-
-    fn facts(&self) -> Vec<(&'static str, String)> {
-        let record = &self.end.record;
-        let mut facts = Vec::new();
-        if let Some(account) = record.account() {
-            facts.push(("QUOTA NOW", format!("{account}  {}", self.quota())));
-        }
-        if let Some(limit) = &record.limit {
-            let reset = span(limit.resets_at.signed_duration_since(self.now));
-            facts.push(("COOLDOWN", format!("{}  resets in {reset}", limit.account)));
-        }
-        facts
-    }
-
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = stage(
-            framed(
-                frame,
-                "toly > Session ended",
-                &[("↑↓", "choose"), ("enter", "confirm"), ("esc", "home")],
-                self.theme,
-            ),
-            FRAMED_ROWS,
-        );
-        let outcome = self.end.outcome();
-        let (posture, style) = match outcome {
-            Outcome::Completed => (Posture::Open, self.theme.leaf()),
-            Outcome::RateLimited => (Posture::Ball, self.theme.warn()),
-            Outcome::Failed(_) | Outcome::Error(_) => (Posture::Peeking, self.theme.danger()),
-        };
-        sprite(
-            frame,
-            self.mascot,
-            (SpriteSize::Main, posture),
-            main_coat(),
-            (
-                body.right().saturating_sub(MAIN_COLUMNS + MARGIN),
-                body.y + 1,
-            ),
-            self.elapsed,
-        );
-        let text = Rect::new(
-            body.x + MARGIN,
-            body.y,
-            body.width.saturating_sub(MARGIN * 2),
-            body.height,
-        );
-        put(
-            frame,
-            text,
-            1,
-            Line::styled(self.end.headline(), style),
-            Alignment::Left,
-        );
-        let took = Line::styled(length(self.end.took), self.theme.muted());
-        put(frame, text, 2, took, Alignment::Left);
-
-        let mut lines: Vec<Line<'_>> = self
-            .facts()
-            .into_iter()
-            .map(|(name, value)| {
-                Line::from(vec![
-                    Span::styled(format!("{name:<FACT_WIDTH$}"), self.theme.muted()),
-                    Span::raw(value),
-                ])
-            })
-            .collect();
-        lines.push(Line::default());
-        lines.extend(self.end.explanation().into_iter().map(Line::raw));
         let actions = SummaryState::actions(self.end);
-        let action_rows = u16::try_from(actions.len()).unwrap_or_default();
-        let top = 6;
-        let menu = body.height.saturating_sub(action_rows + 1);
-        let details = Rect::new(
-            text.x,
-            text.y + top,
-            text.width,
-            menu.saturating_sub(top + 1),
-        );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), details);
-        for (index, ((label, _), row)) in actions.iter().zip(menu..).enumerate() {
-            let selected = index == self.state.selected();
-            let marker = if selected { "> " } else { "  " };
-            let line = Line::raw(format!("{marker}{label:<30}"));
-            let line = if selected {
-                line.style(self.theme.selected())
-            } else {
-                line
-            };
-            put(frame, text, row, line, Alignment::Left);
+        let selected_verb = actions
+            .get(self.state.selected())
+            .map_or("Back to Launch", |(label, _)| label.as_str());
+        let left_lines = self.left_lines(&actions);
+        let right_lines = self.right_lines(frame.area().width);
+        let tier = crate::tui::view::ShellTier::for_area(frame.area());
+        let content_rows = match tier {
+            Some(ShellTier::Compact) => left_lines.len() + 2 + right_lines.len(),
+            _ => left_lines.len().max(right_lines.len()),
+        };
+
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Run result",
+            title_right: None,
+            context: "After run",
+            selected_action: Some(selected_verb),
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: true,
+                help: true,
+                secondary: &[],
+                override_mode: None,
+            },
+            status: None,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive {
+                content_rows: u16::try_from(content_rows).unwrap_or(u16::MAX),
+            },
+        };
+        let Some(regions) = render_responsive_shell(frame, frame.area(), &spec, self.theme) else {
+            return;
+        };
+
+        if let Some(tracks) = regions.tracks {
+            let left = self.build_left_lines(&actions, usize::from(tracks.left.width));
+            let right = self.build_right_lines(usize::from(tracks.right.width), true);
+            frame.render_widget(Paragraph::new(left), tracks.left);
+            frame.render_widget(Paragraph::new(right), tracks.right);
+        } else {
+            let w = usize::from(regions.primary.width);
+            let mut combined = self.build_left_lines(&actions, w);
+            combined.push(group_gap());
+            combined.extend(self.build_right_lines(w, false));
+            let visible = combined
+                .into_iter()
+                .take(usize::from(regions.primary.height))
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(visible), regions.primary);
         }
+    }
+
+    fn left_lines(&self, actions: &[(String, super::SummaryAction); 3]) -> Vec<Line<'static>> {
+        self.build_left_lines(actions, 44)
+    }
+
+    fn right_lines(&self, area_width: u16) -> Vec<Line<'static>> {
+        self.build_right_lines(usize::from(area_width).saturating_sub(4), true)
+    }
+
+    fn build_left_lines(
+        &self,
+        actions: &[(String, super::SummaryAction); 3],
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        lines.push(group_gap());
+
+        let (mark, title, title_role) = match self.end.outcome() {
+            Outcome::Completed => ("●", "Run completed".to_owned(), ThemeRole::Healthy),
+            Outcome::RateLimited => ("◐", "Rate limited".to_owned(), ThemeRole::Attention),
+            Outcome::Failed(code) => (
+                "×",
+                format!("Exited with status {code}"),
+                ThemeRole::Failure,
+            ),
+            Outcome::Error(_) if self.end.record.launch.is_none() => (
+                "×",
+                format!("{} did not start", self.end.agent()),
+                ThemeRole::Failure,
+            ),
+            Outcome::Error(_) => ("×", "Run failed".to_owned(), ThemeRole::Failure),
+        };
+        lines.push(Line::styled(
+            fit_cells(&format!("{mark}  {title}"), width),
+            self.theme.role(title_role).add_modifier(Modifier::BOLD),
+        ));
+        lines.push(group_gap());
+
+        let who = match &self.end.record.launch {
+            Some((id, provider)) => format!("{} on {id}", provider_display_name(*provider)),
+            None => self.end.asked.clone(),
+        };
+        let exit_str = match &self.end.result {
+            Ok(exit) => format!("Exit {}", exit.code()),
+            Err(_) => "Error".to_owned(),
+        };
+        let took_str = length(self.end.took);
+        lines.push(Line::from(vec![
+            Span::styled(
+                who,
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("    {exit_str}   {took_str}"),
+                self.theme.role(ThemeRole::Supporting),
+            ),
+        ]));
+
+        match self.end.outcome() {
+            Outcome::RateLimited => {
+                lines.push(group_gap());
+                if let Some(limit) = &self.end.record.limit {
+                    let until = format_local_hhmm(limit.resets_at);
+                    lines.push(Line::styled(
+                        format!("Account cooling down until {until}."),
+                        self.theme.role(ThemeRole::Ink),
+                    ));
+                }
+                let next_line = match &self.next_run {
+                    Some((provider, id)) => {
+                        format!(
+                            "Next automatic run: {} on {id}",
+                            provider_display_name(*provider)
+                        )
+                    }
+                    None => "No eligible account for the next run.".to_owned(),
+                };
+                lines.push(Line::styled(
+                    fit_cells(&next_line, width),
+                    self.theme.role(ThemeRole::Supporting),
+                ));
+            }
+            Outcome::Error(err) => {
+                lines.push(group_gap());
+                for part in wrap_cells(&err, width) {
+                    lines.push(Line::styled(part, self.theme.role(ThemeRole::Failure)));
+                }
+            }
+            Outcome::Completed | Outcome::Failed(_) => {}
+        }
+
+        lines.push(group_gap());
+        lines.push(group_gap());
+        for (idx, (label, _)) in actions.iter().enumerate() {
+            if idx == 1 {
+                lines.push(group_gap());
+            }
+            lines.push(action_line(
+                self.theme,
+                idx == self.state.selected(),
+                label,
+                width,
+            ));
+        }
+        lines
+    }
+
+    fn build_right_lines(&self, width: usize, spaced_rows: bool) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        if spaced_rows {
+            lines.push(group_gap());
+        }
+        let heading_title = "Quota windows";
+        let rule_len = width.saturating_sub(display_width(heading_title) + 2);
+        let mut h_spans = vec![Span::styled(
+            heading_title,
+            self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+        )];
+        if rule_len > 0 {
+            h_spans.push(Span::raw("  "));
+            h_spans.push(Span::styled(
+                "─".repeat(rule_len),
+                self.theme.role(ThemeRole::Supporting),
+            ));
+        }
+        lines.push(Line::from(h_spans));
+        lines.push(group_gap());
+
+        if self.checking {
+            lines.push(Line::styled(
+                "Checking...",
+                self.theme.role(ThemeRole::Supporting),
+            ));
+            return lines;
+        }
+        let Some(status) = self.status else {
+            lines.push(Line::styled(
+                "No quota reading yet.",
+                self.theme.role(ThemeRole::Supporting),
+            ));
+            return lines;
+        };
+        if status.windows.is_empty() {
+            lines.push(Line::styled(
+                "No quota reading yet.",
+                self.theme.role(ThemeRole::Supporting),
+            ));
+            return lines;
+        }
+
+        let wide = width >= WIDE_QUOTA_TABLE_WIDTH;
+        let win_w = if wide { 21 } else { 18 };
+        let meter_w = if wide {
+            WIDE_METER_WIDTH
+        } else {
+            NARROW_METER_WIDTH
+        };
+        let reset_col = win_w + meter_w + 7;
+        lines.push(Line::styled(
+            format!(
+                "{:<win_w$}{:<left_w$}Reset (local)",
+                "Window",
+                "Left",
+                left_w = meter_w + 7
+            ),
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        if spaced_rows {
+            lines.push(group_gap());
+        }
+
+        let provider = self.end.record.launch.as_ref().map(|(_, p)| *p);
+        let stale = status.last_probe_error.is_some();
+        for (idx, window) in status.windows.iter().enumerate() {
+            if spaced_rows && idx > 0 {
+                lines.push(group_gap());
+            }
+            lines.push(
+                self.summary_window_line(provider, window, stale, win_w, meter_w, reset_col, width),
+            );
+        }
+        if spaced_rows {
+            lines.push(group_gap());
+        }
+        let checked_txt = status.last_probed_at.map_or_else(
+            || "Never checked".to_owned(),
+            |at| {
+                let delta = (self.now - at).max(TimeDelta::zero());
+                if delta < TimeDelta::minutes(1) {
+                    "Checked just now".to_owned()
+                } else {
+                    format!("Checked {} ago", span(delta))
+                }
+            },
+        );
+        lines.push(Line::styled(
+            checked_txt,
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        lines
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn summary_window_line(
+        &self,
+        provider: Option<ProviderKind>,
+        window: &QuotaWindow,
+        stale: bool,
+        win_w: usize,
+        meter_w: usize,
+        reset_col: usize,
+        width: usize,
+    ) -> Line<'static> {
+        let label = format_window_label(provider, window);
+        let label_fit = fit_cells(&label, win_w.saturating_sub(1));
+        let mut spans = vec![Span::styled(
+            format!("{label_fit:<win_w$}"),
+            self.theme.role(ThemeRole::Ink),
+        )];
+        let mut cursor = win_w;
+
+        let expired = window.has_reset_at(self.now);
+        if let Some(pct) = window.remaining.filter(|_| !expired) {
+            let role = if stale {
+                ThemeRole::Supporting
+            } else if pct.value() == 0 {
+                ThemeRole::Attention
+            } else {
+                ThemeRole::Healthy
+            };
+            let clamped = usize::from(pct.value().min(100));
+            let eighths = (clamped * meter_w * 8 + 50) / 100;
+            let full = (eighths / 8).min(meter_w);
+            let partial = if full < meter_w { eighths % 8 } else { 0 };
+            let mut filled = "█".repeat(full);
+            let mut used = full;
+            if partial > 0 {
+                filled.push(EIGHTH_BLOCKS[partial]);
+                used += 1;
+            }
+            let empty = "─".repeat(meter_w.saturating_sub(used));
+            if !filled.is_empty() {
+                spans.push(Span::styled(filled, self.theme.role(role)));
+            }
+            if !empty.is_empty() {
+                spans.push(Span::styled(empty, self.theme.role(ThemeRole::Supporting)));
+            }
+            let tilde = if stale { "~" } else { "" };
+            let pct_txt = format!(" {tilde}{}%", pct.value());
+            spans.push(Span::styled(
+                pct_txt.clone(),
+                self.theme.role(ThemeRole::Ink),
+            ));
+            cursor += meter_w + display_width(&pct_txt);
+        } else {
+            let txt = if expired { "Reset expected" } else { "Unknown" };
+            spans.push(Span::styled(txt, self.theme.role(ThemeRole::Supporting)));
+            cursor += display_width(txt);
+        }
+
+        if cursor < reset_col {
+            spans.push(Span::raw(" ".repeat(reset_col - cursor)));
+        } else {
+            spans.push(Span::raw(" "));
+        }
+        let reset_txt = format_reset_time(window.resets_at, self.now);
+        let reset_fit = fit_cells(&reset_txt, width.saturating_sub(reset_col));
+        spans.push(Span::styled(
+            reset_fit,
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        Line::from(spans)
+    }
+}
+
+fn format_window_label(provider: Option<ProviderKind>, window: &QuotaWindow) -> String {
+    let period = window
+        .period()
+        .map_or(window.window_name.as_str(), |p| p.label());
+    if window.bucket == ModelBucket::default_bucket() {
+        if period == "week" {
+            return "Week".to_owned();
+        }
+        return period.to_owned();
+    }
+    let bucket_str = window.bucket.as_str();
+    let bucket_label = if provider == Some(ProviderKind::Agy) && bucket_str == "claude" {
+        "Claude+GPT".to_owned()
+    } else {
+        let mut chars = bucket_str.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        }
+    };
+    format!("{bucket_label} {period}")
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_UTC_OFFSET_SECS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::tui::launch) struct TestUtcOffsetGuard {
+    prev: Option<i32>,
+}
+
+#[cfg(test)]
+impl TestUtcOffsetGuard {
+    pub(in crate::tui::launch) fn set(offset_secs: i32) -> Self {
+        let prev = TEST_UTC_OFFSET_SECS.with(|cell| cell.replace(Some(offset_secs)));
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestUtcOffsetGuard {
+    fn drop(&mut self) {
+        TEST_UTC_OFFSET_SECS.with(|cell| cell.set(self.prev));
+    }
+}
+
+fn format_local_hhmm(at: DateTime<Utc>) -> String {
+    #[cfg(test)]
+    if let Some(secs) = TEST_UTC_OFFSET_SECS.with(std::cell::Cell::get)
+        && let Some(tz) = FixedOffset::east_opt(secs)
+    {
+        return at.with_timezone(&tz).format("%H:%M").to_string();
+    }
+    let _ = FixedOffset::east_opt(0);
+    at.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+fn format_reset_time(resets_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let Some(at) = resets_at else {
+        return "Unknown".to_owned();
+    };
+    if at <= now {
+        return "Reset expected".to_owned();
+    }
+    #[cfg(test)]
+    if let Some(secs) = TEST_UTC_OFFSET_SECS.with(std::cell::Cell::get)
+        && let Some(tz) = FixedOffset::east_opt(secs)
+    {
+        let local_at = at.with_timezone(&tz);
+        let local_now = now.with_timezone(&tz);
+        return if local_at.date_naive() == local_now.date_naive() {
+            local_at.format("%H:%M").to_string()
+        } else {
+            local_at.format("%a %H:%M").to_string()
+        };
+    }
+    let local_at = at.with_timezone(&Local);
+    let local_now = now.with_timezone(&Local);
+    if local_at.date_naive() == local_now.date_naive() {
+        local_at.format("%H:%M").to_string()
+    } else {
+        local_at.format("%a %H:%M").to_string()
     }
 }

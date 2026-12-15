@@ -1,24 +1,24 @@
-╭ toly > Session ended ────────────────────────────────────────────────────────╮
-│                                                                              │
-│    claude exited normally                                    ▄▄▀▜▛▀▜█▄       │
-│    42m 10s                                                 █▄█▐█▌▐█▌███▄     │
-│                                                          ▄▄▀█▀▙█▟▙█▟████▄    │
-│                                                         ▀▀▀ ▄▀▀     ██▄ ▀    │
-│                                                                              │
-│    QUOTA NOW       claude-home  5h 41% left                                  │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│    > Back to home                                                            │
-│      Run claude again                                                        │
-│      View accounts                                                           │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ choose  enter confirm  esc home                                           │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+  ●  Run completed
+
+  Claude Code on claude-home    Exit 0   42m 10s
+
+
+  > Back to Launch
+
+    Run again
+    View account
+
+  Quota windows  ─────────────────────────────────────────────────────────────
+
+  Window            Left          Reset (local)
+  5h                ██▉──── 41%   Unknown
+  Checked just now
+
+
+
+
+
+
+  Enter Back to Launch  Esc Back  / Menu  ? Help
