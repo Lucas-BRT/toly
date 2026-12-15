@@ -6,6 +6,7 @@ use super::{
     wrap_cells,
 };
 use crate::tui::quota::{QuotaReading, health_label};
+use crate::tui::testing::assert_local_snapshot;
 use crate::tui::theme::{ColorCapability, Theme, ThemeRole};
 use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::Terminal;
@@ -13,7 +14,6 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
-use std::path::PathBuf;
 use toly_core::{AccountHealth, AccountStatus, ModelBucket, QuotaWindow, RemainingPercent};
 use toly_store::ThemeSetting;
 
@@ -43,17 +43,6 @@ fn render_rows_with_theme(
         .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
         .collect();
     (rows, captured.expect("regions"))
-}
-
-fn assert_local_snapshot(name: &str, actual: &str) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("src/tui/snapshots")
-        .join(format!("{name}.txt"));
-    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
-        std::fs::write(&path, actual).expect("write snapshot");
-    }
-    let expected = std::fs::read_to_string(&path).expect("read snapshot");
-    assert_eq!(actual, expected, "snapshot {name} changed");
 }
 
 #[test]
@@ -195,10 +184,13 @@ fn wide_preview_has_no_focus() {
         assert_eq!(regions.preview.is_some(), expect_split, "size {w}x{h}");
         assert!(!regions.preview_has_focus());
         if let Some(preview) = regions.preview {
-            assert_eq!(regions.surface.width, 120);
-            assert_eq!(regions.primary.width, 64);
+            assert_eq!(regions.surface.width, w);
+            let inner_w = w - 4;
+            let narrow = ((inner_w - 4) * 40) / 100;
+            let wide = (inner_w - 4) - narrow;
+            assert_eq!(regions.primary.width, wide);
             assert_eq!(preview.x - regions.primary.right(), 4);
-            assert_eq!(preview.width, 48);
+            assert_eq!(preview.width, narrow);
 
             let buffer = terminal.backend().buffer();
             for y in preview.y..preview.bottom() {

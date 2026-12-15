@@ -12,6 +12,8 @@ pub(in crate::tui) const SELECTION_PREFIX: &str = "> ";
 pub(in crate::tui) const UNSELECTED_PREFIX: &str = "  ";
 /// Single-cell ellipsis used when fitting text to a cell budget.
 const CELL_ELLIPSIS: char = '\u{2026}';
+/// Maximum prose wrapping width in display cells per Section 5.
+const MAX_PROSE_WIDTH: usize = 72;
 
 /// Returns `"> "` when `selected` is true and `"  "` otherwise.
 pub(in crate::tui) const fn action_prefix(selected: bool) -> &'static str {
@@ -204,6 +206,72 @@ pub(in crate::tui) fn action_line(
     } else {
         line.style(theme.role(ThemeRole::Ink))
     }
+}
+
+/// Wraps prose at the smaller of `region_width` and 72 display cells.
+#[allow(dead_code)]
+pub(in crate::tui) fn wrap_prose(text: &str, region_width: usize) -> Vec<String> {
+    wrap_cells(text, region_width.clamp(1, MAX_PROSE_WIDTH))
+}
+
+/// Clips a styled multi-span `line` to at most `max_cells` display cells at grapheme
+/// boundaries, appending `…` when truncated.
+#[allow(dead_code)]
+pub(in crate::tui) fn clip_line_cells(line: &Line<'_>, max_cells: usize) -> Line<'static> {
+    let total_w: usize = line
+        .spans
+        .iter()
+        .map(|span| display_width(span.content.as_ref()))
+        .sum();
+    if total_w <= max_cells {
+        let owned: Vec<Span<'static>> = line
+            .spans
+            .iter()
+            .map(|span| Span::styled(span.content.as_ref().to_owned(), span.style))
+            .collect();
+        return Line::from(owned).style(line.style);
+    }
+    if max_cells == 0 {
+        return Line::default().style(line.style);
+    }
+    if max_cells == 1 {
+        let style = line.spans.first().map_or(line.style, |s| s.style);
+        return Line::from(Span::styled(CELL_ELLIPSIS.to_string(), style)).style(line.style);
+    }
+
+    let budget = max_cells - 1;
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    let mut ellipsis_style = line.style;
+
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        let span_w = display_width(text);
+        if used + span_w <= budget {
+            out.push(Span::styled(text.to_owned(), span.style));
+            used += span_w;
+            ellipsis_style = span.style;
+            continue;
+        }
+        let mut prefix = String::new();
+        for_each_grapheme(text, |grapheme| {
+            let g_w = display_width(grapheme);
+            if used + g_w > budget {
+                return false;
+            }
+            prefix.push_str(grapheme);
+            used += g_w;
+            true
+        });
+        if !prefix.is_empty() {
+            out.push(Span::styled(prefix, span.style));
+        }
+        ellipsis_style = span.style;
+        break;
+    }
+
+    out.push(Span::styled(CELL_ELLIPSIS.to_string(), ellipsis_style));
+    Line::from(out).style(line.style)
 }
 
 /// Blank separator row used to divide related groups without box borders.
