@@ -11,11 +11,12 @@ use crate::tui::view::{
     display_width, fit_cells, group_gap, render_clipped_lines, render_keys, render_passive_track,
     render_responsive_shell, render_shell, scroll_offset, wrap_cells,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::collections::BTreeMap;
 use toly_core::{
     AccountStatus, AccountTelemetrySummary, ContextOccupancy, ModelBucket, StatusLookup, TokenUsage,
 };
@@ -44,16 +45,16 @@ const FULL_TOTAL_MIN_COL2: usize = 16;
 const FULL_TOTAL_MIN_COL3: usize = 27;
 /// Minimum width of `Sessions` column in full-screen 4-column totals.
 const FULL_TOTAL_MIN_COL4: usize = 10;
-/// Maximum number of recent daily spend values shown on the overview trend.
-const MAX_OVERVIEW_TREND_DAYS: usize = 10;
-/// Minimum width of one labelled daily spend column (`Jan 12`).
-const MIN_TREND_COL_WIDTH: usize = 6;
-/// Minimum gap between labelled daily spend columns.
-const MIN_TREND_GAP: usize = 2;
-/// Target gap between labelled daily spend columns on Laptop.
-const LAPTOP_TREND_GAP: usize = 3;
-/// Maximum gap between labelled daily spend columns on full-screen.
-const FULL_TREND_MAX_GAP: usize = 7;
+/// Daily columns shown in the Usage chart.
+const DAILY_CHART_DAYS: usize = 7;
+/// Vertical rows shown in the Usage chart.
+const DAILY_CHART_ROWS: usize = 4;
+/// Eighth-block levels used by each chart column.
+const DAILY_CHART_EIGHTHS: u8 = 8;
+/// Eighth-block levels represented by one chart row.
+const DAILY_CHART_STEPS_PER_ROW: usize = 2;
+/// Date format used by grouped telemetry day keys.
+const DAILY_CHART_DATE_FORMAT: &str = "%Y-%m-%d";
 /// Seconds per minute for human-readable age formatting.
 const SECONDS_PER_MINUTE: i64 = 60;
 /// Seconds per hour for human-readable age formatting.
@@ -129,7 +130,7 @@ const KEYS: &[(&str, &str)] = &[
 ];
 
 const OVERVIEW_ROW_SECONDARY_HINTS: &[(&str, &str)] = &[("f", "Period/group"), ("r", "Refresh")];
-const OVERVIEW_CTRL_SECONDARY_HINTS: &[(&str, &str)] = &[("r", "Refresh")];
+const OVERVIEW_CTRL_SECONDARY_HINTS: &[(&str, &str)] = &[("f", "Period/group"), ("r", "Refresh")];
 const DETAIL_SECONDARY_HINTS: &[(&str, &str)] = &[("Up/Down", "Scroll"), ("r", "Refresh")];
 const CONTROLS_OVERRIDE_HINTS: &[(&str, &str)] =
     &[("Up/Down", "Choose"), ("Enter", "Apply"), ("Esc", "Cancel")];
@@ -276,11 +277,6 @@ fn group_column_heading(group_by: TelemetryGroupBy) -> &'static str {
         TelemetryGroupBy::Month => "Month",
         TelemetryGroupBy::Mode => "Mode",
     }
-}
-
-fn format_short_day(key: &str) -> String {
-    NaiveDate::parse_from_str(key, "%Y-%m-%d")
-        .map_or_else(|_| key.to_owned(), |d| d.format("%b %-d").to_string())
 }
 
 fn format_spend_compact(stats: &TelemetryGroupStats) -> String {
@@ -586,9 +582,8 @@ impl TelemetryFrame<'_> {
     fn build_chrome(&self, overview: &PreparedOverview, tier: ShellTier) -> FrameChrome<'_> {
         match &self.state.view {
             UsageView::Overview => {
-                let on_controls_row = self.state.selected_row >= overview.report.groups.len();
-                let (selected_action, secondary) = if on_controls_row {
-                    (Some("Period/group"), OVERVIEW_CTRL_SECONDARY_HINTS)
+                let (selected_action, secondary) = if overview.report.groups.is_empty() {
+                    (None, OVERVIEW_CTRL_SECONDARY_HINTS)
                 } else {
                     (Some("Details"), OVERVIEW_ROW_SECONDARY_HINTS)
                 };
@@ -610,10 +605,10 @@ impl TelemetryFrame<'_> {
             UsageView::Controls { .. } => {
                 let mut scope_text = String::new();
                 if let Some(acc) = &self.state.scoped_account {
-                    scope_text = format!("  ·  Account {acc}");
+                    scope_text = format!("    Account {acc}");
                 }
                 let context = format!(
-                    "Current: {}  ·  {}{scope_text}",
+                    "Current: {}    {}{scope_text}",
                     self.state.period.context_label(),
                     format_group_label(self.state.group_by),
                 );
@@ -666,7 +661,7 @@ impl TelemetryFrame<'_> {
         let freshness = if let Some(secs) = self.state.freshness_age_secs(self.now) {
             let age = format_age_short(secs);
             if self.state.refreshing {
-                format!("Updated {age} ago · Refreshing…")
+                format!("Updated {age} ago  Refreshing…")
             } else {
                 format!("Updated {age} ago")
             }
@@ -684,9 +679,9 @@ impl TelemetryFrame<'_> {
     fn build_status(&self, overview: &PreparedOverview) -> Option<(String, ThemeRole)> {
         if let Some(err) = &self.state.refresh_error {
             let text = if self.state.has_any_samples() {
-                format!("Refresh failed: {err} · showing cached data")
+                format!("Refresh failed: {err}  showing cached data")
             } else {
-                format!("Refresh failed: {err} · press r to retry")
+                format!("Refresh failed: {err}  press r to retry")
             };
             return Some((text, ThemeRole::Failure));
         }
@@ -695,7 +690,7 @@ impl TelemetryFrame<'_> {
         {
             return Some((
                 format!(
-                    "Stale telemetry (updated {} ago) · press r to refresh",
+                    "Stale telemetry (updated {} ago)  press r to refresh",
                     format_age_short(secs)
                 ),
                 ThemeRole::Attention,
@@ -704,7 +699,7 @@ impl TelemetryFrame<'_> {
         if self.state.is_partial() {
             return Some((
                 format!(
-                    "Partial scan · latest {} sessions per account",
+                    "Partial scan  latest {} sessions per account",
                     toly_usage::DEFAULT_MAX_TELEMETRY_SESSIONS
                 ),
                 ThemeRole::Attention,
@@ -712,14 +707,14 @@ impl TelemetryFrame<'_> {
         }
         if !self.state.refreshing && !self.state.has_any_samples() {
             return Some((
-                "No telemetry samples recorded yet · run a session or press r".to_owned(),
+                "No telemetry samples recorded yet  run a session or press r".to_owned(),
                 ThemeRole::Supporting,
             ));
         }
         if !self.state.refreshing && overview.report.groups.is_empty() {
             return Some((
                 format!(
-                    "No samples in {} · press f to change period or scope",
+                    "No samples in {}  press f to change period or scope",
                     self.state.period.context_label()
                 ),
                 ThemeRole::Supporting,
@@ -732,23 +727,19 @@ impl TelemetryFrame<'_> {
         let rows = match &self.state.view {
             UsageView::Overview => {
                 if matches!(tier, ShellTier::Compact) {
-                    let daily_rows = 1usize;
+                    let daily_rows = 5usize;
                     let groups_rows = overview.report.groups.len().max(1);
-                    return u16::try_from(2 + 1 + daily_rows + 1 + groups_rows + 2)
+                    return u16::try_from(1 + 2 + 1 + daily_rows + 1 + groups_rows)
                         .unwrap_or(u16::MAX);
                 }
-                let daily_rows = if overview.daily_series.groups.is_empty() {
-                    2usize
-                } else {
-                    3usize
-                };
+                let daily_rows = 5usize;
                 let groups_rows = if overview.report.groups.is_empty() {
                     1usize
                 } else {
                     1 + overview.report.groups.len()
                 };
-                // 2 totals + 1 gap + daily + 1 gap + groups + 1 gap + 1 controls row
-                let left_natural = 2 + 1 + daily_rows + 1 + groups_rows + 2;
+                // Context, totals, daily chart and comparison rows.
+                let left_natural = 1 + 2 + 1 + daily_rows + 1 + groups_rows;
                 let right_natural =
                     if let Some(row) = overview.report.groups.get(self.state.selected_row) {
                         let detail = self.state.prepared_detail(&row.key, self.now);
@@ -851,9 +842,13 @@ impl TelemetryFrame<'_> {
             return Vec::new();
         }
         let mut lines: Vec<Line<'static>> = Vec::with_capacity(height);
+        lines.push(Line::styled(
+            fit_cells(&self.build_context(ShellTier::Compact), width),
+            self.theme.role(ThemeRole::Supporting),
+        ));
         lines.extend(self.summary_metric_lines(overview, width));
         lines.push(group_gap());
-        lines.push(self.compact_daily_trend_line(overview, width));
+        lines.extend(self.labelled_daily_trend_lines(overview, ShellTier::Compact, width));
         lines.push(group_gap());
 
         let list_room = height.saturating_sub(lines.len());
@@ -927,68 +922,6 @@ impl TelemetryFrame<'_> {
         ]
     }
 
-    fn compact_daily_trend_line(&self, overview: &PreparedOverview, width: usize) -> Line<'static> {
-        let is_est = CostKind::from_stats(&overview.report.totals).is_estimate();
-        let heading = if is_est {
-            "Daily spend (USD, est.)"
-        } else {
-            "Daily spend (USD)"
-        };
-
-        let values: Vec<String> = overview
-            .daily_series
-            .groups
-            .iter()
-            .map(|day| match CostKind::from_stats(day) {
-                CostKind::Reported(v) | CostKind::Estimate(v) => format!("{v:.2}"),
-                CostKind::Unavailable => "n/a".to_owned(),
-            })
-            .collect();
-
-        if values.is_empty() {
-            let empty_text = if self.state.has_any_samples() {
-                "no samples in period"
-            } else {
-                "no samples"
-            };
-            return Line::from(vec![
-                Span::styled(
-                    fit_cells(&format!("{heading}  "), width),
-                    self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(empty_text, self.theme.role(ThemeRole::Supporting)),
-            ]);
-        }
-
-        let prefix = format!("{heading}  ");
-        let budget = width.saturating_sub(display_width(&prefix));
-        let mut kept: Vec<&str> = Vec::new();
-        let mut used = 0usize;
-        for val in values.iter().rev().take(MAX_OVERVIEW_TREND_DAYS) {
-            let val_w = display_width(val);
-            let sep = if kept.is_empty() { 0 } else { 2 };
-            if used + sep + val_w > budget {
-                break;
-            }
-            kept.push(val.as_str());
-            used += sep + val_w;
-        }
-        kept.reverse();
-        let tail = if kept.is_empty() {
-            fit_cells(&values.join("  "), budget)
-        } else {
-            kept.join("  ")
-        };
-
-        Line::from(vec![
-            Span::styled(
-                prefix,
-                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(tail, self.theme.role(ThemeRole::Supporting)),
-        ])
-    }
-
     fn compact_overview_list_lines(
         &self,
         overview: &PreparedOverview,
@@ -996,7 +929,6 @@ impl TelemetryFrame<'_> {
         room: usize,
     ) -> Vec<Line<'static>> {
         let groups = &overview.report.groups;
-        let on_controls_row = self.state.selected_row >= groups.len();
         let mut lines = Vec::with_capacity(room);
 
         if groups.is_empty() {
@@ -1009,41 +941,18 @@ impl TelemetryFrame<'_> {
                 fit_cells(empty, width),
                 self.theme.role(ThemeRole::Supporting),
             ));
-            if lines.len() + 1 < room {
-                lines.push(group_gap());
-            }
-            if lines.len() < room {
-                lines.push(action_line(self.theme, true, "Period and grouping", width));
-            }
             return lines;
         }
 
-        // Reserve room for gap + `Period and grouping` row when there are >= 3 rows.
-        let reserve_controls = usize::from(room >= 3) * 2;
-        let group_room = room.saturating_sub(reserve_controls).max(1);
-        let focus_idx = if on_controls_row {
-            groups.len().saturating_sub(1)
-        } else {
-            self.state.selected_row.min(groups.len() - 1)
-        };
+        let group_room = room.max(1);
+        let focus_idx = self.state.selected_row.min(groups.len() - 1);
         let offset = scroll_offset(focus_idx, group_room);
 
         for (idx, row) in groups.iter().enumerate().skip(offset).take(group_room) {
-            let selected = !on_controls_row && idx == self.state.selected_row;
+            let selected = idx == self.state.selected_row;
             lines.push(self.compact_group_row_line(row, selected, width));
         }
 
-        if lines.len() + 1 < room {
-            lines.push(group_gap());
-        }
-        if lines.len() < room {
-            lines.push(action_line(
-                self.theme,
-                on_controls_row,
-                "Period and grouping",
-                width,
-            ));
-        }
         lines
     }
 
@@ -1097,6 +1006,10 @@ impl TelemetryFrame<'_> {
             return Vec::new();
         }
         let mut lines: Vec<Line<'static>> = Vec::with_capacity(height);
+        lines.push(Line::styled(
+            fit_cells(&self.build_context(tier), width),
+            self.theme.role(ThemeRole::Supporting),
+        ));
 
         // 1. Four totals with deltas.
         if matches!(tier, ShellTier::FullScreen) {
@@ -1203,17 +1116,11 @@ impl TelemetryFrame<'_> {
     fn labelled_daily_trend_lines(
         &self,
         overview: &PreparedOverview,
-        tier: ShellTier,
+        _tier: ShellTier,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let is_est = CostKind::from_stats(&overview.report.totals).is_estimate();
-        let heading = if is_est {
-            "Daily spend (USD, est.)"
-        } else {
-            "Daily spend (USD)"
-        };
         let heading_line = Line::styled(
-            fit_cells(heading, width),
+            fit_cells("Daily tokens", width),
             self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
         );
 
@@ -1224,80 +1131,72 @@ impl TelemetryFrame<'_> {
             } else {
                 "no samples"
             };
-            return vec![
-                heading_line,
-                Line::styled(
-                    fit_cells(empty_text, width),
-                    self.theme.role(ThemeRole::Supporting),
-                ),
-            ];
+            return std::iter::once(heading_line)
+                .chain((0..4).map(|_| {
+                    Line::styled(
+                        fit_cells(empty_text, width),
+                        self.theme.role(ThemeRole::Supporting),
+                    )
+                }))
+                .collect();
         }
-
-        let entries: Vec<(String, String, bool)> = days
+        let totals: BTreeMap<NaiveDate, u64> = days
             .iter()
-            .map(|day| {
-                let label = format_short_day(&day.key);
-                let (val, missing) = match CostKind::from_stats(day) {
-                    CostKind::Reported(v) | CostKind::Estimate(v) => (format!("{v:.2}"), false),
-                    CostKind::Unavailable => ("n/a".to_owned(), true),
-                };
-                (label, val, missing)
+            .filter_map(|day| {
+                NaiveDate::parse_from_str(&day.key, DAILY_CHART_DATE_FORMAT)
+                    .ok()
+                    .map(|date| (date, day.usage.total_tokens()))
             })
             .collect();
-
-        let mut kept: Vec<(String, String, bool, usize)> = Vec::new();
-        let mut used = 0usize;
-        for (label, val, missing) in entries.into_iter().rev().take(MAX_OVERVIEW_TREND_DAYS) {
-            let col_w = display_width(&label)
-                .max(display_width(&val))
-                .max(MIN_TREND_COL_WIDTH);
-            let sep = if kept.is_empty() { 0 } else { MIN_TREND_GAP };
-            if used + sep + col_w > width {
-                break;
+        let latest = totals
+            .last_key_value()
+            .map_or_else(|| self.now.date_naive(), |(date, _)| *date);
+        let points = (0..DAILY_CHART_DAYS)
+            .rev()
+            .map(|offset| {
+                let offset = i64::try_from(offset).expect("chart day offset fits i64");
+                latest
+                    .checked_sub_signed(Duration::days(offset))
+                    .and_then(|date| totals.get(&date).copied())
+                    .unwrap_or(0)
+            })
+            .collect::<Vec<_>>();
+        let max = points.iter().copied().max().unwrap_or(0).max(1);
+        let levels = usize::from(DAILY_CHART_EIGHTHS);
+        let cols = DAILY_CHART_DAYS.min(width).max(1);
+        let base = width / cols;
+        let remainder = width % cols;
+        let glyphs = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let mut rows = vec![Vec::new(); DAILY_CHART_ROWS];
+        let mut cursor = 0usize;
+        for (index, tokens) in points.iter().enumerate() {
+            let col_width = base + usize::from(index < remainder);
+            let eighths =
+                usize::try_from(tokens.saturating_mul(u64::from(DAILY_CHART_EIGHTHS)) / max)
+                    .unwrap_or(levels)
+                    .clamp(1, levels);
+            for (row, line) in rows.iter_mut().enumerate() {
+                let threshold = (DAILY_CHART_ROWS - row) * DAILY_CHART_STEPS_PER_ROW;
+                let (glyph, style) = if *tokens == 0 {
+                    ("▁", self.theme.role(ThemeRole::Supporting))
+                } else if eighths >= threshold {
+                    (glyphs[eighths - 1], self.theme.role(ThemeRole::Ink))
+                } else {
+                    (" ", self.theme.role(ThemeRole::Ink))
+                };
+                line.push(Span::styled(glyph.repeat(col_width), style));
             }
-            kept.push((label, val, missing, col_w));
-            used += sep + col_w;
+            cursor += col_width;
         }
-        kept.reverse();
-
-        if kept.is_empty() {
-            return vec![heading_line, self.compact_daily_trend_line(overview, width)];
-        }
-
-        let sum_cols: usize = kept.iter().map(|(_, _, _, w)| *w).sum();
-        let gap = if kept.len() <= 1 {
-            0
-        } else {
-            let max_gap = if matches!(tier, ShellTier::FullScreen) {
-                FULL_TREND_MAX_GAP
-            } else {
-                LAPTOP_TREND_GAP
-            };
-            (width.saturating_sub(sum_cols) / (kept.len() - 1)).clamp(MIN_TREND_GAP, max_gap)
-        };
-        let sep_str = " ".repeat(gap);
-
-        let mut label_spans = Vec::with_capacity(kept.len() * 2);
-        let mut val_spans = Vec::with_capacity(kept.len() * 2);
-        let supporting = self.theme.role(ThemeRole::Supporting);
-        let ink = self.theme.role(ThemeRole::Ink);
-
-        for (idx, (label, val, missing, col_w)) in kept.iter().enumerate() {
-            if idx > 0 {
-                label_spans.push(Span::raw(sep_str.clone()));
-                val_spans.push(Span::raw(sep_str.clone()));
+        let padding = " ".repeat(width.saturating_sub(cursor));
+        let mut lines = vec![heading_line];
+        lines.extend(rows.into_iter().map(|mut row| {
+            if !padding.is_empty() {
+                row.push(Span::raw(padding.clone()));
             }
-            let lbl_fit = fit_cells(label, *col_w);
-            let lbl_pad = " ".repeat(col_w.saturating_sub(display_width(&lbl_fit)));
-            label_spans.push(Span::styled(format!("{lbl_fit}{lbl_pad}"), supporting));
-
-            let val_fit = fit_cells(val, *col_w);
-            let val_pad = " ".repeat(col_w.saturating_sub(display_width(&val_fit)));
-            let style = if *missing { supporting } else { ink };
-            val_spans.push(Span::styled(format!("{val_pad}{val_fit}"), style));
-        }
-
-        vec![heading_line, Line::from(label_spans), Line::from(val_spans)]
+            Line::from(row)
+        }));
+        lines
     }
 
     fn wide_overview_table_lines(
@@ -1308,7 +1207,6 @@ impl TelemetryFrame<'_> {
         room: usize,
     ) -> Vec<Line<'static>> {
         let groups = &overview.report.groups;
-        let on_controls_row = self.state.selected_row >= groups.len();
         let mut lines = Vec::with_capacity(room);
 
         if groups.is_empty() {
@@ -1321,49 +1219,25 @@ impl TelemetryFrame<'_> {
                 fit_cells(empty, width),
                 self.theme.role(ThemeRole::Supporting),
             ));
-            if lines.len() + 1 < room {
-                lines.push(group_gap());
-            }
-            if lines.len() < room {
-                lines.push(action_line(self.theme, true, "Period and grouping", width));
-            }
             return lines;
         }
 
         let spend_mode = TableSpendMode::from_groups(groups);
         let has_header = room >= 2;
-        let reserve_controls = usize::from(room >= 4) * 2;
-        let group_room = room
-            .saturating_sub(usize::from(has_header) + reserve_controls)
-            .max(1);
+        let group_room = room.saturating_sub(usize::from(has_header)).max(1);
 
         if has_header {
             lines.push(self.wide_group_header_line(tier, spend_mode, width));
         }
 
-        let focus_idx = if on_controls_row {
-            groups.len().saturating_sub(1)
-        } else {
-            self.state.selected_row.min(groups.len() - 1)
-        };
+        let focus_idx = self.state.selected_row.min(groups.len() - 1);
         let offset = scroll_offset(focus_idx, group_room);
 
         for (idx, row) in groups.iter().enumerate().skip(offset).take(group_room) {
-            let selected = !on_controls_row && idx == self.state.selected_row;
+            let selected = idx == self.state.selected_row;
             lines.push(self.wide_group_row_line(row, selected, tier, spend_mode, width));
         }
 
-        if lines.len() + 1 < room {
-            lines.push(group_gap());
-        }
-        if lines.len() < room {
-            lines.push(action_line(
-                self.theme,
-                on_controls_row,
-                "Period and grouping",
-                width,
-            ));
-        }
         lines
     }
 
@@ -1900,7 +1774,7 @@ impl TelemetryFrame<'_> {
                 CostKind::Estimate(v) => format!("${v:.2} (est.)"),
                 CostKind::Unavailable => "unavailable".to_owned(),
             };
-            let text = format!("{} · {cost}", day.key);
+            let text = format!("{}  {cost}", day.key);
             lines.push(Line::styled(
                 fit_cells(&text, width),
                 self.theme.role(ThemeRole::Supporting),
@@ -2069,7 +1943,7 @@ impl TelemetryFrame<'_> {
         let raw_lines = if let Some(row) = overview.report.groups.iter().find(|g| g.key == key) {
             let detail = self.state.prepared_detail(&row.key, self.now);
             let mut out = vec![Line::styled(
-                format!("{} · {}", self.state.group_by.as_str(), row.key),
+                format!("{}  {}", self.state.group_by.as_str(), row.key),
                 self.theme
                     .role(ThemeRole::Heading)
                     .add_modifier(Modifier::BOLD),
@@ -2108,7 +1982,7 @@ impl TelemetryFrame<'_> {
         let left_h = usize::from(primary.height).max(1);
 
         let mut raw_left = vec![Line::styled(
-            format!("{} · {}", self.state.group_by.as_str(), row.key),
+            format!("{}  {}", self.state.group_by.as_str(), row.key),
             self.theme
                 .role(ThemeRole::Heading)
                 .add_modifier(Modifier::BOLD),
@@ -2194,7 +2068,7 @@ impl TelemetryFrame<'_> {
                 Line::styled(
                     fit_cells(
                         &format!(
-                            "{live}{model} · {}t · hit {} · ctx {}",
+                            "{live}{model}  {}t  hit {}  ctx {}",
                             ses.turns,
                             format_hit(&ses.usage),
                             format_context(ses.latest_context),
@@ -2253,7 +2127,7 @@ impl TelemetryFrame<'_> {
         let mut lines = vec![
             Line::raw(format_spend_detail(row)),
             Line::raw(format!(
-                "Cache hit: {} · Cache saved: +${:.2}",
+                "Cache hit: {}  Cache saved: +${:.2}",
                 format_hit(&row.usage),
                 row.total_saved_usd()
             )),
@@ -2273,7 +2147,7 @@ impl TelemetryFrame<'_> {
             )));
         }
         lines.push(Line::raw(format!(
-            "Sessions: {} · Turns: {} · Compactions: {}",
+            "Sessions: {}  Turns: {}  Compactions: {}",
             row.sessions, row.turns, row.compactions
         )));
         if row.peak_context_tokens > 0 {
@@ -2322,7 +2196,7 @@ impl TelemetryFrame<'_> {
                         CostKind::Estimate(v) => format!("${v:.2} (est.)"),
                         CostKind::Unavailable => "unavailable".to_owned(),
                     };
-                    lines.push(Line::raw(format!("{} · {cost}", day.key)));
+                    lines.push(Line::raw(format!("{}  {cost}", day.key)));
                 }
             }
 
@@ -2333,7 +2207,7 @@ impl TelemetryFrame<'_> {
                     let live = session_live_prefix(ses.live_state);
                     let model = ses.model.as_deref().unwrap_or("unknown");
                     lines.push(Line::raw(format!(
-                        "{live}{model} · {}t · hit {} · ctx {}",
+                        "{live}{model}  {}t  hit {}  ctx {}",
                         ses.turns,
                         format_hit(&ses.usage),
                         format_context(ses.latest_context),

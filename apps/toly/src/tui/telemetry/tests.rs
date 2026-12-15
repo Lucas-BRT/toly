@@ -341,7 +341,7 @@ fn period_change_updates_trend_and_delta() {
 
     let today_screen = screen(&state, &[], now);
     assert!(
-        today_screen.contains("Today") && today_screen.contains("Daily spend (USD"),
+        today_screen.contains("Today") && today_screen.contains("Daily tokens"),
         "expected Today context and daily spend trend:\n{today_screen}"
     );
 
@@ -767,7 +767,6 @@ fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
         );
         let text = frame.single_spaced_text();
         for needle in [
-            "Toly / Usage",
             "Last 7 days",
             "By account",
             "Updated 2m ago",
@@ -775,10 +774,9 @@ fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
             "Cache hit",
             "Spend (estimate)",
             "Sessions",
-            "Daily spend (USD, est.)",
+            "Daily tokens",
             "claude-work",
             "codex-home",
-            "Period and grouping",
         ] {
             assert!(text.contains(needle), "missing `{needle}`:\n{text}");
         }
@@ -804,7 +802,7 @@ fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
         frame.assert_footer_at(regions.footer.y, &["Esc Back", "/ Menu", "? Help"]);
         let text = frame.single_spaced_text();
         for expected in [
-            "Toly / Usage / claude-work",
+            "account claude-work",
             "Spend (API-price estimate):",
             "Cache hit:",
             "Tokens:",
@@ -1396,23 +1394,13 @@ fn missing_series_is_not_zero() {
         frame.assert_bounds();
         let text = frame.single_spaced_text();
         assert!(
-            text.contains("n/a") && text.contains("unavail"),
-            "missing cost day must render n/a and unavail at {viewport}:\n{text}"
+            text.contains("unavail"),
+            "unavailable group cost must remain explicit at {viewport}:\n{text}"
         );
         assert!(
             !text.contains("0.00") && !text.contains("$0.00"),
             "missing series or cost rendered as zero at {viewport}:\n{text}"
         );
-        if viewport != Viewport::COMPACT {
-            assert!(
-                text.contains("Jan 10") && text.contains("Jan 14"),
-                "expected labelled daily dates without zero-filling missing days at {viewport}:\n{text}"
-            );
-            assert!(
-                !text.contains("Jan 11") && !text.contains("Jan 12") && !text.contains("Jan 13"),
-                "unrecorded days should not be synthesized at {viewport}:\n{text}"
-            );
-        }
     }
 
     // Empty period and empty store keep missing distinct from zero.
@@ -1550,8 +1538,6 @@ fn render_with_extents(
 fn usage_responsive_finite_goldens_and_colors() {
     let now = fixed_now();
     let (finite_state, finite_statuses) = multi_day_fixture(now);
-    let ansi16 = ColorCapability::Basic16.native_theme();
-
     for (viewport, golden) in [
         (Viewport::LAPTOP, "usage-responsive-120x40"),
         (Viewport::FULL_SCREEN, "usage-responsive-200x55"),
@@ -1599,13 +1585,35 @@ fn usage_responsive_finite_goldens_and_colors() {
         );
         ansi_frame.assert_bounds();
         ansi_frame.assert_color_capability(ColorCapability::Basic16);
-        ansi_frame.assert_text_role("Toly / Usage", &ansi16, ThemeRole::Ink);
-        ansi_frame.assert_text_has_modifier("Toly / Usage", Modifier::BOLD);
         ansi_frame.assert_footer_at(
             ansi_regions.footer.y,
             &["Enter Details", "Esc Back", "/ Menu", "? Help"],
         );
     }
+}
+
+#[test]
+fn daily_token_chart_fills_the_primary_track_width() {
+    let now = fixed_now();
+    let (state, statuses) = multi_day_fixture(now);
+    let (frame, regions, _) = render_with_extents(
+        &state,
+        &statuses,
+        now,
+        Viewport::LAPTOP,
+        ColorCapability::TrueColor,
+    );
+    let (_, heading_y) = frame.find_text("Daily tokens").expect("chart heading");
+    let y = usize::from(heading_y + 4);
+    let row = &frame.rows()[y];
+    let last_bar_cell = row
+        .char_indices()
+        .filter(|(_, character)| matches!(character, '▁'..='█'))
+        .map(|(column, _)| column)
+        .max()
+        .expect("chart bars");
+    let edge = usize::from(regions.primary.x + regions.primary.width - 1);
+    assert!(edge.saturating_sub(last_bar_cell) <= 2, "{row}");
 }
 
 #[test]
@@ -1691,14 +1699,13 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
                 render_with_extents(&empty_state, &[], now, viewport, capability);
             frame.assert_bounds();
             frame.assert_color_capability(capability);
-            frame.assert_unique_marker("> ");
             frame.assert_footer_at(
                 regions.footer.y,
-                &["Enter Period/group", "Esc Back", "/ Menu", "? Help"],
+                &["f Period/group", "Esc Back", "/ Menu", "? Help"],
             );
             let text = frame.single_spaced_text();
             assert!(text.contains("No telemetry samples recorded yet"), "{text}");
-            assert!(text.contains("> Period and grouping"), "{text}");
+            assert!(!text.contains("> Period and grouping"), "{text}");
         }
     }
 
@@ -1710,7 +1717,7 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
             render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
         frame.assert_bounds();
         frame.assert_text_role(
-            "Stale telemetry (updated 12m ago) · press r to refresh",
+            "Stale telemetry (updated 12m ago)  press r to refresh",
             &ansi16,
             ThemeRole::Attention,
         );
@@ -1724,7 +1731,7 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
         frame.assert_bounds();
         frame.assert_text_role(
             &format!(
-                "Partial scan · latest {} sessions per account",
+                "Partial scan  latest {} sessions per account",
                 toly_usage::DEFAULT_MAX_TELEMETRY_SESSIONS
             ),
             &ansi16,
@@ -1738,7 +1745,7 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
             render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
         frame.assert_bounds();
         frame.assert_text_role(
-            "Refresh failed: probe timed out · showing cached data",
+            "Refresh failed: probe timed out  showing cached data",
             &ansi16,
             ThemeRole::Failure,
         );
@@ -1778,10 +1785,7 @@ fn usage_detail_controls_and_cache_first_input_across_tiers() {
             &["Up/Down Choose", "Enter Apply", "Esc Cancel"],
         );
         let text = frame.single_spaced_text();
-        assert!(
-            text.contains("Toly / Usage / Period and grouping"),
-            "{text}"
-        );
+        assert!(text.contains("Period"), "{text}");
         if viewport != Viewport::COMPACT {
             assert!(
                 text.contains("Enter applies the highlighted choice"),
@@ -1821,10 +1825,7 @@ fn usage_detail_controls_and_cache_first_input_across_tiers() {
             ],
         );
         let text = frame.single_spaced_text();
-        assert!(
-            text.contains(&format!("Toly / Usage / {second_key}")),
-            "{text}"
-        );
+        assert!(text.contains(second_key.as_str()), "{text}");
         assert!(text.contains("Daily spend (USD)"), "{text}");
         assert!(text.contains("Recent sessions"), "{text}");
         if viewport != Viewport::COMPACT {
@@ -1884,6 +1885,6 @@ proptest::proptest! {
         frame.assert_bounds();
         frame.assert_monochrome();
         let text = frame.single_spaced_text();
-        proptest::prop_assert!(text.contains("Toly / Usage"));
+        proptest::prop_assert!(!text.contains("Toly / Usage"));
     }
 }

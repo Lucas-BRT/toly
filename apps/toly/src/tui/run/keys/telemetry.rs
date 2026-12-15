@@ -56,6 +56,11 @@ pub(super) fn handle_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Step {
+    let code = if code == KeyCode::Right && interface.telemetry.in_overview() {
+        KeyCode::Enter
+    } else {
+        code
+    };
     match interface.telemetry.handle_key(code, modifiers) {
         TelemetryEffect::None => Step::Stay,
         TelemetryEffect::Back => interface.pop_visit(),
@@ -359,12 +364,8 @@ mod tests {
                 draw_interface(iface, shown, ACCEPT_VIEWPORTS[0]).single_spaced_text()
             };
 
-            // Empty-data control: Enter opens Controls (Modal), `1` is captured, Esc releases `1` to Launch.
+            // Empty overview has no row action; `1` still jumps directly to Launch.
             assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
-            assert_eq!(capture_mode(&interface), CaptureMode::Modal);
-            assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
-            assert_eq!(interface.screen, Screen::Telemetry);
-            assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
             assert_eq!(capture_mode(&interface), CaptureMode::Browse);
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Home);
@@ -379,17 +380,15 @@ mod tests {
                 press(&mut interface, KeyCode::Char('p'), shown);
             }
             assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
+            assert!(interface.telemetry.in_detail());
             let detail_text = render_text(&interface);
-            assert!(
-                detail_text.contains("Toly / Usage / claude-work"),
-                "{detail_text}"
-            );
+            assert!(!detail_text.contains("Toly / Usage"), "{detail_text}");
             assert_eq!(capture_mode(&interface), CaptureMode::Browse);
 
             assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
+            assert!(interface.telemetry.in_overview());
             let overview_text = render_text(&interface);
-            assert!(overview_text.contains("Toly / Usage"), "{overview_text}");
-            assert!(!overview_text.contains("Toly / Usage /"), "{overview_text}");
+            assert!(!overview_text.contains("Toly / Usage"), "{overview_text}");
             assert!(overview_text.contains("> claude-work"), "{overview_text}");
             assert_eq!(capture_mode(&interface), CaptureMode::Browse);
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
@@ -409,11 +408,7 @@ mod tests {
 
             // Jumping directly from Detail with `1` and re-entering Usage with `4` lands on Overview.
             assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
-            assert!(
-                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
-                    .single_spaced_text()
-                    .contains("Toly / Usage / claude-work")
-            );
+            assert!(interface.telemetry.in_detail());
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Home);
             assert_eq!(
@@ -422,7 +417,8 @@ mod tests {
             );
             let reopened =
                 draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]).single_spaced_text();
-            assert!(!reopened.contains("Toly / Usage /"), "{reopened}");
+            assert!(interface.telemetry.in_overview());
+            assert!(!reopened.contains("Toly / Usage"), "{reopened}");
             assert!(reopened.contains("Enter Details"), "{reopened}");
 
             // Help inside Detail captures `1`; Esc closes Help, second Esc closes Detail, then `1` jumps to Launch.
@@ -432,11 +428,7 @@ mod tests {
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Telemetry);
             assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
-            assert!(
-                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
-                    .single_spaced_text()
-                    .contains("Toly / Usage / claude-work")
-            );
+            assert!(interface.telemetry.in_detail());
             assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Home);
@@ -484,7 +476,8 @@ mod tests {
                     }
                 }
 
-                press(&mut interface, KeyCode::Enter, shown);
+                press(&mut interface, KeyCode::Right, shown);
+                assert!(interface.telemetry.in_detail());
                 for viewport in ACCEPT_VIEWPORTS {
                     let frame = draw_interface(&interface, shown, viewport);
                     frame.assert_bounds();
@@ -495,15 +488,11 @@ mod tests {
                     for hint in ["Up/Down Scroll", "Esc Back", "/ Menu", "? Help"] {
                         assert!(footer_text.contains(hint), "missing {hint} at {viewport}");
                     }
-                    assert!(
-                        frame
-                            .single_spaced_text()
-                            .contains("Toly / Usage / codex-home"),
-                        "detail identity lost at {viewport}"
-                    );
+                    assert!(!frame.single_spaced_text().contains("Toly / Usage"));
                 }
                 press(&mut interface, KeyCode::Esc, shown);
                 let restored = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]);
+                assert!(interface.telemetry.in_overview());
                 assert!(restored.single_spaced_text().contains("> codex-home"));
             }
         });
@@ -523,7 +512,7 @@ mod tests {
             interface.telemetry.set_refreshing(true);
             let refreshing_frame = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]);
             assert!(
-                refreshing_frame.single_spaced_text().contains("Refreshing"),
+                refreshing_frame.single_spaced_text().contains("Checking"),
                 "{}",
                 refreshing_frame.single_spaced_text()
             );
@@ -535,11 +524,7 @@ mod tests {
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Telemetry);
-            assert!(
-                draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0])
-                    .single_spaced_text()
-                    .contains("Toly / Usage / codex-home")
-            );
+            assert!(interface.telemetry.in_detail());
 
             // Terminal ownership: Child owner blocks all dashboard keys including Ctrl+C, `1`, `Esc`.
             interface.input_owner = InputOwner::Child;

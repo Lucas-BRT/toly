@@ -1,5 +1,8 @@
 use super::*;
-use crate::tui::testing::{VIEWPORTS, assert_frame_invariants, rows_drawn, with_single_spaces};
+use crate::tui::snapshots::assert_snapshot;
+use crate::tui::testing::{
+    RenderedFrame, VIEWPORTS, Viewport, assert_frame_invariants, rows_drawn, with_single_spaces,
+};
 use crate::tui::theme::Theme;
 
 fn finding(level: CheckLevel, subject: &str, message: &str) -> CheckItem {
@@ -46,14 +49,22 @@ fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
 
     let shown = screen(&state);
 
-    assert!(shown.contains("1 error, 1 warning, 1 ok"), "{shown}");
+    assert!(shown.contains("▸ ✓ 1 checks passed"), "{shown}");
+    assert!(
+        !shown.lines().any(|line| line.trim() == "Doctor"),
+        "{shown}"
+    );
     let at = |text: &str| {
         shown
             .find(text)
             .unwrap_or_else(|| panic!("no `{text}`:\n{shown}"))
     };
     assert!(at("> error work") < at("warn profiles"));
-    assert!(at("warn profiles") < at("ok work"));
+    assert!(
+        !shown.contains("ok work"),
+        "passed checks should be collapsed:\n{shown}"
+    );
+    assert!(at("warn profiles") < at("Checked"));
     assert!(shown.contains("ends here"), "{shown}");
     assert!(shown.contains("Do this about it."), "{shown}");
 }
@@ -67,6 +78,7 @@ fn the_list_follows_the_selection_without_wrapping_and_can_check_again() {
     );
     press(&mut state, KeyCode::Up);
     assert_eq!(state.line, 0);
+    press(&mut state, KeyCode::Enter);
     press(&mut state, KeyCode::End);
     press(&mut state, KeyCode::Down);
 
@@ -79,6 +91,49 @@ fn the_list_follows_the_selection_without_wrapping_and_can_check_again() {
     assert!(refreshed.contains("refreshing..."), "{refreshed}");
     assert!(refreshed.contains("> ok account-29"), "{refreshed}");
     assert_eq!(press(&mut state, KeyCode::Esc), DoctorEffect::Back);
+}
+
+#[test]
+fn passed_checks_collapse_and_expand_as_one_enter_row() {
+    let state = checked(vec![
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    let collapsed = screen(&state);
+    assert!(collapsed.contains("▸ ✓ 2 checks passed"), "{collapsed}");
+    assert!(!collapsed.contains("permissions"), "{collapsed}");
+
+    let mut state = state;
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    let expanded = screen(&state);
+    assert!(expanded.contains("▾ ✓ 2 checks passed"), "{expanded}");
+    assert!(expanded.contains("permissions"), "{expanded}");
+}
+
+#[test]
+fn doctor_matches_prototype_at_each_tier() {
+    let state = checked(vec![
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    for (viewport, name) in [
+        (Viewport::COMPACT, "doctor-80x24"),
+        (Viewport::LAPTOP, "doctor-120x40"),
+        (Viewport::FULL_SCREEN, "doctor-200x55"),
+    ] {
+        let theme = Theme::default();
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        assert_snapshot(name, &frame.text());
+    }
 }
 
 #[test]
