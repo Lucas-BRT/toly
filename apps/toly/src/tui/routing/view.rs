@@ -79,10 +79,31 @@ impl RoutingFrame<'_> {
             self.render_help(frame, area);
             return;
         }
-        let status = self.state.notice.as_deref().map(|text| ShellStatus {
-            text,
-            role: ThemeRole::Attention,
-        });
+        let status = self
+            .state
+            .notice
+            .as_deref()
+            .map(|text| ShellStatus {
+                text,
+                role: ThemeRole::Attention,
+            })
+            .or_else(|| {
+                let rewriting_project = self
+                    .state
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.file_exists)
+                    && (self.state.adding_preference.is_some()
+                        || self
+                            .state
+                            .locked
+                            .as_ref()
+                            .is_some_and(|l| !l.row.is_global()));
+                rewriting_project.then_some(ShellStatus {
+                    text: "Note: rewriting .toly.toml removes comments.",
+                    role: ThemeRole::Supporting,
+                })
+            });
 
         let Some(view) = &self.state.view else {
             let spec = ResponsiveShellSpec {

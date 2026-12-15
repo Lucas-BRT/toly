@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::testing::RenderedFrame;
+use crate::tui::testing::{RenderedFrame, Viewport};
 use crate::tui::theme::Theme;
 
 fn id(name: &str) -> AccountId {
@@ -783,4 +783,158 @@ fn routing_table_of_sizes_invariants() {
         meter_len_200 > meter_len_120,
         "expected queue meter to grow from 120 ({meter_len_120}) to 200 ({meter_len_200})"
     );
+}
+
+#[test]
+fn project_and_global_targets_are_distinct() {
+    let mut state = opened();
+    let theme = Theme::default();
+    let wide = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    wide.assert_bounds();
+    let text = wide.text();
+    assert!(text.contains("Project (.toly.toml)"), "{text}");
+    assert!(text.contains("Global (config.toml)"), "{text}");
+    wide.assert_snapshot("routing-scope");
+
+    // Locking a project setting warns that rewriting .toly.toml drops comments and offers Save project.
+    press(&mut state, KeyCode::Enter);
+    let locked_project = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    assert!(locked_project.contains("Save project"), "{locked_project}");
+    assert!(
+        locked_project.contains(".toly.toml") && locked_project.contains("comments"),
+        "expected .toly.toml comment warning:\n{locked_project}"
+    );
+    press(&mut state, KeyCode::Esc);
+
+    // Global policy shows Save global instead of Save project.
+    while !matches!(
+        state
+            .view
+            .as_ref()
+            .and_then(|v| v.rows().get(state.cursor).copied()),
+        Some(RoutingRow::GlobalPolicy)
+    ) {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let locked_global = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    assert!(locked_global.contains("Save global"), "{locked_global}");
+}
+
+#[test]
+fn queue_explains_skipped_account() {
+    let mut rv = prototype_routing_view();
+    rv.queues[0].entries.push(QueueEntry {
+        id: id("claude-cool"),
+        status: "cooldown 1h30m ✗".to_owned(),
+        available: false,
+        preferred: false,
+    });
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(rv);
+
+    let theme = Theme::default();
+    let text = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    for expected in [
+        "Login required",
+        "Disabled",
+        "Never checked",
+        "Cooldown 1h30m",
+        "home",
+        "0%",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}`:\n{text}");
+    }
+}
+
+#[test]
+fn discard_restores_chain_order() {
+    let mut state = on_first_chain();
+    press(&mut state, KeyCode::Enter);
+    let theme = Theme::default();
+    let initial = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    initial.assert_bounds();
+    initial.assert_snapshot("routing-chain");
+
+    // Reorder in draft (`1 codex`, `2 claude:opus` -> `1 claude:opus`, `2 codex`).
+    press(&mut state, KeyCode::Char('J'));
+    assert!(
+        screen(&state).contains("1 claude:opus"),
+        "{}",
+        screen(&state)
+    );
+
+    // A failed save surfaces notice without discarding the draft.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        saved_chain("coding", &["claude:opus", "codex"], false)
+    );
+    state.set_notice("disk full");
+    assert!(state.editor.is_some());
+    assert!(screen(&state).contains("disk full"));
+
+    // Discarding with Esc drops the draft and re-opening restores saved order.
+    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::None);
+    assert!(state.editor.is_none());
+    press(&mut state, KeyCode::Enter);
+    assert!(screen(&state).contains("▸ 1 codex"), "{}", screen(&state));
+}
+
+#[test]
+fn builtins_cannot_be_deleted() {
+    let mut state = on_first_chain();
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Char('x')), RoutingEffect::None);
+    assert!(state.deletion.is_none());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("built-in"))
+    );
+}
+
+#[test]
+fn chain_delete_starts_on_cancel() {
+    let mut state = on_first_chain();
+    assert_eq!(press(&mut state, KeyCode::Char('x')), RoutingEffect::None);
+    assert!(state.deletion.is_some());
+    let prompt = screen(&state);
+    assert!(prompt.contains("▸ Cancel"), "{prompt}");
+    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
+    assert!(state.deletion.is_none());
 }
