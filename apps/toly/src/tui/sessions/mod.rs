@@ -11,9 +11,11 @@ use crate::run::routing::RunRequest;
 use crate::tui::view::{TextInput, TextKeyOutcome, is_ctrl_c};
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
+use toly_core::{AccountId, ProviderKind};
 
 pub(in crate::tui) use view::SessionsFrame;
 
@@ -23,6 +25,8 @@ pub(super) const LOAD_MORE_STEP: usize = DEFAULT_SESSION_LIMIT;
 pub(super) const MAX_SESSION_LIMIT: usize = 200;
 /// Number of rows stepped by `PgUp` / `PgDn`.
 const PAGE_STEP: usize = 12;
+/// Default viewport height assumed before the first frame draw.
+const DEFAULT_VIEWPORT_HEIGHT: u16 = 24;
 
 /// What a key on the sessions screen asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,10 +49,23 @@ pub(super) enum ScanPhase {
     Ready,
 }
 
-/// Named action rows appended to the single scrolling Sessions list.
+/// Active modal picker opened by `p` (Provider) or `u` (Account).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilterPickerKind {
+    Provider,
+    Account,
+}
+
+/// Draft state for the `p` Provider / `u` Account filter sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FilterPicker {
+    pub(super) kind: FilterPickerKind,
+    pub(super) cursor: usize,
+}
+
+/// Named action rows shown in empty or loading states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionAction {
-    Find,
     ToggleAllFolders,
     ClearSearch,
     ClearScope,
@@ -60,7 +77,6 @@ impl SessionAction {
     /// Human-readable row label inside the Sessions list.
     pub(super) const fn label(self, directory_scoped: bool) -> &'static str {
         match self {
-            Self::Find => "Find in list",
             Self::ToggleAllFolders => {
                 if directory_scoped {
                     "Show all folders"
@@ -78,7 +94,6 @@ impl SessionAction {
     /// Concise footer verb shown beside `Enter` when this action row is focused.
     pub(super) const fn verb(self, directory_scoped: bool) -> &'static str {
         match self {
-            Self::Find => "Find",
             Self::ToggleAllFolders => {
                 if directory_scoped {
                     "All folders"
@@ -88,26 +103,8 @@ impl SessionAction {
             }
             Self::ClearSearch => "Clear search",
             Self::ClearScope => "Clear scope",
-            Self::LoadMore => "Load more",
+            Self::LoadMore => "Load",
             Self::Reload => "Reload",
-        }
-    }
-
-    /// Passive preview explanation for the focused action row.
-    pub(super) const fn description(self, directory_scoped: bool) -> &'static str {
-        match self {
-            Self::Find => "Filter loaded sessions by title, owner, folder, or session ID.",
-            Self::ToggleAllFolders => {
-                if directory_scoped {
-                    "Scan and show sessions across every project folder."
-                } else {
-                    "Limit the list to sessions in the current working directory."
-                }
-            }
-            Self::ClearSearch => "Clear the Find query while keeping folder and account scope.",
-            Self::ClearScope => "Reset folder, provider, account, and search filters.",
-            Self::LoadMore => "Increase the per-account limit and reload older sessions.",
-            Self::Reload => "Rescan provider profiles for updated sessions.",
         }
     }
 }
@@ -116,7 +113,9 @@ impl SessionAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SelectedRowKey {
     Folder(Option<PathBuf>),
+    OtherFolder(Option<PathBuf>),
     Session(toly_core::AccountId, String),
+    More,
     Action(SessionAction),
 }
 
@@ -127,14 +126,19 @@ pub(super) enum DisplayRow<'a> {
         key: Option<PathBuf>,
         count: usize,
         expanded: bool,
-        is_current: bool,
+    },
+    OtherFolder {
+        key: Option<PathBuf>,
+        count: usize,
     },
     Session(&'a ListedSession),
+    More(usize),
     Action(SessionAction),
 }
 
 /// Interactive state of the sessions browser screen.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub(in crate::tui) struct SessionsState {
     cwd: PathBuf,
     filter: SessionFilter,
@@ -142,13 +146,22 @@ pub(in crate::tui) struct SessionsState {
     phase: ScanPhase,
     updated_at: Option<Instant>,
     report: SessionScanReport,
+    /// Cached folder counts from all-folders preload when scoped to current folder.
+    cached_other_folders: Vec<(Option<PathBuf>, usize)>,
+    /// Extra known account IDs for the `u` Account filter sheet.
+    known_accounts: BTreeSet<AccountId>,
     /// Explicit per-folder expand/collapse overrides preserved across refreshes.
     folder_toggles: BTreeMap<Option<PathBuf>, bool>,
+    /// Whether `<n> more` was expanded to show all loaded cached sessions.
+    show_all_loaded: bool,
+    /// Last rendered viewport height used to size the visible session cap.
+    last_viewport_height: Cell<u16>,
     cursor: usize,
     searching: bool,
     search_moved: bool,
     pre_search_query: String,
     query: TextInput,
+    filter_picker: Option<FilterPicker>,
     help: bool,
     help_scroll: usize,
     notice: Option<String>,
@@ -183,12 +196,17 @@ impl SessionsState {
             phase: ScanPhase::Loading,
             updated_at: None,
             report: SessionScanReport::default(),
+            cached_other_folders: Vec::new(),
+            known_accounts: BTreeSet::new(),
             folder_toggles: BTreeMap::new(),
+            show_all_loaded: false,
+            last_viewport_height: Cell::new(DEFAULT_VIEWPORT_HEIGHT),
             cursor: 0,
             searching: false,
             search_moved: false,
             pre_search_query: String::new(),
             query: TextInput::default(),
+            filter_picker: None,
             help: false,
             help_scroll: 0,
             notice: None,
@@ -223,8 +241,12 @@ impl SessionsState {
         } else {
             BTreeMap::new()
         };
+        let prev_more = same_filter && self.show_all_loaded;
+        let prev_height = self.last_viewport_height.get();
         *self = Self::new(cwd, filter, extra_args);
         self.folder_toggles = prev_toggles;
+        self.show_all_loaded = prev_more;
+        self.last_viewport_height.set(prev_height);
         if let Some((report, at)) = cached {
             let had_sessions = !report.sessions.is_empty();
             self.phase = ScanPhase::Refreshing;
@@ -233,6 +255,19 @@ impl SessionsState {
             self.report = report;
             self.restore_selection(prev_key.as_ref(), had_sessions);
         }
+    }
+
+    /// Updates known account IDs for the `u` Account filter sheet.
+    pub(in crate::tui) fn set_known_accounts(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+        self.known_accounts.extend(accounts);
+    }
+
+    /// Updates collapsed other-folder counts from cached all-folders sessions.
+    pub(in crate::tui) fn set_cached_other_folders(
+        &mut self,
+        folders: Vec<(Option<PathBuf>, usize)>,
+    ) {
+        self.cached_other_folders = folders;
     }
 
     #[cfg(test)]
@@ -250,15 +285,11 @@ impl SessionsState {
         Utc::now()
     }
 
-    #[cfg(test)]
-    pub(super) const fn test_updated_secs(&self) -> Option<u64> {
-        self.test_updated_secs
-    }
-
     pub(super) const fn is_loading(&self) -> bool {
         matches!(self.phase, ScanPhase::Loading)
     }
 
+    #[allow(dead_code)]
     pub(super) const fn is_refreshing(&self) -> bool {
         matches!(self.phase, ScanPhase::Loading | ScanPhase::Refreshing)
     }
@@ -269,6 +300,10 @@ impl SessionsState {
 
     pub(in crate::tui) const fn is_help(&self) -> bool {
         self.help
+    }
+
+    pub(in crate::tui) const fn is_filter_picker(&self) -> bool {
+        self.filter_picker.is_some()
     }
 
     pub(in crate::tui) const fn filter(&self) -> &SessionFilter {
@@ -284,15 +319,14 @@ impl SessionsState {
         if self.help {
             return "Close";
         }
-        if self.searching {
+        if self.filter_picker.is_some() || self.searching {
             return "Apply";
         }
         let rows = self.display_rows();
         match rows.get(self.cursor) {
-            Some(DisplayRow::Folder { expanded: true, .. }) => "Collapse",
-            Some(DisplayRow::Folder {
-                expanded: false, ..
-            }) => "Expand",
+            Some(DisplayRow::Folder { .. }) => "Toggle folder",
+            Some(DisplayRow::OtherFolder { .. }) => "Expand",
+            Some(DisplayRow::More(_)) => "Load",
             Some(DisplayRow::Action(action)) => action.verb(self.filter.directory.is_some()),
             Some(DisplayRow::Session(_)) | None => "Resume",
         }
@@ -301,10 +335,14 @@ impl SessionsState {
     fn selected_key(&self) -> Option<SelectedRowKey> {
         match self.display_rows().get(self.cursor) {
             Some(DisplayRow::Folder { key, .. }) => Some(SelectedRowKey::Folder(key.clone())),
+            Some(DisplayRow::OtherFolder { key, .. }) => {
+                Some(SelectedRowKey::OtherFolder(key.clone()))
+            }
             Some(DisplayRow::Session(item)) => Some(SelectedRowKey::Session(
                 item.account_id.clone(),
                 item.session.id.as_str().to_owned(),
             )),
+            Some(DisplayRow::More(_)) => Some(SelectedRowKey::More),
             Some(DisplayRow::Action(action)) => Some(SelectedRowKey::Action(*action)),
             None => None,
         }
@@ -316,9 +354,13 @@ impl SessionsState {
             && (had_sessions || !matches!(target, SelectedRowKey::Action(_)))
             && let Some(pos) = rows.iter().position(|row| match (row, target) {
                 (DisplayRow::Folder { key, .. }, SelectedRowKey::Folder(want)) => key == want,
+                (DisplayRow::OtherFolder { key, .. }, SelectedRowKey::OtherFolder(want)) => {
+                    key == want
+                }
                 (DisplayRow::Session(item), SelectedRowKey::Session(acc, sid)) => {
                     &item.account_id == acc && item.session.id.as_str() == sid
                 }
+                (DisplayRow::More(_), SelectedRowKey::More) => true,
                 (DisplayRow::Action(action), SelectedRowKey::Action(want)) => action == want,
                 _ => false,
             })
@@ -338,10 +380,6 @@ impl SessionsState {
     }
 
     /// Applies a scan report for the active filter.
-    ///
-    /// A failed scan that returns zero sessions with warnings retains any previously cached
-    /// sessions, their `updated_at` age, and the user's current selection while reporting the
-    /// failure notice.
     pub(in crate::tui) fn set_report(&mut self, report: SessionScanReport) {
         let prev_key = self.selected_key();
         let had_sessions = !self.report.sessions.is_empty();
@@ -418,11 +456,29 @@ impl SessionsState {
             .any(|&count| count >= self.filter.limit_per_account)
     }
 
+    /// Visible sessions matching the current directory, provider/account scope, and Find query.
     pub(super) fn visible(&self) -> Vec<&ListedSession> {
         let needle = self.query.as_str().trim().to_ascii_lowercase();
         self.report
             .sessions
             .iter()
+            .filter(|item| {
+                self.filter
+                    .directory
+                    .as_deref()
+                    .is_none_or(|dir| item.session.directory.as_deref() == Some(dir))
+            })
+            .filter(|item| {
+                self.filter
+                    .provider
+                    .is_none_or(|provider| item.provider == provider)
+            })
+            .filter(|item| {
+                self.filter
+                    .account
+                    .as_ref()
+                    .is_none_or(|account| &item.account_id == account)
+            })
             .filter(|item| {
                 if needle.is_empty() {
                     return true;
@@ -453,7 +509,54 @@ impl SessionsState {
             .collect()
     }
 
-    /// Single scrolling list of collapsible folders, session rows, and named action rows.
+    pub(super) fn visible_cap(&self) -> usize {
+        if self.show_all_loaded {
+            usize::MAX
+        } else {
+            let h = usize::from(self.last_viewport_height.get().max(DEFAULT_VIEWPORT_HEIGHT));
+            (h.saturating_sub(12) / 2).max(4)
+        }
+    }
+
+    fn other_folders(&self) -> Vec<(Option<PathBuf>, usize)> {
+        let Some(scoped_dir) = self.filter.directory.as_deref() else {
+            return Vec::new();
+        };
+        let mut counts: BTreeMap<Option<PathBuf>, usize> = BTreeMap::new();
+        for item in &self.report.sessions {
+            if item.session.directory.as_deref() == Some(scoped_dir) {
+                continue;
+            }
+            if self
+                .filter
+                .provider
+                .is_some_and(|provider| item.provider != provider)
+            {
+                continue;
+            }
+            if self
+                .filter
+                .account
+                .as_ref()
+                .is_some_and(|account| &item.account_id != account)
+            {
+                continue;
+            }
+            *counts.entry(item.session.directory.clone()).or_insert(0) += 1;
+        }
+        if counts.is_empty() {
+            for (dir, count) in &self.cached_other_folders {
+                if dir.as_deref() != Some(scoped_dir) && *count > 0 {
+                    counts.insert(dir.clone(), *count);
+                }
+            }
+        }
+        let mut ordered: Vec<(Option<PathBuf>, usize)> = counts.into_iter().collect();
+        ordered.sort_by(|(ka, ca), (kb, cb)| cb.cmp(ca).then_with(|| ka.cmp(kb)));
+        ordered
+    }
+
+    /// Single scrolling list of collapsible folders, session rows, `<n> more`, and other folders.
     pub(super) fn display_rows(&self) -> Vec<DisplayRow<'_>> {
         let mut rows = Vec::new();
         let visible = if self.is_loading() {
@@ -461,10 +564,13 @@ impl SessionsState {
         } else {
             self.visible()
         };
+        let cap = self.visible_cap();
+        let total_visible = visible.len();
+        let shown: Vec<&ListedSession> = visible.into_iter().take(cap).collect();
 
-        if !visible.is_empty() {
+        if !shown.is_empty() {
             let mut groups: BTreeMap<Option<PathBuf>, Vec<&ListedSession>> = BTreeMap::new();
-            for item in visible {
+            for item in &shown {
                 groups
                     .entry(item.session.directory.clone())
                     .or_default()
@@ -485,7 +591,6 @@ impl SessionsState {
 
             let searching = !self.query.is_empty();
             for (key, items) in ordered {
-                let is_current = key.as_deref() == Some(self.cwd.as_path());
                 let expanded = if searching {
                     true
                 } else if let Some(&override_val) = self.folder_toggles.get(&key) {
@@ -498,7 +603,6 @@ impl SessionsState {
                     key,
                     count,
                     expanded,
-                    is_current,
                 });
                 if expanded {
                     for item in items {
@@ -507,15 +611,12 @@ impl SessionsState {
                 }
             }
 
-            rows.push(DisplayRow::Action(SessionAction::Find));
-            rows.push(DisplayRow::Action(SessionAction::ToggleAllFolders));
-            if self.has_scope_restriction() {
-                rows.push(DisplayRow::Action(SessionAction::ClearScope));
+            if total_visible > shown.len() {
+                rows.push(DisplayRow::More(total_visible - shown.len()));
             }
-            if self.may_have_more() {
-                rows.push(DisplayRow::Action(SessionAction::LoadMore));
+            for (key, count) in self.other_folders() {
+                rows.push(DisplayRow::OtherFolder { key, count });
             }
-            rows.push(DisplayRow::Action(SessionAction::Reload));
             return rows;
         }
 
@@ -539,6 +640,13 @@ impl SessionsState {
         }
 
         if self.filter.directory.is_some() {
+            let others = self.other_folders();
+            if !others.is_empty() {
+                for (key, count) in others {
+                    rows.push(DisplayRow::OtherFolder { key, count });
+                }
+                return rows;
+            }
             rows.push(DisplayRow::Action(SessionAction::ToggleAllFolders));
             if self.filter.provider.is_some() || self.filter.account.is_some() {
                 rows.push(DisplayRow::Action(SessionAction::ClearScope));
@@ -555,6 +663,53 @@ impl SessionsState {
             rows.push(DisplayRow::Action(SessionAction::Reload));
         }
         rows
+    }
+
+    pub(super) fn provider_picker_options() -> Vec<Option<ProviderKind>> {
+        let mut opts = vec![None];
+        opts.extend(ProviderKind::ALL.into_iter().map(Some));
+        opts
+    }
+
+    pub(super) fn account_picker_options(&self) -> Vec<Option<AccountId>> {
+        let mut ids: BTreeSet<AccountId> = self.known_accounts.clone();
+        for item in &self.report.sessions {
+            ids.insert(item.account_id.clone());
+        }
+        if let Some(current) = &self.filter.account {
+            ids.insert(current.clone());
+        }
+        let mut opts = vec![None];
+        opts.extend(ids.into_iter().map(Some));
+        opts
+    }
+
+    fn open_provider_picker(&mut self) -> SessionsEffect {
+        let opts = Self::provider_picker_options();
+        let cursor = opts
+            .iter()
+            .position(|opt| *opt == self.filter.provider)
+            .unwrap_or(0);
+        self.filter_picker = Some(FilterPicker {
+            kind: FilterPickerKind::Provider,
+            cursor,
+        });
+        self.notice = None;
+        SessionsEffect::None
+    }
+
+    fn open_account_picker(&mut self) -> SessionsEffect {
+        let opts = self.account_picker_options();
+        let cursor = opts
+            .iter()
+            .position(|opt| opt.as_ref() == self.filter.account.as_ref())
+            .unwrap_or(0);
+        self.filter_picker = Some(FilterPicker {
+            kind: FilterPickerKind::Account,
+            cursor,
+        });
+        self.notice = None;
+        SessionsEffect::None
     }
 
     fn clamp_cursor(&mut self) {
@@ -581,6 +736,8 @@ impl SessionsState {
             Some(self.cwd.clone())
         };
         self.filter.limit_per_account = DEFAULT_SESSION_LIMIT;
+        self.folder_toggles.clear();
+        self.show_all_loaded = false;
         self.set_loading();
         self.clamp_cursor();
         SessionsEffect::Reload
@@ -600,11 +757,13 @@ impl SessionsState {
             || self.filter.account.is_some();
         let had_query = self.query.clear();
         self.cursor = 0;
+        self.show_all_loaded = false;
         if had_scan_scope {
             self.filter.directory = None;
             self.filter.provider = None;
             self.filter.account = None;
             self.filter.limit_per_account = DEFAULT_SESSION_LIMIT;
+            self.folder_toggles.clear();
             self.set_loading();
             self.clamp_cursor();
             return SessionsEffect::Reload;
@@ -619,6 +778,11 @@ impl SessionsState {
     }
 
     fn load_more(&mut self) -> SessionsEffect {
+        if !self.show_all_loaded && self.visible().len() > self.visible_cap() {
+            self.show_all_loaded = true;
+            self.clamp_cursor();
+            return SessionsEffect::None;
+        }
         if self.filter.limit_per_account >= MAX_SESSION_LIMIT {
             self.notice = Some(format!(
                 "Already showing up to {MAX_SESSION_LIMIT} recent sessions per account."
@@ -641,7 +805,6 @@ impl SessionsState {
 
     fn activate_action(&mut self, action: SessionAction) -> SessionsEffect {
         match action {
-            SessionAction::Find => self.enter_find(),
             SessionAction::ToggleAllFolders => self.toggle_all_folders(),
             SessionAction::ClearSearch => self.clear_search(),
             SessionAction::ClearScope => self.clear_scope(),
@@ -681,6 +844,10 @@ impl SessionsState {
                 self.clamp_cursor();
                 SessionsEffect::None
             }
+            Some(DisplayRow::OtherFolder { .. }) if code == KeyCode::Enter => {
+                self.toggle_all_folders()
+            }
+            Some(DisplayRow::More(_)) if code == KeyCode::Enter => self.load_more(),
             Some(DisplayRow::Session(selected)) if code == KeyCode::Enter => {
                 let asked = format!("{} ({})", selected.provider, selected.account_id);
                 let request = resume_request_for(selected, self.extra_args.clone());
@@ -705,6 +872,9 @@ impl SessionsState {
         if self.help {
             return self.handle_help_key(code);
         }
+        if self.filter_picker.is_some() {
+            return self.handle_filter_picker_key(code);
+        }
         if self.searching {
             return self.handle_search_key(code, modifiers);
         }
@@ -727,6 +897,8 @@ impl SessionsState {
             }
             KeyCode::Char('f') => self.enter_find(),
             KeyCode::Char('a') => self.toggle_all_folders(),
+            KeyCode::Char('p') => self.open_provider_picker(),
+            KeyCode::Char('u') => self.open_account_picker(),
             KeyCode::Char('c') => self.clear_scope(),
             KeyCode::Char('m') => self.load_more(),
             KeyCode::Char('r') => self.reload(),
@@ -767,6 +939,72 @@ impl SessionsState {
                 SessionsEffect::None
             }
             KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected_row(code),
+            _ => SessionsEffect::None,
+        }
+    }
+
+    fn handle_filter_picker_key(&mut self, code: KeyCode) -> SessionsEffect {
+        let Some(mut picker) = self.filter_picker else {
+            return SessionsEffect::None;
+        };
+        let count = match picker.kind {
+            FilterPickerKind::Provider => Self::provider_picker_options().len(),
+            FilterPickerKind::Account => self.account_picker_options().len(),
+        };
+        let max_idx = count.saturating_sub(1);
+        picker.cursor = picker.cursor.min(max_idx);
+
+        match code {
+            KeyCode::Esc => {
+                self.filter_picker = None;
+                SessionsEffect::None
+            }
+            KeyCode::Char('p') if picker.kind == FilterPickerKind::Provider => {
+                self.filter_picker = None;
+                SessionsEffect::None
+            }
+            KeyCode::Char('u') if picker.kind == FilterPickerKind::Account => {
+                self.filter_picker = None;
+                SessionsEffect::None
+            }
+            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
+                picker.cursor = (picker.cursor + 1).min(max_idx);
+                self.filter_picker = Some(picker);
+                SessionsEffect::None
+            }
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+                picker.cursor = picker.cursor.saturating_sub(1);
+                self.filter_picker = Some(picker);
+                SessionsEffect::None
+            }
+            KeyCode::Home => {
+                picker.cursor = 0;
+                self.filter_picker = Some(picker);
+                SessionsEffect::None
+            }
+            KeyCode::End => {
+                picker.cursor = max_idx;
+                self.filter_picker = Some(picker);
+                SessionsEffect::None
+            }
+            KeyCode::Enter => {
+                self.filter_picker = None;
+                match picker.kind {
+                    FilterPickerKind::Provider => {
+                        let opts = Self::provider_picker_options();
+                        self.filter.provider = opts.get(picker.cursor).copied().flatten();
+                    }
+                    FilterPickerKind::Account => {
+                        let opts = self.account_picker_options();
+                        self.filter.account = opts.get(picker.cursor).cloned().flatten();
+                    }
+                }
+                self.filter.limit_per_account = DEFAULT_SESSION_LIMIT;
+                self.show_all_loaded = false;
+                self.cursor = 0;
+                self.set_loading();
+                SessionsEffect::Reload
+            }
             _ => SessionsEffect::None,
         }
     }

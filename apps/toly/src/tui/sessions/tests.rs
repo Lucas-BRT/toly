@@ -109,6 +109,43 @@ fn render_capability(
     })
 }
 
+fn last_non_blank_row(frame: &RenderedFrame) -> u16 {
+    let rows = frame.rows();
+    let idx = rows
+        .iter()
+        .rposition(|row| !row.trim().is_empty())
+        .unwrap_or(0);
+    u16::try_from(idx).unwrap_or(0)
+}
+
+#[track_caller]
+fn assert_responsive_invariants(
+    frame: &RenderedFrame,
+    capability: ColorCapability,
+    footer_hints: &[&str],
+    marker: &str,
+    required: &[&str],
+) -> String {
+    frame.assert_bounds();
+    frame.assert_color_capability(capability);
+    let footer_y = if frame.viewport() == Viewport::COMPACT {
+        frame.viewport().footer_row()
+    } else {
+        last_non_blank_row(frame)
+    };
+    frame.assert_footer_at(footer_y, footer_hints);
+    frame.assert_unique_marker(marker);
+    let text = frame.single_spaced_text();
+    for needle in required {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` at {} in:\n{text}",
+            frame.viewport()
+        );
+    }
+    text
+}
+
 fn screen(state: &SessionsState) -> String {
     render_mono(state, Viewport::MINIMUM).single_spaced_text()
 }
@@ -136,7 +173,8 @@ fn renders_active_and_open_sessions_and_filters_with_f() {
     assert!(rendered.contains("claude-main"));
     assert!(rendered.contains("2h ago"));
     // Current-folder mode collapses other folders below as `▸ <folder>   <count>`.
-    assert!(rendered.contains("▸ other / no folder   1"));
+    let raw_rendered = render_mono(&state, Viewport::MINIMUM).text();
+    assert!(raw_rendered.contains("▸ other / no folder   1"), "{raw_rendered}");
     assert!(!rendered.contains("Investigate locks"));
 
     // Move down to the collapsed other folder and press Enter to expand to all folders.
@@ -400,7 +438,8 @@ fn accept_at_80x24_and_128x38_with_no_color_including_wide_and_long_paths() {
 
     for viewport in Viewport::ALL {
         let frame = render_mono(&state, viewport);
-        let text = frame.assert_layout_invariants(
+        let text = assert_responsive_invariants(
+            &frame,
             ColorCapability::Monochrome,
             &["Enter Resume", "Esc Back", "/ Menu", "? Help"],
             SELECTION_MARKER,
@@ -566,11 +605,16 @@ proptest::proptest! {
         let captured = render_mono(&state, viewport);
         captured.assert_bounds();
         captured.assert_monochrome();
+        let footer_y = if viewport == Viewport::COMPACT {
+            viewport.footer_row()
+        } else {
+            last_non_blank_row(&captured)
+        };
         if state.is_help() {
-            captured.assert_reserved_footer(&["Esc Close"]);
+            captured.assert_footer_at(footer_y, &["Esc Close"]);
         } else {
             captured.assert_unique_marker(SELECTION_MARKER);
-            captured.assert_reserved_footer(&["Esc"]);
+            captured.assert_footer_at(footer_y, &["Esc"]);
         }
     }
 }
@@ -890,19 +934,22 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
 
     // At 80x24: capped at 6 sessions -> "12 more"; footer hides p/u/c/m/r.
     let compact = render_mono(&state, Viewport::COMPACT);
-    let compact_text = compact.assert_layout_invariants(
+    let compact_text = assert_responsive_invariants(
+        &compact,
         ColorCapability::Monochrome,
         &["Enter Resume", "Esc Back", "f Find", "a All folders", "/ Menu", "? Help"],
         SELECTION_MARKER,
-        &["▾ /repo/toly", "12 more", "▸ /repo/dotfiles   2"],
+        &["▾ /repo/toly", "12 more", "▸ /repo/dotfiles 2"],
     );
+    assert!(compact.text().contains("▸ /repo/dotfiles   2"), "{}", compact.text());
     assert!(!compact_text.contains("Conversations"), "{compact_text}");
     assert!(!compact_text.contains('·'), "{compact_text}");
     assert!(!compact_text.contains("c Clear") && !compact_text.contains("m More") && !compact_text.contains("r Reload"), "{compact_text}");
 
     // At 120x40: grows with height -> 14 sessions -> "4 more", and footer adds p Provider & u Account.
     let laptop = render_mono(&state, Viewport::LAPTOP);
-    let laptop_text = laptop.assert_layout_invariants(
+    let laptop_text = assert_responsive_invariants(
+        &laptop,
         ColorCapability::Monochrome,
         &[
             "Enter Resume",
@@ -915,8 +962,9 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
             "? Help",
         ],
         SELECTION_MARKER,
-        &["▾ /repo/toly", "Toly session 13", "4 more", "▸ /repo/dotfiles   2"],
+        &["▾ /repo/toly", "Toly session 13", "4 more", "▸ /repo/dotfiles 2"],
     );
+    assert!(laptop.text().contains("▸ /repo/dotfiles   2"), "{}", laptop.text());
     assert!(!laptop_text.contains("Toly session 14"), "{laptop_text}");
     assert!(!laptop_text.contains("Load more"), "{laptop_text}");
     assert!(!laptop_text.contains("Selected session"), "{laptop_text}");
@@ -926,7 +974,7 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
     let full_text = full.single_spaced_text();
     assert!(full_text.contains("Toly session 17"), "{full_text}");
     assert!(!full_text.contains(" more"), "{full_text}");
-    assert!(full_text.contains("▸ /repo/dotfiles   2"), "{full_text}");
+    assert!(full.text().contains("▸ /repo/dotfiles   2"), "{}", full.text());
 }
 
 #[test]

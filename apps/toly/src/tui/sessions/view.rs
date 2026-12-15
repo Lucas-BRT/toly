@@ -1,12 +1,12 @@
 //! Drawing the sessions recovery browser inside the shared terminal shell grid.
 
-use super::{DisplayRow, SessionsState};
+use super::{DisplayRow, FilterPicker, FilterPickerKind, SessionsState};
 use crate::ops::sessions::ListedSession;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    ShellHints, ShellSpec, ShellSplit, ShellStatus, action_line, action_prefix, display_width,
-    fit_cells, fit_path_cells, group_gap, render_passive_preview, render_shell, scroll_offset,
-    wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
+    SpanningBands, action_line, action_prefix, display_width, fit_cells, fit_path_cells,
+    group_gap, render_backdrop, render_responsive_shell, scroll_offset, wrap_cells,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -15,14 +15,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::path::Path;
+use toly_core::ProviderKind;
 use toly_providers::SessionState;
 
 /// Minimum width reserved for the owning account column.
 const OWNER_MIN_WIDTH: usize = 8;
 /// Maximum width reserved for the owning account column.
 const OWNER_MAX_WIDTH: usize = 18;
-/// Maximum columns reserved for the provider on full-screen rows.
-const PROVIDER_WIDTH: usize = 16;
 /// Minimum width reserved for the formatted time column.
 const TIME_MIN_WIDTH: usize = 6;
 /// Maximum width reserved for the formatted time column.
@@ -33,8 +32,8 @@ const MIN_TITLE_WIDTH: usize = 12;
 const COLUMN_GAP: usize = 2;
 /// Display cells occupied by the selection marker and session indent (`">   "` / `"    "`).
 const SESSION_PREFIX_WIDTH: usize = 4;
-/// Display cells occupied by the selection marker and folder glyph (`"> [-] "` / `"  [-] "`).
-const FOLDER_PREFIX_WIDTH: usize = 6;
+/// Display cells occupied by the selection marker and folder glyph (`"> ▾ "` / `"  ▾ "`).
+const FOLDER_PREFIX_WIDTH: usize = 4;
 /// Maximum columns shown for the inline Find text input.
 const SEARCH_INPUT_WIDTH: usize = 32;
 /// Key column width inside the Sessions Help view.
@@ -56,6 +55,13 @@ const SEARCH_FOOTER_KEYS: &[(&str, &str)] = &[
     ("Esc", "Cancel"),
 ];
 
+/// Footer keys shown while choosing a Provider or Account filter.
+const FILTER_FOOTER_KEYS: &[(&str, &str)] = &[
+    ("Up/Down", "Choose"),
+    ("Enter", "Apply"),
+    ("Esc", "Cancel"),
+];
+
 /// Footer keys shown while viewing Sessions Help.
 const HELP_FOOTER_KEYS: &[(&str, &str)] = &[
     ("Up/Down", "Scroll"),
@@ -66,12 +72,14 @@ const HELP_FOOTER_KEYS: &[(&str, &str)] = &[
 
 /// Local bindings listed under "Here" in contextual Help.
 const HELP_HERE: &[(&str, &str)] = &[
-    ("Enter", "Resume session, toggle folder, or run action"),
+    ("Enter", "Resume session, toggle folder, or expand"),
     ("Space", "Expand or collapse focused folder"),
     ("f", "Find in loaded list"),
     ("a", "Toggle current folder or all folders"),
+    ("p", "Filter by agent / provider"),
+    ("u", "Filter by account"),
     ("c", "Clear folder, provider, account, and search scope"),
-    ("m", "Load more recent sessions per account"),
+    ("m", "Show more sessions"),
     ("r", "Reload sessions"),
     ("Up / Down / Tab", "Move selection (Home, End, PgUp, PgDn)"),
 ];
@@ -88,6 +96,16 @@ const HELP_EVERYWHERE: &[(&str, &str)] = &[
     ("q / Ctrl-C", "Quit"),
 ];
 
+const fn provider_display_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
+    }
+}
+
 /// Everything one frame of the sessions screen is drawn from.
 pub(in crate::tui) struct SessionsFrame<'a> {
     pub(in crate::tui) state: &'a SessionsState,
@@ -96,48 +114,37 @@ pub(in crate::tui) struct SessionsFrame<'a> {
 
 impl SessionsFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
+        self.state.last_viewport_height.set(area.height);
+
         if self.state.help {
             self.render_help(frame, area);
             return;
         }
+        if let Some(picker) = self.state.filter_picker {
+            self.render_filter_picker(frame, area, picker);
+            return;
+        }
 
-        let total = self.state.report.sessions.len();
-        let shown = self.state.visible().len();
-        let title_right = if self.state.is_loading() {
-            None
-        } else if !self.state.query.is_empty() {
-            Some(format!("{shown} of {total}"))
-        } else if total > 0 {
-            Some(if total == 1 {
-                "1 session".to_owned()
-            } else {
-                format!("{total} sessions")
-            })
-        } else {
-            None
+        let Some(probe_regions) = ShellLayout::compute_responsive(
+            area,
+            BodyTracks::SingleColumn,
+            SpanningBands::default(),
+            FooterBehavior::Responsive { content_rows: 0 },
+            self.state.notice.is_some(),
+        ) else {
+            let _ = render_backdrop(frame, self.theme);
+            return;
         };
 
-        let context = self.context_line_text();
+        let show_find = self.state.searching || !self.state.query.is_empty();
+        let list_w = usize::from(probe_regions.primary.width);
+        let visual_rows = self.build_visual_rows(list_w);
+        let content_rows = u16::try_from(
+            visual_rows.len() + if show_find { 2 } else { 0 },
+        )
+        .unwrap_or(u16::MAX);
+
         let selected_action = (!self.state.searching).then(|| self.state.selected_verb());
-
-        let has_scope = self.state.has_scope_restriction();
-        let secondary: &[(&str, &str)] = if has_scope {
-            &[
-                ("f", "Find"),
-                ("a", "Folders"),
-                ("c", "Clear"),
-                ("m", "More"),
-                ("r", "Reload"),
-            ]
-        } else {
-            &[
-                ("f", "Find"),
-                ("a", "Folders"),
-                ("m", "More"),
-                ("r", "Reload"),
-            ]
-        };
-
         let status_role =
             if !self.state.report.warnings.is_empty() && self.state.report.sessions.is_empty() {
                 ThemeRole::Failure
@@ -149,37 +156,135 @@ impl SessionsFrame<'_> {
             role: status_role,
         });
 
-        let spec = ShellSpec {
+        let spec = ResponsiveShellSpec {
             title: "Toly / Sessions",
-            title_right: title_right.as_deref(),
-            context: &context,
+            title_right: None,
+            context: "",
             selected_action,
             hints: ShellHints {
                 esc_label: Some("Back"),
                 menu: true,
                 help: true,
-                secondary,
+                secondary: &[
+                    ("f", "Find"),
+                    ("a", "All folders"),
+                    ("p", "Provider"),
+                    ("u", "Account"),
+                ],
                 override_mode: self.state.searching.then_some(SEARCH_FOOTER_KEYS),
             },
             status,
-            split: ShellSplit::PassivePreview,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
         };
 
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
 
-        self.render_primary(frame, regions.primary);
-        if let Some(preview) = regions.preview {
-            self.render_preview(frame, preview);
+        self.render_primary(frame, regions.primary, visual_rows);
+    }
+
+    fn render_filter_picker(&self, frame: &mut Frame<'_>, area: Rect, picker: FilterPicker) {
+        let (title, labels): (&str, Vec<String>) = match picker.kind {
+            FilterPickerKind::Provider => {
+                let opts = SessionsState::provider_picker_options();
+                let labels = opts
+                    .into_iter()
+                    .map(|opt| {
+                        let name = opt.map_or("All", provider_display_name);
+                        if opt == self.state.filter.provider {
+                            format!("{name} (current)")
+                        } else {
+                            name.to_owned()
+                        }
+                    })
+                    .collect();
+                ("Agent", labels)
+            }
+            FilterPickerKind::Account => {
+                let opts = self.state.account_picker_options();
+                let labels = opts
+                    .into_iter()
+                    .map(|opt| {
+                        let is_current = opt.as_ref() == self.state.filter.account.as_ref();
+                        let name = opt.map_or_else(|| "All".to_owned(), |id| id.to_string());
+                        if is_current {
+                            format!("{name} (current)")
+                        } else {
+                            name
+                        }
+                    })
+                    .collect();
+                ("Account", labels)
+            }
+        };
+
+        let content_rows = u16::try_from(2 + labels.len()).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Sessions / Filter",
+            title_right: None,
+            context: "",
+            selected_action: Some("Apply"),
+            hints: ShellHints {
+                esc_label: Some("Cancel"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(FILTER_FOOTER_KEYS),
+            },
+            status: None,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
+        let width = usize::from(regions.primary.width);
+        let cursor = picker.cursor.min(labels.len().saturating_sub(1));
+        let mut lines = vec![
+            Line::styled(
+                format!("  {title}"),
+                self.theme
+                    .role(ThemeRole::Heading)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            group_gap(),
+        ];
+        for (idx, label) in labels.iter().enumerate() {
+            lines.push(action_line(self.theme, idx == cursor, label, width));
         }
+        let visible_h = usize::from(regions.primary.height).max(1);
+        let offset = scroll_offset(2 + cursor, visible_h);
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(offset).take(visible_h).collect();
+        frame.render_widget(Paragraph::new(shown), regions.primary);
     }
 
     fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
-        let spec = ShellSpec {
+        let Some(probe) = ShellLayout::compute_responsive(
+            area,
+            BodyTracks::SingleColumn,
+            SpanningBands::default(),
+            FooterBehavior::Responsive { content_rows: 0 },
+            false,
+        ) else {
+            let _ = render_backdrop(frame, self.theme);
+            return;
+        };
+        let width = usize::from(probe.primary.width);
+        let mut lines = Vec::new();
+        push_help_group(&mut lines, "Here", HELP_HERE, width, self.theme);
+        lines.push(group_gap());
+        push_help_group(&mut lines, "Everywhere", HELP_EVERYWHERE, width, self.theme);
+
+        let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
             title: "Toly / Sessions / Help",
             title_right: None,
-            context: "Sessions keyboard shortcuts",
+            context: "",
             selected_action: None,
             hints: ShellHints {
                 esc_label: Some("Close"),
@@ -189,16 +294,13 @@ impl SessionsFrame<'_> {
                 override_mode: Some(HELP_FOOTER_KEYS),
             },
             status: None,
-            split: ShellSplit::SingleColumn,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
         };
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
-        let width = usize::from(regions.primary.width);
-        let mut lines = Vec::new();
-        push_help_group(&mut lines, "Here", HELP_HERE, width, self.theme);
-        lines.push(group_gap());
-        push_help_group(&mut lines, "Everywhere", HELP_EVERYWHERE, width, self.theme);
 
         let visible_h = usize::from(regions.primary.height).max(1);
         let max_scroll = lines.len().saturating_sub(visible_h);
@@ -207,54 +309,12 @@ impl SessionsFrame<'_> {
         frame.render_widget(Paragraph::new(shown), regions.primary);
     }
 
-    fn context_line_text(&self) -> String {
-        let mut parts = Vec::new();
-        let folder = match &self.state.filter.directory {
-            Some(dir) if dir == &self.state.cwd => "Current folder".to_owned(),
-            Some(dir) => format!("Folder {}", short_path(dir)),
-            None => "All folders".to_owned(),
-        };
-        parts.push(folder);
-        if let Some(provider) = self.state.filter.provider {
-            parts.push(provider.to_string());
-        }
-        if let Some(account) = &self.state.filter.account {
-            parts.push(account.to_string());
-        }
-        if self.state.filter.limit_per_account > super::LOAD_MORE_STEP {
-            parts.push(format!("cap {}/acct", self.state.filter.limit_per_account));
-        }
-
-        let scope = parts.join(" · ");
-        let freshness = self.freshness_label();
-        match freshness {
-            Some(age) => format!("{scope}    {age}"),
-            None => scope,
-        }
-    }
-
-    fn freshness_label(&self) -> Option<String> {
-        #[cfg(test)]
-        if let Some(secs) = self.state.test_updated_secs() {
-            let age = format_age_secs(secs);
-            return Some(if self.state.is_refreshing() {
-                format!("{age} · refreshing...")
-            } else {
-                age
-            });
-        }
-        if let Some(at) = self.state.updated_at {
-            let age = format_age_secs(at.elapsed().as_secs());
-            return Some(if self.state.is_refreshing() {
-                format!("{age} · refreshing...")
-            } else {
-                age
-            });
-        }
-        self.state.is_loading().then(|| "Scanning...".to_owned())
-    }
-
-    fn render_primary(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn render_primary(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        visual_rows: Vec<(Line<'static>, Option<usize>)>,
+    ) {
         if area.height == 0 || area.width == 0 {
             return;
         }
@@ -271,7 +331,22 @@ impl SessionsFrame<'_> {
         } else {
             area
         };
-        self.render_list(frame, list_area);
+        if list_area.height == 0 || list_area.width == 0 {
+            return;
+        }
+        let viewport_rows = usize::from(list_area.height).max(1);
+        let visual_cursor = visual_rows
+            .iter()
+            .position(|(_, row_idx)| *row_idx == Some(self.state.cursor))
+            .unwrap_or(0);
+        let offset = scroll_offset(visual_cursor, viewport_rows);
+        let visible_lines: Vec<Line<'static>> = visual_rows
+            .into_iter()
+            .skip(offset)
+            .take(viewport_rows)
+            .map(|(line, _)| line)
+            .collect();
+        frame.render_widget(Paragraph::new(visible_lines), list_area);
     }
 
     fn render_find_row(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -300,11 +375,7 @@ impl SessionsFrame<'_> {
         frame.render_widget(Paragraph::new(line), area);
     }
 
-    fn render_list(&self, frame: &mut Frame<'_>, area: Rect) {
-        if area.height == 0 || area.width == 0 {
-            return;
-        }
-        let width = usize::from(area.width);
+    fn build_visual_rows(&self, width: usize) -> Vec<(Line<'static>, Option<usize>)> {
         let visible = if self.state.is_loading() {
             Vec::new()
         } else {
@@ -338,43 +409,64 @@ impl SessionsFrame<'_> {
         let now = self.state.current_utc_now();
         let (owner_width, time_width) = column_widths(&visible, now);
         let dir_scoped = self.state.filter.directory.is_some();
-        let mut saw_content_row = false;
-        let mut added_action_gap = false;
+        let mut saw_other_folder_gap = false;
 
         for (idx, row) in display_rows.iter().enumerate() {
             let selected = idx == self.state.cursor;
+            let has_next = idx + 1 < display_rows.len();
             match row {
                 DisplayRow::Folder {
                     key,
                     count,
                     expanded,
-                    is_current,
                 } => {
-                    saw_content_row = true;
                     visual_rows.push((
-                        self.folder_line(
-                            key.as_deref(),
-                            *count,
-                            *expanded,
-                            *is_current,
-                            selected,
-                            width,
-                        ),
+                        self.folder_line(key.as_deref(), *count, *expanded, selected, width),
                         Some(idx),
                     ));
+                    if has_next {
+                        visual_rows.push((group_gap(), None));
+                    }
                 }
                 DisplayRow::Session(item) => {
-                    saw_content_row = true;
                     visual_rows.push((
                         self.row_line(item, selected, now, owner_width, time_width, width),
                         Some(idx),
                     ));
+                    if has_next {
+                        visual_rows.push((group_gap(), None));
+                    }
+                }
+                DisplayRow::More(remaining) => {
+                    let text = format!("{remaining} more");
+                    let marker = action_prefix(selected);
+                    let line = if selected {
+                        Line::styled(
+                            fit_cells(&format!("{marker}  {text}"), width),
+                            self.theme.role(ThemeRole::Selection),
+                        )
+                    } else {
+                        Line::styled(
+                            fit_cells(&format!("    {text}"), width),
+                            self.theme.role(ThemeRole::Supporting),
+                        )
+                    };
+                    visual_rows.push((line, Some(idx)));
+                    if has_next {
+                        visual_rows.push((group_gap(), None));
+                    }
+                }
+                DisplayRow::OtherFolder { key, count } => {
+                    if !saw_other_folder_gap && !visible.is_empty() {
+                        visual_rows.push((group_gap(), None));
+                        saw_other_folder_gap = true;
+                    }
+                    visual_rows.push((
+                        self.other_folder_line(key.as_deref(), *count, selected, width),
+                        Some(idx),
+                    ));
                 }
                 DisplayRow::Action(action) => {
-                    if saw_content_row && !added_action_gap {
-                        visual_rows.push((group_gap(), None));
-                        added_action_gap = true;
-                    }
                     visual_rows.push((
                         action_line(self.theme, selected, action.label(dir_scoped), width),
                         Some(idx),
@@ -383,19 +475,7 @@ impl SessionsFrame<'_> {
             }
         }
 
-        let viewport_rows = usize::from(area.height).max(1);
-        let visual_cursor = visual_rows
-            .iter()
-            .position(|(_, row_idx)| *row_idx == Some(self.state.cursor))
-            .unwrap_or(0);
-        let offset = scroll_offset(visual_cursor, viewport_rows);
-        let visible_lines: Vec<Line<'static>> = visual_rows
-            .into_iter()
-            .skip(offset)
-            .take(viewport_rows)
-            .map(|(line, _)| line)
-            .collect();
-        frame.render_widget(Paragraph::new(visible_lines), area);
+        visual_rows
     }
 
     fn empty_state_message(&self) -> String {
@@ -422,45 +502,78 @@ impl SessionsFrame<'_> {
         path: Option<&Path>,
         count: usize,
         expanded: bool,
-        is_current: bool,
         selected: bool,
         width: usize,
     ) -> Line<'static> {
         let marker = action_prefix(selected);
-        let glyph = if expanded { "[-] " } else { "[+] " };
-        let current_tag = if is_current { " (current)" } else { "" };
-        let count_tag = format!(" · {count}");
+        let glyph = if expanded { "▾ " } else { "▸ " };
+        let count_tag = if expanded {
+            String::new()
+        } else {
+            format!("   {count}")
+        };
         let raw_name = path.map_or_else(
             || "other / no folder".to_owned(),
-            |p| p.display().to_string(),
+            display_folder_path,
         );
-        let fixed_w = FOLDER_PREFIX_WIDTH + display_width(current_tag) + display_width(&count_tag);
+        let fixed_w = FOLDER_PREFIX_WIDTH + display_width(&count_tag);
         let path_room = width.saturating_sub(fixed_w).max(MIN_TITLE_WIDTH);
-        let name = if path.is_some() {
+        let fitted_name = if path.is_some() {
             fit_path_cells(&raw_name, path_room)
         } else {
             fit_cells(&raw_name, path_room)
         };
-        let label_text = format!("{marker}{glyph}{name}{current_tag}{count_tag}");
+        let label_text = format!("{marker}{glyph}{fitted_name}{count_tag}");
         let clipped = fit_cells(&label_text, width);
         if selected {
             return Line::styled(clipped, self.theme.role(ThemeRole::Selection));
         }
-
-        // Split back into styled spans while staying strictly within `width`.
-        let name_budget = width.saturating_sub(fixed_w);
-        let fitted_name = if path.is_some() {
-            fit_path_cells(&raw_name, name_budget)
-        } else {
-            fit_cells(&raw_name, name_budget)
-        };
         Line::from(vec![
             Span::styled(marker, self.theme.role(ThemeRole::Ink)),
-            Span::styled(glyph, self.theme.role(ThemeRole::Heading)),
-            Span::styled(fitted_name, self.theme.role(ThemeRole::Heading)),
-            Span::styled(current_tag, self.theme.role(ThemeRole::Action)),
+            Span::styled(
+                glyph,
+                self.theme
+                    .role(ThemeRole::Ink)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                fitted_name,
+                self.theme
+                    .role(ThemeRole::Ink)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(count_tag, self.theme.role(ThemeRole::Supporting)),
         ])
+    }
+
+    fn other_folder_line(
+        &self,
+        path: Option<&Path>,
+        count: usize,
+        selected: bool,
+        width: usize,
+    ) -> Line<'static> {
+        let marker = action_prefix(selected);
+        let glyph = "▸ ";
+        let count_tag = format!("   {count}");
+        let raw_name = path.map_or_else(
+            || "other / no folder".to_owned(),
+            display_folder_path,
+        );
+        let fixed_w = FOLDER_PREFIX_WIDTH + display_width(&count_tag);
+        let path_room = width.saturating_sub(fixed_w).max(MIN_TITLE_WIDTH);
+        let fitted_name = if path.is_some() {
+            fit_path_cells(&raw_name, path_room)
+        } else {
+            fit_cells(&raw_name, path_room)
+        };
+        let label_text = format!("{marker}{glyph}{fitted_name}{count_tag}");
+        let clipped = fit_cells(&label_text, width);
+        if selected {
+            Line::styled(clipped, self.theme.role(ThemeRole::Selection))
+        } else {
+            Line::styled(clipped, self.theme.role(ThemeRole::Supporting))
+        }
     }
 
     fn row_line(
@@ -481,66 +594,29 @@ impl SessionsFrame<'_> {
             .as_deref()
             .unwrap_or_else(|| item.session.id.as_str());
         let owner_raw = item.account_id.as_str();
-        let provider_raw = item.provider.to_string();
         let time_raw = format_session_time(now, item.session.updated_at, item.state());
-        let show_provider = width >= 100;
 
-        let provider_width = if show_provider {
-            display_width(&provider_raw).min(PROVIDER_WIDTH)
-        } else {
-            0
-        };
-        let column_gaps = if show_provider { 3 } else { 2 };
-        let reserved = SESSION_PREFIX_WIDTH
-            + owner_width
-            + time_width
-            + provider_width
-            + COLUMN_GAP * column_gaps;
-        let title_width = width.saturating_sub(reserved).max(MIN_TITLE_WIDTH);
-        // Re-balance owner/time if the panel is narrow so total stays <= `width`.
+        let column_gaps = 2;
         let actual_owner_w = owner_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH
-                + MIN_TITLE_WIDTH
-                + COLUMN_GAP * column_gaps
-                + TIME_MIN_WIDTH
-                + provider_width,
+            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + COLUMN_GAP * column_gaps + TIME_MIN_WIDTH,
         ));
         let actual_time_w = time_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH
-                + MIN_TITLE_WIDTH
-                + actual_owner_w
-                + COLUMN_GAP * column_gaps
-                + provider_width,
+            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + actual_owner_w + COLUMN_GAP * column_gaps,
         ));
         let actual_title_w = width.saturating_sub(
-            SESSION_PREFIX_WIDTH
-                + actual_owner_w
-                + actual_time_w
-                + provider_width
-                + COLUMN_GAP * column_gaps,
+            SESSION_PREFIX_WIDTH + actual_owner_w + actual_time_w + COLUMN_GAP * column_gaps,
         );
 
-        let title_fit = fit_cells(
-            title_raw,
-            actual_title_w.max(title_width.min(actual_title_w)),
-        );
+        let title_fit = fit_cells(title_raw, actual_title_w);
         let title_pad = " ".repeat(actual_title_w.saturating_sub(display_width(&title_fit)));
         let owner_fit = fit_cells(owner_raw, actual_owner_w);
         let owner_pad = " ".repeat(actual_owner_w.saturating_sub(display_width(&owner_fit)));
-        let provider_fit = fit_cells(&provider_raw, provider_width);
-        let provider_pad = " ".repeat(provider_width.saturating_sub(display_width(&provider_fit)));
         let time_fit = fit_cells(&time_raw, actual_time_w);
         let gap = " ".repeat(COLUMN_GAP);
 
         if selected {
-            let provider = if show_provider {
-                format!("{gap}{provider_fit}{provider_pad}")
-            } else {
-                String::new()
-            };
-            let combined = format!(
-                "{indent}{title_fit}{title_pad}{gap}{owner_fit}{owner_pad}{provider}{gap}{time_fit}"
-            );
+            let combined =
+                format!("{indent}{title_fit}{title_pad}{gap}{owner_fit}{owner_pad}{gap}{time_fit}");
             return Line::styled(
                 fit_cells(&combined, width),
                 self.theme.role(ThemeRole::Selection),
@@ -558,110 +634,26 @@ impl SessionsFrame<'_> {
             Span::styled(title_fit, self.theme.role(ThemeRole::Ink)),
             Span::styled(title_pad, self.theme.role(ThemeRole::Ink)),
             Span::styled(gap.clone(), self.theme.role(ThemeRole::Ink)),
-            Span::styled(owner_fit, self.theme.role(ThemeRole::Action)),
+            Span::styled(owner_fit, self.theme.role(ThemeRole::Supporting)),
             Span::styled(owner_pad, self.theme.role(ThemeRole::Ink)),
-            Span::styled(
-                if show_provider {
-                    gap.clone()
-                } else {
-                    String::new()
-                },
-                self.theme.role(ThemeRole::Ink),
-            ),
-            Span::styled(provider_fit, self.theme.role(ThemeRole::Heading)),
-            Span::styled(provider_pad, self.theme.role(ThemeRole::Ink)),
             Span::styled(gap, self.theme.role(ThemeRole::Ink)),
             Span::styled(time_fit, time_style),
         ])
     }
+}
 
-    fn render_preview(&self, frame: &mut Frame<'_>, preview: Rect) {
-        let rows = self.state.display_rows();
-        let preview_w = usize::from(preview.width);
-        let now = self.state.current_utc_now();
-
-        match rows.get(self.state.cursor) {
-            Some(DisplayRow::Session(item)) => {
-                let title = item
-                    .session
-                    .title
-                    .as_deref()
-                    .unwrap_or_else(|| item.session.id.as_str());
-                let folder = item
-                    .session
-                    .directory
-                    .as_ref()
-                    .map_or_else(|| "No folder".to_owned(), |p| p.display().to_string());
-                let state_text = match item.state() {
-                    SessionState::Active => "Active",
-                    SessionState::LikelyActive => "Likely active",
-                    SessionState::Saved => "Saved",
-                };
-                let time_text = format_session_time(now, item.session.updated_at, item.state());
-                let stamp = item.session.updated_at.format("%Y-%m-%d %H:%M UTC");
-
-                let mut raw_entries = vec![
-                    format!("Title: {title}"),
-                    format!("Owner: {} ({})", item.account_id, item.provider),
-                    format!("State: {state_text}"),
-                    format!("Folder: {folder}"),
-                    format!("Updated: {time_text} ({stamp})"),
-                    format!("Session ID: {}", item.session.id),
-                ];
-                if !self.state.extra_args.is_empty() {
-                    raw_entries.push(format!(
-                        "Forwarded args: {}",
-                        self.state.extra_args.join(" ")
-                    ));
-                }
-                let lines = wrapped_preview_lines(&raw_entries, preview_w);
-                render_passive_preview(
-                    frame,
-                    preview,
-                    Some("Selected session"),
-                    &lines,
-                    self.theme,
-                );
-            }
-            Some(DisplayRow::Folder {
-                key,
-                count,
-                expanded,
-                is_current,
-            }) => {
-                let path = key.as_ref().map_or_else(
-                    || "Other / no folder".to_owned(),
-                    |p| p.display().to_string(),
-                );
-                let mut entries = vec![
-                    format!("Path: {path}"),
-                    format!("Sessions: {count}"),
-                    format!("View: {}", if *expanded { "Expanded" } else { "Collapsed" }),
-                ];
-                if *is_current {
-                    entries.push("Current working directory".to_owned());
-                }
-                let lines = wrapped_preview_lines(&entries, preview_w);
-                render_passive_preview(frame, preview, Some("Folder"), &lines, self.theme);
-            }
-            Some(DisplayRow::Action(action)) => {
-                let scoped = self.state.filter.directory.is_some();
-                let lines =
-                    wrapped_preview_lines(&[action.description(scoped).to_owned()], preview_w);
-                render_passive_preview(
-                    frame,
-                    preview,
-                    Some(action.label(scoped)),
-                    &lines,
-                    self.theme,
-                );
-            }
-            None => {
-                let lines = wrapped_preview_lines(&[self.empty_state_message()], preview_w);
-                render_passive_preview(frame, preview, Some("Sessions"), &lines, self.theme);
-            }
-        }
+fn display_folder_path(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(relative) = path.strip_prefix(&home)
+    {
+        let suffix = relative.to_string_lossy();
+        return if suffix.is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{suffix}")
+        };
     }
+    path.display().to_string()
 }
 
 fn push_help_group(
@@ -701,16 +693,6 @@ fn push_help_group(
     }
 }
 
-fn wrapped_preview_lines(entries: &[String], width: usize) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for entry in entries {
-        for chunk in wrap_cells(entry, width) {
-            lines.push(Line::raw(chunk));
-        }
-    }
-    lines
-}
-
 fn column_widths(visible: &[&ListedSession], now: DateTime<Utc>) -> (usize, usize) {
     let owner_width = visible
         .iter()
@@ -733,20 +715,6 @@ fn column_widths(visible: &[&ListedSession], now: DateTime<Utc>) -> (usize, usiz
     (owner_width, time_width)
 }
 
-fn short_path(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map_or_else(|| path.display().to_string(), str::to_owned)
-}
-
-fn format_age_secs(secs: u64) -> String {
-    if secs < 60 {
-        format!("Updated {secs}s ago")
-    } else {
-        format!("Updated {}m ago", secs / 60)
-    }
-}
-
 fn format_session_time(now: DateTime<Utc>, then: DateTime<Utc>, state: SessionState) -> String {
     let secs = (now - then).num_seconds().max(0);
     let cal_days = now
@@ -767,8 +735,8 @@ fn format_session_time(now: DateTime<Utc>, then: DateTime<Utc>, state: SessionSt
         then.format("%b %d").to_string()
     };
     match state {
-        SessionState::Active => format!("active · {when}"),
-        SessionState::LikelyActive => format!("recent · {when}"),
+        SessionState::Active => format!("active, {when}"),
+        SessionState::LikelyActive => format!("recent, {when}"),
         SessionState::Saved => when,
     }
 }
