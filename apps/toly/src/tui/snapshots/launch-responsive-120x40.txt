@@ -14,27 +14,27 @@
   Accounts  ─────────────────────────────────────────────────────────────────    Recent sessions  ───────────    All ›
 
     Account          Agent       State            Window      Quota left
-    claude-0         Claude Code ● Ready          5h          ██████▌──   72%      No recent sessions in demo
-                                                  wk          ██████▌──   72%
+    claude-0         Claude Code ● Ready          5h          ━━━━━━───   72%      No recent sessions in demo
+                                                  wk          ━━━━━━───   72%
 
-    claude-1         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-1         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-2         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-2         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-3         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-3         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-4         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-4         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-5         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-5         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-6         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-6         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
 
-    claude-7         Claude Code ● Ready          5h          ██████▌──   72%
-                                                  wk          ██████▌──   72%
+    claude-7         Claude Code ● Ready          5h          ━━━━━━───   72%
+                                                  wk          ━━━━━━───   72%
   Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                                     ~/Projects/toly (main)

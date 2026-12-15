@@ -13,7 +13,7 @@
   Quota windows  ─────────────────────────────────────────────────────────────
 
   Window                               Left                      Reset (local)
-  5h                                   ██████▏──────── 41%             Unknown
+  5h                                   ━━━━━━───────── 41%             Unknown
   Checked just now
 
 

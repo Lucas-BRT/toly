@@ -7,7 +7,7 @@
 
   Window                               Left                      Reset (local)
 
-  5h                                   ███████──────── 47%             Unknown
+  5h                                   ━━━━━━━──────── 47%             Unknown
 
   Checked just now
 

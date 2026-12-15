@@ -7,9 +7,9 @@
 
   Window                         Left                    Reset (local)    Run on claude-work
                                                                           Run with options
-  5h                             █████████▍─── 72%               16:40    Probe quota
+  5h                             ━━━━━━━━━──── 72%               16:40    Probe quota
                                                                           Log in
-  Week                           █████──────── 38%           Sun 17:00    Edit account
+  Week                           ━━━━╸──────── 38%           Sun 17:00    Edit account
                                                                           Pause account
   Checked 2m ago                                                          Remove account
 

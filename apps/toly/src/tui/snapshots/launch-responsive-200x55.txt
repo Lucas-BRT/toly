@@ -19,36 +19,36 @@
 
     Account                 Agent           State             Window           Quota left              Reset                   Age
                                                                                                                                         No recent sessions in demo
-    claude-0                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-0                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-1                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-1                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-2                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-2                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-3                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-3                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-4                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-4                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-5                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-5                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-6                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-6                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
-    claude-7                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
-                                                              Week             ███████████▌────   72%  Unknown
+    claude-7                Claude Code     ● Ready           5h               ━━━━━━━━━━━╸────   72%  Unknown                 12m
+                                                              Week             ━━━━━━━━━━━╸────   72%  Unknown
 
 
 

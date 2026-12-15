@@ -5,7 +5,7 @@
     Checked never    Next reset 10:30
 
 
-    claude-work       Claude Code ● Ready          5h          ████▎────   47%
+    claude-work       Claude Code ● Ready          5h          ━━━━─────   47%
     Checked 0m ago    Next reset Unknown
 
 

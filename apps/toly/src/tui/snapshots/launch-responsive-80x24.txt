@@ -9,7 +9,7 @@
 
   Checked 12m ago
 
-  Quota left   5h                  ███████▎──   72%
+  Quota left   5h                  ━━━━━━━───   72%
 
     Accounts (8)                            Sessions
 
