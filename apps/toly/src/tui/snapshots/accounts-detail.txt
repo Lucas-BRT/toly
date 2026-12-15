@@ -5,9 +5,9 @@
 
   Quota windows  ─────────────────────────────────────────────────────────────
 
-  Window               Left                  Reset (local)
+  Window                               Left                      Reset (local)
 
-  5h                   ██████▏────── 47%     Unknown
+  5h                                   ███████──────── 47%             Unknown
 
   Checked just now
 
@@ -19,6 +19,6 @@
   Log in
   Edit account
   Pause account
-
+  Remove account
 
   Enter Open  Tab Section  Esc Back  / Menu  ? Help     ~/Projects/toly (main)
