@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Widget;
 use std::time::Duration;
 use toly_mascot::{
-    Armadillo, HeroPose, HeroTier, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize,
+    Armadillo, HeroTier, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize,
 };
 
 /// A ready account takes a few steps on arrival, then settles into its idle pose.
@@ -25,9 +25,9 @@ pub(super) enum LaunchMascotSize {
 impl LaunchMascotSize {
     pub(super) const fn dimensions(self) -> (u16, u16) {
         match self {
-            // Hero art lines are at most 20 cells (40 scaled 2x), even though the padded slot is 28/60.
-            Self::Hero(HeroTier::FullScreen) => (40, 14),
-            Self::Hero(HeroTier::Laptop) => (20, 7),
+            // The pixel armadillo scaled by whole cells: 3x and 2x of the 17x4 sprite.
+            Self::Hero(HeroTier::FullScreen) => (MAIN_COLUMNS * 3, SPRITE_ROWS * 3),
+            Self::Hero(HeroTier::Laptop) => (MAIN_COLUMNS * 2, SPRITE_ROWS * 2),
             Self::Small => (MAIN_COLUMNS, SPRITE_ROWS),
         }
     }
@@ -55,14 +55,6 @@ impl LaunchSprite {
             self.state.posture
         };
         Armadillo::new(SpriteSize::Main, posture)
-    }
-
-    fn hero_pose(&self) -> HeroPose {
-        HeroPose::for_state(
-            self.state.posture == Posture::Trot || self.arriving(),
-            self.state.posture == Posture::Peeking,
-            self.state.posture == Posture::Ball,
-        )
     }
 
     /// Picks the largest mascot sprite that fits in `area` without crowding `headline_w`
@@ -118,9 +110,17 @@ impl LaunchSprite {
         }
         match size {
             LaunchMascotSize::Hero(tier) => {
+                let scale = if tier == HeroTier::FullScreen { 3 } else { 2 };
+                let mut scratch = Buffer::empty(Rect::new(0, 0, MAIN_COLUMNS, SPRITE_ROWS));
                 self.mascot
-                    .hero_widget(tier, self.hero_pose(), self.state.coat, self.now)
-                    .render(area, buffer);
+                    .widget(&self.armadillo(), self.state.coat, self.now)
+                    .render(scratch.area, &mut scratch);
+                for y in 0..SPRITE_ROWS * scale {
+                    for x in 0..MAIN_COLUMNS * scale {
+                        let cell = scratch[(x / scale, y / scale)].clone();
+                        buffer[(area.x + x, area.y + y)] = cell;
+                    }
+                }
             }
             LaunchMascotSize::Small => {
                 self.mascot
