@@ -656,7 +656,7 @@ fn routing_snapshots_match_prototype() {
                 "missing state word when unmeasured:\n{text}"
             );
             assert!(
-                text.contains("████"),
+                text.contains("━━━━"),
                 "missing 10-cell meter for measured queue entry:\n{text}"
             );
         }
@@ -770,7 +770,7 @@ fn routing_table_of_sizes_invariants() {
             );
             let blocks = entry_row
                 .chars()
-                .filter(|c| *c == '█' || *c == '─' || ('▏'..='▉').contains(c))
+                .filter(|c| matches!(c, '━' | '╸' | '─'))
                 .count();
             if w == 120 {
                 meter_len_120 = blocks;

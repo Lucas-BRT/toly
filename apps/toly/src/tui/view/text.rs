@@ -11,10 +11,64 @@ use ratatui::text::{Line, Span};
 pub(in crate::tui) const SELECTION_PREFIX: &str = "> ";
 /// Two-cell blank alignment prefix for unfocused peer rows.
 pub(in crate::tui) const UNSELECTED_PREFIX: &str = "  ";
+/// Heavy horizontal glyph used for filled cells in thin quota meters.
+pub(in crate::tui) const THIN_METER_FILL: &str = "━";
+/// Heavy left half-cell glyph used when a meter remainder is at least half a cell.
+pub(in crate::tui) const THIN_METER_HALF: &str = "╸";
+/// Light horizontal glyph used for the unfilled track in thin quota meters.
+pub(in crate::tui) const THIN_METER_TRACK: &str = "─";
+/// Percentage scale ceiling (`100%`).
+const FULL_PERCENT: usize = 100;
+/// Remainder threshold (`50%` of one cell) to append a trailing half-cell cap.
+const HALF_CELL_REMAINDER: usize = 50;
 /// Single-cell ellipsis used when fitting text to a cell budget.
 const CELL_ELLIPSIS: char = '\u{2026}';
 /// Maximum prose wrapping width in display cells per Section 5.
 const MAX_PROSE_WIDTH: usize = 72;
+
+/// Splits a thin-line meter of `width` cells for `pct` (`0..=100`) into `(filled, empty)` strings.
+pub(in crate::tui) fn thin_meter_segments(pct: u8, width: usize) -> (String, String) {
+    let clamped = usize::from(pct.min(100));
+    let scaled = clamped * width;
+    let full = (scaled / FULL_PERCENT).min(width);
+    let has_half = full < width && (scaled % FULL_PERCENT) >= HALF_CELL_REMAINDER;
+    let mut filled = THIN_METER_FILL.repeat(full);
+    let mut used = full;
+    if has_half {
+        filled.push_str(THIN_METER_HALF);
+        used += 1;
+    }
+    let empty = THIN_METER_TRACK.repeat(width.saturating_sub(used));
+    (filled, empty)
+}
+
+/// Renders a thin-line horizontal meter (`━━━━━━╸───`) with `fill_role` for the filled
+/// segment (`━`/`╸`) and `track_role` for the unfilled track (`─`), or `ThemeRole::Selection`
+/// across the entire meter when `selected` is true.
+pub(in crate::tui) fn thin_meter_spans(
+    width: usize,
+    pct: u8,
+    fill_role: ThemeRole,
+    track_role: ThemeRole,
+    selected: bool,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let (filled, empty) = thin_meter_segments(pct, width);
+    if selected {
+        return vec![Span::styled(
+            format!("{filled}{empty}"),
+            theme.role(ThemeRole::Selection),
+        )];
+    }
+    let mut spans = Vec::with_capacity(2);
+    if !filled.is_empty() {
+        spans.push(Span::styled(filled, theme.role(fill_role)));
+    }
+    if !empty.is_empty() {
+        spans.push(Span::styled(empty, theme.role(track_role)));
+    }
+    spans
+}
 
 /// Returns `"> "` when `selected` is true and `"  "` otherwise.
 pub(in crate::tui) const fn action_prefix(selected: bool) -> &'static str {
@@ -423,4 +477,54 @@ pub(in crate::tui) fn fit_right(text: &str, col_width: usize) -> String {
     let fitted = fit_cells(text, col_width);
     let pad = col_width.saturating_sub(display_width(&fitted));
     format!("{}{fitted}", " ".repeat(pad))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thin_meter_renders_half_cap_when_remainder_reaches_half_cell() {
+        let render = |pct, width| {
+            let (filled, empty) = thin_meter_segments(pct, width);
+            format!("{filled}{empty}")
+        };
+        assert_eq!(render(0, 10), "──────────");
+        assert_eq!(render(4, 10), "──────────");
+        assert_eq!(render(5, 10), "╸─────────");
+        assert_eq!(render(10, 10), "━─────────");
+        assert_eq!(render(72, 10), "━━━━━━━───");
+        assert_eq!(render(75, 10), "━━━━━━━╸──");
+        assert_eq!(render(99, 10), "━━━━━━━━━╸");
+        assert_eq!(render(100, 10), "━━━━━━━━━━");
+        assert_eq!(render(120, 10), "━━━━━━━━━━");
+        assert_eq!(render(50, 0), "");
+
+        let theme = Theme::default();
+        let spans = thin_meter_spans(
+            10,
+            75,
+            ThemeRole::Healthy,
+            ThemeRole::Supporting,
+            false,
+            &theme,
+        );
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].content.as_ref(), "━━━━━━━╸");
+        assert_eq!(spans[0].style, theme.role(ThemeRole::Healthy));
+        assert_eq!(spans[1].content.as_ref(), "──");
+        assert_eq!(spans[1].style, theme.role(ThemeRole::Supporting));
+
+        let selected = thin_meter_spans(
+            10,
+            75,
+            ThemeRole::Healthy,
+            ThemeRole::Supporting,
+            true,
+            &theme,
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].content.as_ref(), "━━━━━━━╸──");
+        assert_eq!(selected[0].style, theme.role(ThemeRole::Selection));
+    }
 }

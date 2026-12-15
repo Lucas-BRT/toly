@@ -9,7 +9,7 @@ use crate::tui::view::{
     AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus,
     SpanningBands, TABLE_AGE_MIN_WIDTH, TWO_TRACK_MIN_WIDTH, action_line, action_prefix,
     display_width, draws_armadillos, fit_cells, fit_path_cells, fit_right, group_gap,
-    render_responsive_shell, truncate_project_line, wrap_cells,
+    render_responsive_shell, thin_meter_spans, truncate_project_line, wrap_cells,
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use ratatui::Frame;
@@ -42,10 +42,8 @@ const MAX_TOP_BAND_ROWS: u16 = 16;
 const MIN_BOTTOM_SECTION_ROWS: u16 = 10;
 /// Blank gutter between Accounts and Recent sessions columns.
 const BOTTOM_GUTTER: u16 = 4;
-/// Width of the eighth-block quota meter in compact Launch quota summary.
+/// Width of the quota meter in compact Launch quota summary.
 const COMPACT_QUOTA_METER_WIDTH: usize = 10;
-/// Eighth-block fill characters for sub-cell progress bars.
-const EIGHTH_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /// Everything one frame of Launch / Menu / Help is drawn from.
 pub(in crate::tui) struct HomeFrame<'a> {
@@ -439,10 +437,12 @@ impl HomeFrame<'_> {
             } else {
                 ThemeRole::Healthy
             };
-            spans.extend(meter_spans(
+            spans.extend(thin_meter_spans(
                 COMPACT_QUOTA_METER_WIDTH,
                 pct.value(),
                 role,
+                ThemeRole::Supporting,
+                false,
                 self.theme,
             ));
             spans.push(Span::styled(
@@ -702,7 +702,14 @@ impl HomeFrame<'_> {
             } else {
                 ThemeRole::Healthy
             };
-            spans.extend(meter_spans(cols.meter_w, pct.value(), bar_role, self.theme));
+            spans.extend(thin_meter_spans(
+                cols.meter_w,
+                pct.value(),
+                bar_role,
+                ThemeRole::Supporting,
+                false,
+                self.theme,
+            ));
             *cursor += cols.meter_w;
             let tilde = if stale { "~" } else { " " };
             let pct_str = format!(" {tilde}{:>3}%", pct.value());
@@ -1230,28 +1237,6 @@ fn state_display(
             }
         }
     }
-}
-
-fn meter_spans(width: usize, pct: u8, role: ThemeRole, theme: &Theme) -> Vec<Span<'static>> {
-    let clamped = usize::from(pct.min(100));
-    let eighths = (clamped * width * 8 + 50) / 100;
-    let full = (eighths / 8).min(width);
-    let partial = if full < width { eighths % 8 } else { 0 };
-    let mut filled = "█".repeat(full);
-    let mut used = full;
-    if partial > 0 {
-        filled.push(EIGHTH_BLOCKS[partial]);
-        used += 1;
-    }
-    let empty = "─".repeat(width.saturating_sub(used));
-    let mut spans = Vec::with_capacity(2);
-    if !filled.is_empty() {
-        spans.push(Span::styled(filled, theme.role(role)));
-    }
-    if !empty.is_empty() {
-        spans.push(Span::styled(empty, theme.role(ThemeRole::Supporting)));
-    }
-    spans
 }
 
 fn format_reset_time(resets_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {

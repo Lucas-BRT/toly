@@ -1696,7 +1696,9 @@ fn unknown_and_stale_differ_in_monochrome() {
             .position(|row| row.trim_start().starts_with("> codex-new"))
             .expect("unknown row");
         assert!(
-            rows[unknown_idx].contains("Unknown") && !rows[unknown_idx].contains('█'),
+            rows[unknown_idx].contains("Unknown")
+                && !rows[unknown_idx].contains('━')
+                && !rows[unknown_idx].contains('╸'),
             "unknown row must not show a meter at {viewport}:\n{}",
             rows[unknown_idx]
         );

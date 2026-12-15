@@ -276,42 +276,6 @@ where
     }
 }
 
-/// Renders an eighth-block horizontal meter (`█████▊────`) matching the prototype's `drawMeter`.
-pub(super) fn meter_spans(
-    width: usize,
-    pct: u8,
-    fill_role: ThemeRole,
-    selected: bool,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    const EIGHTHS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
-    let clamped = usize::from(pct.min(100));
-    let total_eighths = (clamped * width * 8 + 50) / 100;
-    let full = (total_eighths / 8).min(width);
-    let rem = total_eighths % 8;
-    let mut filled = "█".repeat(full);
-    let mut filled_cells = full;
-    if rem > 0 && filled_cells < width {
-        filled.push_str(EIGHTHS[rem]);
-        filled_cells += 1;
-    }
-    let empty = "─".repeat(width.saturating_sub(filled_cells));
-    if selected {
-        return vec![Span::styled(
-            format!("{filled}{empty}"),
-            theme.role(ThemeRole::Selection),
-        )];
-    }
-    let mut spans = Vec::new();
-    if !filled.is_empty() {
-        spans.push(Span::styled(filled, theme.role(fill_role)));
-    }
-    if !empty.is_empty() {
-        spans.push(Span::styled(empty, theme.role(ThemeRole::Supporting)));
-    }
-    spans
-}
-
 /// Formats `resets_at` as a local wall-clock time (`Today HH:MM`, `Fri 12:00`, or `Jan 25 12:00`).
 #[allow(dead_code)]
 pub(super) fn format_local_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {

@@ -6,7 +6,7 @@ use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FRAMED_ROWS, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands,
     TWO_TRACK_MIN_WIDTH, TrackOrder, action_line, display_width, fit_cells, fit_right, framed,
-    group_gap, render_responsive_shell, stage, wrap_cells,
+    group_gap, render_responsive_shell, stage, thin_meter_spans, wrap_cells,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use ratatui::Frame;
@@ -22,8 +22,6 @@ use toly_mascot::{
 
 /// Time the ball takes to roll one column away during the handoff.
 const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
-/// Eighth-block characters for sub-cell progress bars.
-const EIGHTH_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /// Writes one line `row` rows below the top of `area`.
 fn put(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>, align: Alignment) {
@@ -435,23 +433,14 @@ impl SummaryFrame<'_> {
             } else {
                 ThemeRole::Healthy
             };
-            let clamped = usize::from(pct.value().min(100));
-            let eighths = (clamped * meter_w * 8 + 50) / 100;
-            let full = (eighths / 8).min(meter_w);
-            let partial = if full < meter_w { eighths % 8 } else { 0 };
-            let mut filled = "█".repeat(full);
-            let mut used = full;
-            if partial > 0 {
-                filled.push(EIGHTH_BLOCKS[partial]);
-                used += 1;
-            }
-            let empty = "─".repeat(meter_w.saturating_sub(used));
-            if !filled.is_empty() {
-                spans.push(Span::styled(filled, self.theme.role(role)));
-            }
-            if !empty.is_empty() {
-                spans.push(Span::styled(empty, self.theme.role(ThemeRole::Supporting)));
-            }
+            spans.extend(thin_meter_spans(
+                meter_w,
+                pct.value(),
+                role,
+                ThemeRole::Supporting,
+                false,
+                self.theme,
+            ));
             let tilde = if stale { "~" } else { "" };
             let pct_txt = format!(" {tilde}{}%", pct.value());
             spans.push(Span::styled(

@@ -19,8 +19,9 @@ pub(super) use shell::{
 #[allow(unused_imports)]
 pub(super) use text::{
     AccountTableCols, SELECTION_PREFIX, TABLE_AGE_MIN_WIDTH, TABLE_RESET_MIN_WIDTH,
-    UNSELECTED_PREFIX, action_line, action_prefix, clip_line_cells, display_width, fit_cells,
-    fit_path_cells, fit_right, group_gap, wrap_cells, wrap_prose,
+    THIN_METER_TRACK, UNSELECTED_PREFIX, action_line, action_prefix, clip_line_cells,
+    display_width, fit_cells, fit_path_cells, fit_right, group_gap, thin_meter_segments,
+    thin_meter_spans, wrap_cells, wrap_prose,
 };
 
 use super::theme::Theme;

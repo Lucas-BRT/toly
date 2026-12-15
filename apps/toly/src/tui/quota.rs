@@ -2,6 +2,7 @@
 
 use super::accounts::AccountState;
 use super::theme::{Theme, ThemeRole};
+use super::view::{THIN_METER_TRACK, thin_meter_segments, thin_meter_spans};
 use super::{QUOTA_BAR_WIDTH, QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use crate::render::format_countdown;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -115,14 +116,9 @@ pub(super) fn quota_line(
     blocked: bool,
     theme: &Theme,
 ) -> Line<'static> {
-    let (bar, mut style, label) = bar_of(remaining, theme);
-    if blocked {
-        style = theme.danger();
-    }
-    Line::from(vec![
-        Span::styled(format!("{bar} {label:<12}"), style),
-        Span::raw(name.to_owned()),
-    ])
+    let mut spans = bar_spans(remaining, blocked, theme);
+    spans.push(Span::raw(name.to_owned()));
+    Line::from(spans)
 }
 
 /// What is left in `bucket` and in the account as a whole, window by window; `None` when
@@ -304,48 +300,64 @@ fn window_line(
         Some(at) => format!("resets in {}", span(at.signed_duration_since(now))),
         None => String::new(),
     };
-    let (bar, mut style, label) = bar_of(remaining, theme);
-    if window.is_exhausted_at(now) {
-        style = theme.danger();
-    }
-    Line::from(vec![
-        Span::raw(format!("{name:<NAME_WIDTH$} ")),
-        Span::styled(format!("{bar} {label:<12}"), style),
-        Span::raw(reset),
-    ])
+    let mut spans = Vec::with_capacity(4);
+    spans.push(Span::raw(format!("{name:<NAME_WIDTH$} ")));
+    spans.extend(bar_spans(remaining, window.is_exhausted_at(now), theme));
+    spans.push(Span::raw(reset));
+    Line::from(spans)
 }
 
 fn quota_bar(pct: u8, width: usize) -> String {
-    let filled = usize::from(pct) * width / usize::from(toly_core::MAX_REMAINING_PERCENT);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+    let (filled, empty) = thin_meter_segments(pct, width);
+    format!("{filled}{empty}")
 }
 
 /// The bar, colour and words for what is left.
-fn bar_of(
+fn bar_spans(
     remaining: Option<toly_core::RemainingPercent>,
+    force_danger: bool,
     theme: &Theme,
-) -> (String, Style, String) {
-    remaining.map_or_else(
-        || {
-            (
-                "░".repeat(QUOTA_BAR_WIDTH),
-                theme.muted(),
-                "unknown".to_owned(),
-            )
-        },
-        |value| {
-            let pct = value.value();
-            let bar = quota_bar(pct, QUOTA_BAR_WIDTH);
-            let style = if pct < QUOTA_CRITICAL_PERCENT {
-                theme.danger()
-            } else if pct < QUOTA_LOW_PERCENT {
-                theme.warn()
+) -> Vec<Span<'static>> {
+    match remaining {
+        None => {
+            let role = if force_danger {
+                ThemeRole::Failure
             } else {
-                theme.leaf()
+                ThemeRole::Supporting
             };
-            (bar, style, format!("{value} left"))
-        },
-    )
+            vec![Span::styled(
+                format!(
+                    "{} {:<12}",
+                    THIN_METER_TRACK.repeat(QUOTA_BAR_WIDTH),
+                    "unknown"
+                ),
+                theme.role(role),
+            )]
+        }
+        Some(value) => {
+            let pct = value.value();
+            let role = if force_danger || pct < QUOTA_CRITICAL_PERCENT {
+                ThemeRole::Failure
+            } else if pct < QUOTA_LOW_PERCENT {
+                ThemeRole::Attention
+            } else {
+                ThemeRole::Healthy
+            };
+            let mut spans = thin_meter_spans(
+                QUOTA_BAR_WIDTH,
+                pct,
+                role,
+                ThemeRole::Supporting,
+                false,
+                theme,
+            );
+            spans.push(Span::styled(
+                format!(" {:<12}", format!("{value} left")),
+                theme.role(role),
+            ));
+            spans
+        }
+    }
 }
 
 /// Compact 5-cell ASCII track width for quota meters (`[###..]`).
@@ -730,7 +742,7 @@ mod tests {
         let summary = all_buckets_left(&status, now).expect("summary");
         assert_eq!(
             summary,
-            "gemini week ░░░░░ 0% left | claude 5h █░░░░ 30% left | claude week ███░░ 65% left"
+            "gemini week ───── 0% left | claude 5h ━╸─── 30% left | claude week ━━━── 65% left"
         );
     }
 }

@@ -4,7 +4,7 @@ use super::edit::{EditForm, Field};
 use super::list::prototype_window_label;
 use super::modes::provider_display_name;
 use super::remove::{Choice, FolderSize, RemoveForm};
-use super::view::{AccountsFrame, format_prototype_reset, meter_spans, render_scrollable_lines};
+use super::view::{AccountsFrame, format_prototype_reset, render_scrollable_lines};
 use super::{AccountsData, AccountsEffect, AccountsState};
 use crate::tui::quota::{
     QuotaFreshness, QuotaReading, health_style, model_scopes, model_visible, quota_view_lines,
@@ -16,7 +16,7 @@ use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellLayout,
     ShellStatus, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line, clip_line_cells,
     display_width, fit_cells, fit_right, group_gap, plain_account_error, render_backdrop,
-    render_responsive_shell, wrap_cells,
+    render_responsive_shell, thin_meter_spans, wrap_cells,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -717,7 +717,14 @@ impl AccountsFrame<'_> {
                 } else {
                     ThemeRole::Healthy
                 };
-                spans.extend(meter_spans(n, pct, fill_role, false, self.theme));
+                spans.extend(thin_meter_spans(
+                    n,
+                    pct,
+                    fill_role,
+                    ThemeRole::Supporting,
+                    false,
+                    self.theme,
+                ));
                 let pct_str = if stale {
                     format!(" ~{pct}%")
                 } else {

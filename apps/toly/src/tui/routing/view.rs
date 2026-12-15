@@ -9,7 +9,7 @@ use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
     TrackOrder, UNSELECTED_PREFIX, action_prefix, choice_line, clip_line_cells, display_width,
     fit_cells, fit_right, group_gap, locked_options_line, locked_selector_text,
-    render_responsive_shell, scroll_offset, wrap_prose,
+    render_responsive_shell, scroll_offset, thin_meter_spans, wrap_prose,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -37,8 +37,6 @@ const MAX_INLINE_OPTIONS: usize = 6;
 const VERTICAL_OPTIONS_WINDOW: usize = 5;
 /// Width of the key column in the Help view.
 const HELP_KEY_COL_WIDTH: usize = 16;
-/// Eighth-block fractional meter glyphs (`1/8` through `7/8`).
-const PARTIAL_BLOCKS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 /// Local shortcuts shown under "Here" in Help.
 const HERE_KEYS: &[(&str, &str)] = &[
@@ -411,15 +409,20 @@ impl RoutingFrame<'_> {
         ];
         if let Some(pct) = pct_opt {
             let meter_cells = usize::from(meter_area.width);
-            let (filled_str, empty_str) = meter_segments(pct, meter_cells);
             let meter_role = if pct == 0 || !entry.available {
                 ThemeRole::Attention
             } else {
                 ThemeRole::Healthy
             };
             let pct_text = fit_right(&format!("{pct}%"), usize::from(pct_area.width));
-            spans.push(Span::styled(filled_str, self.theme.role(meter_role)));
-            spans.push(Span::styled(empty_str, self.theme.line()));
+            spans.extend(thin_meter_spans(
+                meter_cells,
+                pct,
+                meter_role,
+                ThemeRole::Boundary,
+                false,
+                self.theme,
+            ));
             spans.push(Span::styled(pct_text, self.theme.ink()));
         } else {
             let right_w = usize::from(meter_area.width + pct_area.width);
@@ -887,19 +890,4 @@ fn classify_queue_entry(entry: &QueueEntry) -> (&'static str, ThemeRole, Option<
     } else {
         ("○", ThemeRole::Supporting, None, clean.to_owned())
     }
-}
-
-/// Builds a 10-cell horizontal quota meter (`filled`, `empty`) matching the prototype's eighth-block style.
-fn meter_segments(pct: u8, width: usize) -> (String, String) {
-    let clamped = usize::from(pct.min(100));
-    let eighths = (clamped * width * 8 + 50) / 100;
-    let full = (eighths / 8).min(width);
-    let rem = if full < width { eighths % 8 } else { 0 };
-    let partial = PARTIAL_BLOCKS[rem];
-    let filled_cells = full + usize::from(!partial.is_empty());
-    let empty_cells = width.saturating_sub(filled_cells);
-    (
-        format!("{}{}", "█".repeat(full), partial),
-        "─".repeat(empty_cells),
-    )
 }

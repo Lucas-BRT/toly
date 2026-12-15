@@ -1,7 +1,7 @@
 //! Accounts comparison table and Filters and sort sheet.
 
 use super::modes::{provider_display_name, provider_short_name};
-use super::view::{AccountsFrame, fit_with_pad, format_prototype_reset, meter_spans};
+use super::view::{AccountsFrame, fit_with_pad, format_prototype_reset};
 use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMode, SortMode};
 use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_style};
 use crate::tui::theme::ThemeRole;
@@ -9,7 +9,7 @@ use crate::tui::view::{
     AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout,
     ShellStatus, SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, fit_cells,
     fit_right, group_gap, plain_account_error, render_backdrop, render_clipped_lines,
-    render_responsive_shell,
+    render_responsive_shell, thin_meter_spans,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -654,7 +654,14 @@ impl AccountsFrame<'_> {
                 format!(" {right5:<rem$}", rem = suffix_w.saturating_sub(1))
             };
             let fill_role = meter_role_for_percent(pct, row.stale);
-            let mut spans = meter_spans(cols.meter_w, pct, fill_role, selected, self.theme);
+            let mut spans = thin_meter_spans(
+                cols.meter_w,
+                pct,
+                fill_role,
+                ThemeRole::Supporting,
+                selected,
+                self.theme,
+            );
             let text_style = if selected {
                 self.theme.role(ThemeRole::Selection)
             } else {
