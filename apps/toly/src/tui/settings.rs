@@ -1281,12 +1281,19 @@ const fn metric_plain_name(metric: TelemetryMetric) -> &'static str {
     }
 }
 
+/// Ordered telemetry style options offered in Settings.
+const TELEMETRY_STYLE_CHOICES: [StatuslineTelemetryStyle; 4] = [
+    StatuslineTelemetryStyle::Inherit,
+    StatuslineTelemetryStyle::Percent,
+    StatuslineTelemetryStyle::Blocks,
+    StatuslineTelemetryStyle::Compact,
+];
+
 /// Plain-language label for a [`StatuslineTelemetryStyle`] (`default` instead of `inherit`).
 const fn telemetry_style_label(style: StatuslineTelemetryStyle) -> &'static str {
     match style {
         StatuslineTelemetryStyle::Inherit => "default",
         StatuslineTelemetryStyle::Percent => "percent",
-        StatuslineTelemetryStyle::Ascii => "ascii",
         StatuslineTelemetryStyle::Blocks => "blocks",
         StatuslineTelemetryStyle::Compact => "compact",
     }
@@ -1314,7 +1321,6 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         Setting::StatuslineStyle => choice_list(
             &[
                 StatuslineStyle::Percent,
-                StatuslineStyle::Ascii,
                 StatuslineStyle::Blocks,
                 StatuslineStyle::Compact,
             ],
@@ -1348,22 +1354,16 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.statusline.telemetry_detail,
             PreferenceChange::StatuslineTelemetryDetail,
         ),
-        Setting::StatuslineTelemetryStyle => [
-            StatuslineTelemetryStyle::Inherit,
-            StatuslineTelemetryStyle::Percent,
-            StatuslineTelemetryStyle::Ascii,
-            StatuslineTelemetryStyle::Blocks,
-            StatuslineTelemetryStyle::Compact,
-        ]
-        .into_iter()
-        .map(|value| {
-            (
-                telemetry_style_label(value).to_owned(),
-                PreferenceChange::StatuslineTelemetryStyle(value),
-                value == now.statusline.telemetry_style,
-            )
-        })
-        .collect(),
+        Setting::StatuslineTelemetryStyle => TELEMETRY_STYLE_CHOICES
+            .into_iter()
+            .map(|value| {
+                (
+                    telemetry_style_label(value).to_owned(),
+                    PreferenceChange::StatuslineTelemetryStyle(value),
+                    value == now.statusline.telemetry_style,
+                )
+            })
+            .collect(),
         Setting::StatuslineCompactDiagnostics => switch(
             now.statusline.show_compact_diagnostics,
             PreferenceChange::StatuslineCompactDiagnostics,
@@ -1409,22 +1409,16 @@ pub(super) fn statusline_metric_style_choices(
     now: &Preferences,
 ) -> Vec<Choice> {
     let current = now.statusline.telemetry_metrics.get(metric).style;
-    [
-        StatuslineTelemetryStyle::Inherit,
-        StatuslineTelemetryStyle::Percent,
-        StatuslineTelemetryStyle::Ascii,
-        StatuslineTelemetryStyle::Blocks,
-        StatuslineTelemetryStyle::Compact,
-    ]
-    .into_iter()
-    .map(|value| {
-        (
-            telemetry_style_label(value).to_owned(),
-            PreferenceChange::StatuslineMetricStyle(metric, value),
-            value == current,
-        )
-    })
-    .collect()
+    TELEMETRY_STYLE_CHOICES
+        .into_iter()
+        .map(|value| {
+            (
+                telemetry_style_label(value).to_owned(),
+                PreferenceChange::StatuslineMetricStyle(metric, value),
+                value == current,
+            )
+        })
+        .collect()
 }
 
 /// Choices of the autocompact tab.

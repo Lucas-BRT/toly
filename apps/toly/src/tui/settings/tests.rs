@@ -310,7 +310,7 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     PreferenceChange::Interval(ProviderKind::Codex, RefreshInterval::OFF).apply(&mut config);
     assert_eq!(config.refresh.interval(ProviderKind::Codex), None);
     PreferenceChange::StatuslineDirection(StatuslineDirection::Used).apply(&mut config);
-    PreferenceChange::StatuslineStyle(StatuslineStyle::Ascii).apply(&mut config);
+    PreferenceChange::StatuslineStyle(StatuslineStyle::Blocks).apply(&mut config);
     PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
     PreferenceChange::StatuslineShowReset(true).apply(&mut config);
     PreferenceChange::StatuslineTelemetry(true).apply(&mut config);
@@ -323,11 +323,48 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     assert!(effective.show_compact_diagnostics);
     assert!(effective.show_compact_savings);
     assert!(effective.show_compact_break_even);
-    assert_eq!(effective.style, StatuslineStyle::Ascii);
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
     assert_eq!(effective.color, StatuslineColor::Theme);
     assert!(effective.show_reset);
     assert!(effective.show_telemetry);
     assert!(!effective.providers.codex);
+}
+
+#[test]
+fn statusline_style_choices_omit_ascii() {
+    let prefs = Preferences::of(&AppConfig::default());
+
+    let format_labels: Vec<String> = statusline_choices(Setting::StatuslineStyle, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(format_labels, ["percent", "blocks", "compact"]);
+
+    let summary_labels: Vec<String> = statusline_choices(Setting::StatuslineTelemetryStyle, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(summary_labels, ["default", "percent", "blocks", "compact"]);
+
+    let metric_labels: Vec<String> = statusline_metric_style_choices(TelemetryMetric::Hit, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(metric_labels, ["default", "percent", "blocks", "compact"]);
+
+    let mut state = opened();
+    go_tab(&mut state, Tab::Statusline);
+    // Move to Format (row 3: Bridge -> For -> Count -> Format).
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let rendered = screen(&state);
+    assert!(
+        rendered.contains("[percent], blocks, compact"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("ascii"), "{rendered}");
 }
 
 #[test]
