@@ -27,7 +27,7 @@ const KEYS: &[(&str, &str)] = &[
     ("→ / enter", "focus detail pane"),
     ("← / esc", "back to findings, or focus top tabs"),
     ("J K, PgUp/Dn", "scroll detail pane"),
-    ("tab", "switch focus between findings and detail"),
+    ("Tab", "switch section"),
     ("Home / End", "first or last finding / top or bottom"),
     ("r", "check again"),
     ("/", "command palette"),
@@ -49,34 +49,13 @@ const fn tag(level: CheckLevel) -> &'static str {
     }
 }
 
-/// How many of `findings` there are of each level, in words.
-fn summary(findings: &[CheckItem]) -> String {
-    let count = |level| findings.iter().filter(|f| f.level == level).count();
-    let plural = |number: usize, noun: &str| {
-        let s = if number == 1 { "" } else { "s" };
-        format!("{number} {noun}{s}")
-    };
-    format!(
-        "{}, {}, {} ok",
-        plural(count(CheckLevel::Error), "error"),
-        plural(count(CheckLevel::Warn), "warning"),
-        count(CheckLevel::Ok)
-    )
-}
-
 impl DoctorFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let block = panel(" Doctor ".to_owned(), true, self.theme).border_style(self.theme.line());
+        let block = panel(String::new(), true, self.theme).border_style(self.theme.line());
         let inner = render_tab_bar(frame, block.inner(area), MainTab::Doctor, self.theme);
         frame.render_widget(block, area);
-        let [head, _, list, detail, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(DETAIL_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
+        let [body, bottom] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
         let padded = |area: Rect| {
             Rect::new(
                 area.x + 2,
@@ -86,22 +65,21 @@ impl DoctorFrame<'_> {
             )
         };
         let findings = self.state.findings.as_deref();
-        let title = findings.map_or_else(
-            || "Checking...".to_owned(),
-            |items| match self.state.updated_at {
-                Some(at) => format!(
-                    "{} · {}",
-                    summary(items),
-                    format_updated_ago(at, self.state.refreshing)
-                ),
-                None => summary(items),
-            },
-        );
-        frame.render_widget(
-            Paragraph::new(Line::styled(title, self.theme.heading())),
-            padded(head),
-        );
         if let Some(findings) = findings {
+            let (list, detail) = if body.width >= 100 {
+                let [list, _, detail] = Layout::horizontal([
+                    Constraint::Percentage(48),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
+                ])
+                .areas(body);
+                (list, detail)
+            } else {
+                let [list, detail] =
+                    Layout::vertical([Constraint::Min(0), Constraint::Length(DETAIL_ROWS)])
+                        .areas(body);
+                (list, detail)
+            };
             let list_area = padded(list);
             let rows = usize::from(list_area.height).max(1);
             let width = usize::from(list_area.width);
@@ -112,20 +90,11 @@ impl DoctorFrame<'_> {
         }
         let keys: &[(&str, &str)] = match self.state.focus {
             DoctorFocus::List => &[
-                ("↑↓", "select"),
-                ("J/K", "scroll detail"),
-                ("tab", "pane"),
-                ("r", "check"),
-                ("?", "help"),
-                ("esc", "back"),
+                ("Enter", "Read finding"),
+                ("Tab", "Section"),
+                ("r", "Recheck"),
             ],
-            DoctorFocus::Detail => &[
-                ("↑↓", "scroll detail"),
-                ("tab", "list"),
-                ("r", "check"),
-                ("?", "help"),
-                ("esc", "back"),
-            ],
+            DoctorFocus::Detail => &[("↑↓", "Scroll"), ("Tab", "Section"), ("r", "Recheck")],
         };
         render_footer(frame, bottom, keys, self.theme);
         if self.state.help {
@@ -143,13 +112,39 @@ impl DoctorFrame<'_> {
 
     /// The findings around the selected one, as many as `rows` hold.
     fn lines(&self, findings: &[CheckItem], rows: usize, width: usize) -> Vec<Line<'static>> {
-        let first = self.state.line.saturating_sub(rows - 1);
-        findings
+        let passed = findings
             .iter()
+            .filter(|finding| finding.level == CheckLevel::Ok)
+            .count();
+        let passed_start = findings
+            .iter()
+            .position(|finding| finding.level == CheckLevel::Ok);
+        let mut entries: Vec<(usize, Option<&CheckItem>)> = Vec::new();
+        for (at, finding) in findings.iter().enumerate() {
+            if Some(at) == passed_start {
+                entries.push((at, None));
+            }
+            if finding.level != CheckLevel::Ok || self.state.passed_expanded {
+                entries.push((at, Some(finding)));
+            }
+        }
+        let selected_pos = entries
+            .iter()
+            .position(|(at, _)| *at == self.state.line)
+            .unwrap_or(0);
+        let first = selected_pos.saturating_sub(rows.saturating_sub(1));
+        entries
+            .into_iter()
             .enumerate()
             .skip(first)
             .take(rows)
-            .map(|(at, finding)| {
+            .map(|(_, (at, finding))| {
+                if finding.is_none() {
+                    let marker = if at == self.state.line { "▾" } else { "▸" };
+                    let label = format!("{marker} ✓ {passed} checks passed");
+                    return choice_line(self.theme, at == self.state.line, &label);
+                }
+                let finding = finding.expect("ordinary finding");
                 let selected = at == self.state.line;
                 let subject = if finding.subject.chars().count() > SUBJECT_WIDTH {
                     let mut clipped: String = finding
@@ -187,13 +182,23 @@ impl DoctorFrame<'_> {
     fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, finding: &CheckItem) {
         let [rule, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        let mut lines = vec![Line::from(vec![
+        let mut lines = Vec::new();
+        if let Some(updated_at) = self.state.updated_at {
+            lines.push(Line::styled(
+                format!(
+                    "Checked {}",
+                    format_updated_ago(updated_at, self.state.refreshing)
+                ),
+                self.theme.muted(),
+            ));
+        }
+        lines.push(Line::from(vec![
             Span::styled(
                 format!("{} ", tag(finding.level)),
                 self.style_of(finding.level),
             ),
             Span::styled(finding.subject.clone(), self.theme.heading()),
-        ])];
+        ]));
         for part in finding.message.split('\n') {
             lines.push(Line::raw(part.to_owned()));
         }

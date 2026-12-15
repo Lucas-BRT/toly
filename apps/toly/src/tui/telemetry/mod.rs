@@ -142,11 +142,6 @@ impl CostKind {
             Self::Unavailable => None,
         }
     }
-
-    #[must_use]
-    pub(in crate::tui::telemetry) const fn is_estimate(self) -> bool {
-        matches!(self, Self::Estimate(_))
-    }
 }
 
 /// Active view mode of the Usage screen.
@@ -291,6 +286,17 @@ impl TelemetryState {
 
     pub(in crate::tui) const fn in_controls(&self) -> bool {
         matches!(self.view, UsageView::Controls { .. })
+    }
+
+    /// Whether the Usage overview is active, where Right enters the selected detail column.
+    pub(in crate::tui) const fn in_overview(&self) -> bool {
+        matches!(self.view, UsageView::Overview)
+    }
+
+    /// Whether the selected Usage row is open in its detail section.
+    #[cfg(test)]
+    pub(in crate::tui) const fn in_detail(&self) -> bool {
+        matches!(self.view, UsageView::Detail { .. })
     }
 
     pub(in crate::tui) fn set_refreshing(&mut self, refreshing: bool) {
@@ -563,9 +569,11 @@ impl TelemetryState {
 
         let report =
             store_ref.summarize_window_local(self.group_by, None, range, &self.autocompact);
-        let prev_report = prev_range.map(|prev| {
-            store_ref.summarize_window_local(self.group_by, None, Some(prev), &self.autocompact)
-        });
+        let prev_report = prev_range
+            .map(|prev| {
+                store_ref.summarize_window_local(self.group_by, None, Some(prev), &self.autocompact)
+            })
+            .filter(|report| !report.groups.is_empty());
         let daily_series =
             store_ref.summarize_window_local(TelemetryGroupBy::Day, None, range, &self.autocompact);
 
@@ -857,8 +865,8 @@ impl TelemetryState {
     fn handle_overview_key(&mut self, code: KeyCode) -> TelemetryEffect {
         let now = self.active_now();
         let group_len = self.prepared_overview(now).report.groups.len();
-        // Actionable rows: `0..group_len` for groups, plus `group_len` for "Period and grouping".
-        let last_row = group_len;
+        // Focus stays on groups; `f` opens period and grouping controls.
+        let last_row = group_len.saturating_sub(1);
         match code {
             KeyCode::Char('?') => {
                 self.help = true;
@@ -912,8 +920,6 @@ impl TelemetryState {
                     self.selected_key = Some(key.clone());
                     self.view = UsageView::Detail { key, scroll: 0 };
                     self.prepare_for(now);
-                } else {
-                    self.open_controls();
                 }
             }
             _ => {}

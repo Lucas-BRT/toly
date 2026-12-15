@@ -5,6 +5,7 @@ use crate::cli::Cli;
 use crate::commands::Command;
 use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
 use crate::tui::snapshots::assert_snapshot;
+use crate::tui::testing::{RenderedFrame, Viewport};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, Utc};
@@ -333,7 +334,6 @@ fn footer_enter_hints_match_each_focused_field() {
         (Field::Arguments, "next"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
-        (Field::Cancel, "cancel"),
     ];
     for (field, want) in expected {
         state.focus = field;
@@ -353,10 +353,14 @@ fn presentation_clarifies_quota_group_cached_choice_and_policy() {
     let mut state = fixture.open();
     fixture.choose(&mut state, Field::Policy, 1);
     let drawn = draw_options(&state, &Ok(plan()));
-    for expected in ["WILL RUN", "WHY", "most-quota", "COMMAND"] {
+    assert!(drawn.contains("most-quota"), "{drawn}");
+    assert!(!drawn.contains("WILL RUN"), "{drawn}");
+    fixture.press(&mut state, KeyCode::Char('w'));
+    let explained = draw_options(&state, &Ok(plan()));
+    for expected in ["WILL RUN", "WHY", "COMMAND"] {
         assert!(
-            drawn.contains(expected),
-            "missing `{expected}` in:\n{drawn}"
+            explained.contains(expected),
+            "missing `{expected}` in:\n{explained}"
         );
     }
 }
@@ -431,7 +435,7 @@ fn enter_launches_only_from_its_button() {
         }
     }
     assert!(effects.iter().all(|effect| *effect == OptionsEffect::None));
-    for expected in [OptionsEffect::Launch, OptionsEffect::Back] {
+    for expected in [OptionsEffect::Launch, OptionsEffect::Launch] {
         assert_eq!(fixture.press(&mut state, KeyCode::Enter), expected);
         fixture.press(&mut state, KeyCode::Right);
     }
@@ -496,7 +500,7 @@ fn draw_options(state: &OptionsState, plan: &Result<RunPlan, String>) -> String 
             data: fixture.data(),
             theme,
             plan,
-            default_policy: "most-quota (project)",
+            default_policy: "most-quota",
             now: now(),
         }
         .render(frame);
@@ -567,13 +571,13 @@ proptest::proptest! {
         let theme = Theme::default();
         let plan = Ok(plan());
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Run options"], |frame| {
+        assert_frame_invariants(w, h, &[" on "], |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),
                 theme: &theme,
                 plan: &plan,
-                default_policy: "most-quota (project)",
+                default_policy: "most-quota",
                 now: now(),
             }
             .render(frame);
@@ -586,8 +590,51 @@ fn the_options_show_who_would_run_and_the_same_command() {
     let fixture = Fixture::new();
     let mut state = fixture.open();
     fixture.type_arguments(&mut state, "--resume");
+    fixture.press(&mut state, KeyCode::Char('w'));
 
     assert_snapshot("run-options", &draw_options(&state, &Ok(plan())));
+}
+
+#[test]
+fn run_options_match_the_prototype_at_each_tier() {
+    let fixture = Fixture::new();
+    let state = fixture.open();
+    for (viewport, name) in [
+        (Viewport::COMPACT, "run-options-80x24"),
+        (Viewport::LAPTOP, "run-options-120x40"),
+        (Viewport::FULL_SCREEN, "run-options-200x55"),
+    ] {
+        let theme = Theme::default();
+        let plan = Ok(plan());
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            OptionsFrame {
+                state: &state,
+                data: fixture.data(),
+                theme: &theme,
+                plan: &plan,
+                default_policy: "most-quota",
+                now: now(),
+            }
+            .render(frame);
+        });
+        assert_snapshot(name, &frame.text());
+        let text = frame.single_spaced_text();
+        assert!(text.contains(" on "), "{text}");
+        assert!(!text.contains("Cancel"), "{text}");
+        assert!(!text.contains("Why and command"), "{text}");
+    }
+}
+
+#[test]
+fn w_reveals_the_run_explanation_without_adding_a_footer_hint() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(state.show_why);
+    let text = draw_options(&state, &Ok(plan()));
+    assert!(text.contains("COMMAND"), "{text}");
+    assert!(!text.contains("Why and command"), "{text}");
+    assert!(!text.contains(" w "), "{text}");
 }
 
 #[test]
@@ -630,6 +677,7 @@ fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
     fixture.statuses[0].last_probe_error = Some(ProbeFailure::authentication("login expired"));
     let mut state = fixture.open();
     let raw = "claude-work (claude:default): login required (toly login claude-work); inspect with `toly ls claude`".to_owned();
+    fixture.press(&mut state, KeyCode::Char('w'));
     let drawn = draw_options(&state, &Err(raw));
     assert!(drawn.contains("! claude-work needs login"), "{drawn}");
     assert!(drawn.contains("Fix: l log in"), "{drawn}");

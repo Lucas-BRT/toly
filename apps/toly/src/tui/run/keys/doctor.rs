@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 /// Local key binding descriptions owned by Doctor.
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Read finding"),
+    ActionHint::new("Tab", "Section"),
     ActionHint::new("r", "Recheck"),
     ActionHint::new("?", "Help"),
 ];
@@ -32,8 +33,11 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
         return vec![ActionHint::new("Esc", "Close")];
     }
     ordered_browse_hints(
-        ActionHint::new("Enter", "Read"),
-        &[ActionHint::new("r", "Recheck")],
+        ActionHint::new("Enter", "Read finding"),
+        &[
+            ActionHint::new("Tab", "Section"),
+            ActionHint::new("r", "Recheck"),
+        ],
         !interface.visits.is_at_root(),
         true,
     )

@@ -14,10 +14,10 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use toly_core::StatusLookup;
+use toly_core::{ProviderKind, StatusLookup};
 
 /// Width of field labels in the left column.
-const LABEL_WIDTH: usize = 9;
+const LABEL_WIDTH: usize = 31;
 /// Rows reserved for the bottom rule and footer.
 const BOTTOM_ROWS: u16 = 2;
 /// Minimum padded inner width to show the two-column layout side-by-side (fits 80x24).
@@ -25,13 +25,23 @@ const TWO_COL_MIN_WIDTH: u16 = 72;
 /// Maximum skipped accounts shown in the live preview.
 const MAX_PREVIEW_SKIPPED: usize = 5;
 
+const fn agent_name(agent: ProviderKind) -> &'static str {
+    match agent {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "GitHub Copilot",
+        ProviderKind::Opencode => "OpenCode",
+    }
+}
+
 /// Help entries for the run options screen.
 const OPTIONS_KEYS: &[(&str, &str)] = &[
     ("1-6", "jump to a top tab"),
     ("↑↓ / tab", "move between fields"),
     ("space / enter", "toggle probe or lock selector"),
     ("←→ (locked)", "cycle options; enter saves, esc restores"),
-    ("←→ (buttons)", "choose Launch/Cancel, or move text cursor"),
+    ("w", "show why and command"),
     ("L", "log in to target account when not ready"),
     ("ctrl+u / ctrl+w", "clear arguments / delete word"),
     ("Home / End", "jump cursor in arguments"),
@@ -77,7 +87,7 @@ impl OptionsFrame<'_> {
                 .map_or_else(|| chip("default"), |model| chip(model.as_ref())),
             Field::Policy => state
                 .policy
-                .map_or_else(|| chip("default"), |policy| chip(policy.as_str())),
+                .map_or_else(|| chip(self.default_policy), |policy| chip(policy.as_str())),
             Field::Arguments => {
                 let room = arg_room.max(8);
                 let shown = state
@@ -87,9 +97,9 @@ impl OptionsFrame<'_> {
             }
             Field::RequireQuota => {
                 let mark = if state.require_quota { "[x]" } else { "[ ]" };
-                format!("{mark} probe live quota first")
+                mark.to_owned()
             }
-            Field::Launch | Field::Cancel => String::new(),
+            Field::Launch => String::new(),
         }
     }
 
@@ -98,13 +108,31 @@ impl OptionsFrame<'_> {
         let arg_room = width.saturating_sub(LABEL_WIDTH + 6);
         let fields = [
             (Field::Agent, "Agent"),
-            (Field::Target, "Account"),
+            (Field::Target, "Target"),
             (Field::Model, "Model"),
             (Field::Policy, "Policy"),
-            (Field::Arguments, "Args"),
-            (Field::RequireQuota, "Probe"),
+            (Field::Arguments, "Arguments"),
+            (Field::RequireQuota, "Require measured quota"),
         ];
-        let mut lines = vec![Line::styled("OPTIONS", theme.heading())];
+        let account = self
+            .plan
+            .as_ref()
+            .ok()
+            .map(|plan| plan.decision.selection.account.id.to_string())
+            .or_else(|| match &self.state.target {
+                Target::Account(id) => Some(id.to_string()),
+                _ => self
+                    .data
+                    .accounts
+                    .iter()
+                    .find(|account| account.provider == self.state.agent && account.enabled)
+                    .map(|account| account.id.to_string()),
+            })
+            .unwrap_or_else(|| "automatic".to_owned());
+        let mut lines = vec![Line::styled(
+            format!("{} on {account}", agent_name(self.state.agent)),
+            theme.heading(),
+        )];
         for (field, label) in fields {
             let focused = self.state.focus == field;
             let na = self.state.not_applicable(field).is_some();
@@ -126,30 +154,12 @@ impl OptionsFrame<'_> {
                 lines.push(locked_options_line(&refs, cursor, 3, width, theme));
             }
         }
-        if self.state.policy.is_none() && self.state.not_applicable(Field::Policy).is_none() {
-            lines.push(Line::styled(
-                format!("  default policy: {}", self.default_policy),
-                theme.muted(),
-            ));
-        }
         lines.push(Line::raw(""));
         let mut btn_spans = vec![Span::raw("  ")];
-        for (idx, (field, label)) in [(Field::Launch, "Launch"), (Field::Cancel, "Cancel")]
-            .into_iter()
-            .enumerate()
-        {
-            if idx > 0 {
-                btn_spans.push(Span::raw("   "));
-            }
-            let style = if self.state.focus == field {
-                theme.selected().add_modifier(Modifier::BOLD)
-            } else if field == Field::Launch {
-                theme.heading()
-            } else {
-                theme.ink()
-            };
-            btn_spans.push(Span::styled(format!("[ {label} ]"), style));
-        }
+        btn_spans.push(Span::styled(
+            format!("  Run {}", agent_name(self.state.agent)),
+            theme.accent().add_modifier(Modifier::BOLD),
+        ));
         lines.push(Line::from(btn_spans));
         if let Some(notice) = &self.state.notice {
             lines.push(Line::raw(""));
@@ -158,7 +168,11 @@ impl OptionsFrame<'_> {
         lines
     }
 
+    #[allow(clippy::too_many_lines)]
     fn preview_lines(&self) -> Vec<Line<'static>> {
+        if !self.state.show_why {
+            return Vec::new();
+        }
         let theme = self.theme;
         let mut lines = Vec::new();
         match self.plan {
@@ -216,11 +230,11 @@ impl OptionsFrame<'_> {
                     lines.push(Line::raw(""));
                     lines.push(Line::styled("SKIPPED", theme.heading()));
                     for skipped in decision.skipped.iter().take(MAX_PREVIEW_SKIPPED) {
-                        lines.push(Line::styled(format!("  · {skipped}"), theme.muted()));
+                        lines.push(Line::styled(format!("   {skipped}"), theme.muted()));
                     }
                     if decision.skipped.len() > MAX_PREVIEW_SKIPPED {
                         lines.push(Line::styled(
-                            format!("  · +{} more", decision.skipped.len() - MAX_PREVIEW_SKIPPED),
+                            format!("   +{} more", decision.skipped.len() - MAX_PREVIEW_SKIPPED),
                             theme.muted(),
                         ));
                     }
@@ -261,8 +275,7 @@ impl OptionsFrame<'_> {
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        let block =
-            panel(" Run options ".to_owned(), true, self.theme).border_style(self.theme.line());
+        let block = panel(String::new(), true, self.theme).border_style(self.theme.line());
         let inner = render_tab_bar(frame, block.inner(area), MainTab::Home, self.theme);
         frame.render_widget(block, area);
         let [body, bottom] =
@@ -273,7 +286,13 @@ impl OptionsFrame<'_> {
             body.width.saturating_sub(2),
             body.height,
         );
-        if padded.width >= TWO_COL_MIN_WIDTH {
+        if !self.state.show_why {
+            let left_lines = self.left_lines(usize::from(padded.width));
+            frame.render_widget(
+                Paragraph::new(left_lines).wrap(Wrap { trim: false }),
+                padded,
+            );
+        } else if padded.width >= TWO_COL_MIN_WIDTH {
             let [left, divider, right] = Layout::horizontal([
                 Constraint::Percentage(46),
                 Constraint::Length(1),

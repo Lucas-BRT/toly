@@ -619,7 +619,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 1. Open Usage screen via tab 4 and switch period to All.
     tui.send(b"4");
-    tui.wait_all(&["Toly / Usage", "Today", "By account", "Spend"]);
+    tui.wait_all(&["Today", "By account", "Spend"]);
     tui.send(b"ppp");
     tui.wait_all(&["All time", "claude-main"]);
 
@@ -630,23 +630,21 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     // 3. Resize PTY + vt100 parser to wide viewport (128x38), open details, and return.
     tui.resize(128, 38);
     tui.wait_screen("resized Usage overview at 128x38", |screen| {
-        screen.contains("Toly / Usage")
-            && !screen.contains("Toly / Usage /")
+        !screen.contains("Toly / Usage")
             && screen.contains("By day")
             && screen.contains("> 2026-11-30")
             && screen.contains("Enter Details")
     });
     tui.send(b"\r");
     tui.wait_all(&[
-        "Toly / Usage / 2026-11-30",
-        "day · 2026-11-30",
+        "2026-11-30",
+        "day 2026-11-30",
         "Spend (reported):",
         "Up/Down Scroll",
     ]);
     tui.send(b"\x1b");
     tui.wait_screen("Usage overview after Esc from detail", |screen| {
-        screen.contains("Toly / Usage")
-            && !screen.contains("Toly / Usage /")
+        !screen.contains("Toly / Usage")
             && screen.contains("> 2026-11-30")
             && screen.contains("Enter Details")
     });
@@ -654,24 +652,23 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     // 4. Jump to Home via `1`, verify re-entering Usage via `4` from Detail resets to Overview across 200x55 resize,
     //    then open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
-    tui.wait_all(&["Toly / Launch", "on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
     tui.send(b"4");
-    tui.wait_all(&["Toly / Usage", "By day", "> 2026-11-30"]);
+    tui.wait_all(&["By day", "> 2026-11-30"]);
     tui.send(b"\r");
-    tui.wait_all(&["Toly / Usage / 2026-11-30", "Up/Down Scroll"]);
+    tui.wait_all(&["2026-11-30", "Up/Down Scroll"]);
     tui.resize(200, 55);
-    tui.wait_all(&["Toly / Usage / 2026-11-30", "Spend (reported):"]);
+    tui.wait_all(&["2026-11-30", "Spend (reported):"]);
     tui.send(b"1");
-    tui.wait_all(&["Toly / Launch", "on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
     tui.send(b"4");
     tui.wait_screen("Usage overview after jumping away from detail", |screen| {
-        screen.contains("Toly / Usage")
-            && !screen.contains("Toly / Usage /")
+        !screen.contains("Toly / Usage")
             && screen.contains("> 2026-11-30")
             && screen.contains("Enter Details")
     });
     tui.send(b"1");
-    tui.wait_all(&["Toly / Launch", "on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
     tui.send(b"5");
     tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
     tui.send(b"jjj\r");
@@ -696,38 +693,22 @@ fn pty_vt100_dash_usage_empty_data_control_returns_to_launch_on_digit_one() {
     let Some(mut tui) = PtyDashHarness::spawn(&env, 80, 24) else {
         return;
     };
-    tui.wait_all(&["Toly / Launch", "on claude-main", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "Enter Run"]);
 
     // 1. Open empty Usage screen via tab 4.
     tui.send(b"4");
-    tui.wait_all(&[
-        "Toly / Usage",
-        "No telemetry recorded yet",
-        "> Period and grouping",
-    ]);
+    tui.wait_all(&["No telemetry recorded yet"]);
 
-    // 2. Enter on empty-data row opens Period and grouping controls, which capture `1`.
-    tui.send(b"\r");
-    tui.wait_all(&["Toly / Usage / Period and grouping", "Enter Apply"]);
-    tui.send(b"1");
-    tui.send(b"j");
-    tui.wait_screen("controls still active after digit 1", |screen| {
-        screen.contains("Toly / Usage / Period and grouping") && screen.contains("> Last 7 days")
-    });
-
-    // 3. Esc restores Usage overview; resizing preserves screen; `1` returns to Toly / Launch.
-    tui.send(b"\x1b");
+    // 2. Resize preserves Usage; `1` returns to Launch with the shell title row removed.
     tui.wait_screen("empty Usage overview after Esc", |screen| {
-        screen.contains("Toly / Usage")
-            && !screen.contains("Toly / Usage /")
-            && screen.contains("> Period and grouping")
+        screen.contains("No telemetry recorded yet")
     });
     tui.resize(120, 40);
     tui.wait_screen("empty Usage overview at 120x40", |screen| {
-        screen.contains("Toly / Usage") && screen.contains("> Period and grouping")
+        screen.contains("No telemetry recorded yet")
     });
     tui.send(b"1");
-    tui.wait_all(&["Toly / Launch", "on claude-main", "> Run", "Enter Run"]);
+    tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
     tui.send(b"q");
 
     let status = tui.finish();

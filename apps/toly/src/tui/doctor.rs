@@ -55,6 +55,7 @@ pub(super) struct DoctorState {
     detail_max_scroll: Cell<Option<usize>>,
     updated_at: Option<Instant>,
     refreshing: bool,
+    passed_expanded: bool,
     help: bool,
 }
 
@@ -158,6 +159,17 @@ impl DoctorState {
                 DoctorFocus::List => return DoctorEffect::Back,
             },
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if code == KeyCode::Enter
+                    && self.focus == DoctorFocus::List
+                    && self
+                        .findings
+                        .as_ref()
+                        .and_then(|items| items.get(self.line))
+                        .is_some_and(|item| item.level == CheckLevel::Ok)
+                {
+                    self.passed_expanded = !self.passed_expanded;
+                    return DoctorEffect::None;
+                }
                 if self.focus == DoctorFocus::List {
                     self.focus = DoctorFocus::Detail;
                 }
@@ -190,10 +202,7 @@ impl DoctorState {
             },
             KeyCode::End => match self.focus {
                 DoctorFocus::List => self.select_line(last),
-                DoctorFocus::Detail => {
-                    self.detail_scroll
-                        .set(self.detail_max_scroll.get().unwrap_or(usize::MAX));
-                }
+                DoctorFocus::Detail => self.detail_scroll.set(usize::MAX),
             },
             _ => {}
         }

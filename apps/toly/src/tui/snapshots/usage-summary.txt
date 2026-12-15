@@ -1,16 +1,16 @@
-  Toly / Usage
-  Last 7 days    By account    Updated 2m ago
 
+  Last 7 days    By account    Updated 2m ago
   Tokens 212.0k (+657%)            Cache hit 80% (+3 pp)
   Spend (estimate) $0.28 (+304%)   Sessions 4 (+3)
 
-  Daily spend (USD, est.)  0.05  0.05  0.09  0.09
+  Daily tokens
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                 ██████████
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                 ██████████
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁           ▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅██████████
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▂▂▂▂▂▂▂▂▂▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅██████████
 
   > claude-work                  132.0k tok    ~$0.14      81%  45% left
     codex-home                    80.0k tok    ~$0.14      79%
-
-    Period and grouping
-
 
 
 
