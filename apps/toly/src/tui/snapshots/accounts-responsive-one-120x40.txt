@@ -1,40 +1,40 @@
 
-    Account            Agent             State               Window                Quota left         Reset
+    Account             Agent        State             Window        Quota left            Reset                   Age
 
-  > claude-work        Claude Code       ● Ready             5h                    ███████▎──   72%   16:40
-                                                             Week                  ███▊──────   38%   Sun 17:00
+  > claude-work         Claude Code  ● Ready           5h            ██████████▏───   72%  16:40                    2m
+                                                       Week          █████▍────────   38%  Sun 17:00
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
   Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help                                     ~/Projects/toly (main)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

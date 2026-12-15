@@ -6,9 +6,9 @@ use super::{AccountsData, AccountsEffect, AccountsState};
 use crate::tui::quota::{quota_track, span, summarize_buckets};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
-    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, ShellTier,
-    SpanningBands, UNSELECTED_PREFIX, action_line, fit_cells, group_gap, plain_account_error,
-    render_responsive_shell,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
+    TWO_TRACK_MIN_WIDTH, UNSELECTED_PREFIX, action_line, fit_cells, fits_minimum, group_gap,
+    plain_account_error, render_responsive_shell,
 };
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
@@ -162,11 +162,11 @@ fn progress_account_detail(
 impl AccountsFrame<'_> {
     /// Renders per-account probe progress using the responsive terminal shell.
     pub(super) fn render_progress(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(tier) = ShellTier::for_area(area) else {
+        if !fits_minimum(area) {
             let _ = crate::tui::view::render_backdrop(frame, self.theme);
             return;
-        };
-        let wide = tier != ShellTier::Compact;
+        }
+        let wide = area.width >= TWO_TRACK_MIN_WIDTH;
         let context = self.progress_context();
         let show_retry = self.probed.is_none() && has_probe_failures(self.data);
         let cursor = if show_retry {

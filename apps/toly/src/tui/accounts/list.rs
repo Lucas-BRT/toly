@@ -6,80 +6,22 @@ use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMod
 use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_style};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
-    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
-    SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, display_width, fit_cells,
-    group_gap, plain_account_error, render_backdrop, render_clipped_lines, render_responsive_shell,
+    AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout,
+    ShellStatus, SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, fit_cells,
+    fit_right, group_gap, plain_account_error, render_backdrop, render_clipped_lines,
+    render_responsive_shell,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use toly_core::{
     AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, WindowPeriod,
 };
-
-/// Minimum primary inner width that switches from compact two-line rows to roomy table columns.
-const ROOMY_WIDTH_THRESHOLD: usize = 105;
-/// Minimum primary inner width that adds the rightmost `Age` column.
-const AGE_COLUMN_THRESHOLD: usize = 124;
-
-struct TableColumnWidths {
-    roomy: bool,
-    has_age: bool,
-    id_w: usize,
-    agent_w: usize,
-    state_w: usize,
-    win_w: usize,
-    quota_w: usize,
-    reset_w: usize,
-    age_w: usize,
-}
-
-impl TableColumnWidths {
-    const fn for_width(width: usize) -> Self {
-        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
-        let has_age = width >= AGE_COLUMN_THRESHOLD;
-        if roomy {
-            let age_w = if has_age {
-                width.saturating_sub(114)
-            } else {
-                0
-            };
-            let reset_w = if has_age {
-                13
-            } else {
-                width.saturating_sub(100)
-            };
-            Self {
-                roomy,
-                has_age,
-                id_w: 18,
-                agent_w: 17,
-                state_w: 19,
-                win_w: 21,
-                quota_w: 18,
-                reset_w,
-                age_w,
-            }
-        } else {
-            Self {
-                roomy,
-                has_age,
-                id_w: 13,
-                agent_w: 12,
-                state_w: 16,
-                win_w: 15,
-                quota_w: width.saturating_sub(62),
-                reset_w: 0,
-                age_w: 0,
-            }
-        }
-    }
-}
 
 fn window_row_from_reading(label: String, reading: QuotaReading, reset: String) -> WindowRowData {
     match reading {
@@ -393,7 +335,13 @@ impl AccountsFrame<'_> {
 
         let primary_w = usize::from(probe_regions.primary.width);
         let has_table_header = !visible.is_empty();
-        let items = self.build_table_items(&rows, selected_row, primary_w);
+        let list_avail = usize::from(
+            probe_regions
+                .primary
+                .height
+                .saturating_sub(if has_table_header { 2 } else { 0 }),
+        );
+        let items = self.build_table_items(&rows, selected_row, primary_w, list_avail);
         let body_rows: usize =
             usize::from(has_table_header) * 2 + items.iter().map(|i| i.lines.len()).sum::<usize>();
         let content_rows = u16::try_from(body_rows).unwrap_or(u16::MAX);
@@ -423,21 +371,15 @@ impl AccountsFrame<'_> {
         };
 
         if has_table_header && regions.primary.height >= 2 {
-            let header_rect = Rect::new(
-                regions.primary.x,
-                regions.primary.y,
-                regions.primary.width,
-                1,
-            );
-            let header_line = self.table_header_line(usize::from(regions.primary.width));
+            let [header_rect, _gap, list_rect] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(regions.primary);
+            let header_line = self.table_header_line(usize::from(header_rect.width));
             render_clipped_lines(frame, header_rect, &[header_line]);
 
-            let list_rect = Rect::new(
-                regions.primary.x,
-                regions.primary.y + 2,
-                regions.primary.width,
-                regions.primary.height.saturating_sub(2),
-            );
             let rendered_lines =
                 window_list_items(&items, selected_row, usize::from(list_rect.height));
             frame.render_widget(Paragraph::new(rendered_lines), list_rect);
@@ -481,40 +423,28 @@ impl AccountsFrame<'_> {
     }
 
     fn table_header_line(&self, width: usize) -> Line<'static> {
-        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
-        let has_age = width >= AGE_COLUMN_THRESHOLD;
-        let text = if roomy {
-            let mut line = format!(
-                "{UNSELECTED_PREFIX}{} {} {} {} {}",
-                fit_with_pad("Account", 18),
-                fit_with_pad("Agent", 17),
-                fit_with_pad("State", 19),
-                fit_with_pad("Window", 21),
-                fit_with_pad("Quota left", 18),
-            );
-            if has_age {
-                let age_w = width.saturating_sub(114);
-                line.push(' ');
-                line.push_str(&fit_with_pad("Reset", 13));
-                line.push(' ');
-                line.push_str(&fit_cells("Age", age_w));
+        let cols = AccountTableCols::compute(u16::try_from(width).unwrap_or(u16::MAX));
+        let gap_str = " ".repeat(cols.agent.0.saturating_sub(cols.account.0 + cols.account.1));
+        let mut text = format!(
+            "{UNSELECTED_PREFIX}{}{gap_str}{}{gap_str}{}{gap_str}{}{gap_str}{}",
+            fit_with_pad("Account", cols.account.1),
+            fit_with_pad("Agent", cols.agent.1),
+            fit_with_pad("State", cols.state.1),
+            fit_with_pad("Window", cols.window.1),
+            fit_with_pad("Quota left", cols.quota.1),
+        );
+        if let Some((_, rw)) = cols.reset {
+            text.push_str(&gap_str);
+            if cols.age.is_none() {
+                text.push_str(&fit_right("Reset", rw));
             } else {
-                let reset_w = width.saturating_sub(100);
-                line.push(' ');
-                line.push_str(&fit_cells("Reset", reset_w));
+                text.push_str(&fit_with_pad("Reset", rw));
             }
-            line
-        } else {
-            let quota_w = width.saturating_sub(62);
-            format!(
-                "{UNSELECTED_PREFIX}{} {} {} {} {}",
-                fit_with_pad("Account", 13),
-                fit_with_pad("Agent", 12),
-                fit_with_pad("State", 16),
-                fit_with_pad("Window", 15),
-                fit_cells("Quota left", quota_w),
-            )
-        };
+        }
+        if let Some((_, aw)) = cols.age {
+            text.push_str(&gap_str);
+            text.push_str(&fit_right("Age", aw));
+        }
         Line::styled(text, self.theme.role(ThemeRole::Supporting))
     }
 
@@ -523,31 +453,57 @@ impl AccountsFrame<'_> {
         rows: &[ListRow<'_>],
         selected_row: usize,
         width: usize,
+        list_avail: usize,
     ) -> Vec<RenderedItem> {
         let mut items = Vec::new();
         self.append_empty_notice(&mut items);
 
-        let total = rows.len();
+        let mut account_items: Vec<RenderedItem> = Vec::with_capacity(rows.len());
+        let mut content_lines = 0usize;
+        let mut account_count = 0usize;
         for (idx, row) in rows.iter().enumerate() {
             let selected = idx == selected_row;
             match row {
                 ListRow::Account(account) => {
                     let lines = self.account_table_lines(account, selected, width);
-                    items.push(RenderedItem {
+                    content_lines += lines.len();
+                    account_count += 1;
+                    account_items.push(RenderedItem {
                         lines,
                         selectable: true,
                         row_index: Some(idx),
                     });
-                    if idx + 1 < total {
-                        items.push(RenderedItem {
-                            lines: vec![group_gap()],
-                            selectable: false,
-                            row_index: None,
-                        });
-                    }
                 }
                 ListRow::Action(action) => {
-                    self.append_action_row(&mut items, *action, idx, selected, width);
+                    let mut tmp = Vec::new();
+                    self.append_action_row(&mut tmp, *action, idx, selected, width);
+                    content_lines += tmp.iter().map(|i| i.lines.len()).sum::<usize>();
+                    account_items.extend(tmp);
+                }
+            }
+        }
+
+        let gap_between = if account_count <= 1 {
+            0
+        } else if content_lines + (account_count - 1) * 2 <= list_avail {
+            2
+        } else if content_lines + (account_count - 1) <= list_avail {
+            1
+        } else {
+            usize::from(content_lines > list_avail)
+        };
+
+        let total_items = account_items.len();
+        for (pos, item) in account_items.into_iter().enumerate() {
+            let is_acct = item.row_index.is_some();
+            items.push(item);
+            if is_acct && pos + 1 < total_items {
+                for _ in 0..gap_between {
+                    items.push(RenderedItem {
+                        lines: vec![group_gap()],
+                        selectable: false,
+                        row_index: None,
+                    });
                 }
             }
         }
@@ -682,25 +638,29 @@ impl AccountsFrame<'_> {
     fn quota_cell_spans(
         &self,
         row: &WindowRowData,
-        roomy: bool,
+        cols: &AccountTableCols,
         selected: bool,
-        quota_w: usize,
     ) -> Vec<Span<'static>> {
+        let quota_w = cols.quota.1;
+        let is_rightmost = cols.reset.is_none();
         if let Some(pct) = row.percent {
-            let meter_w = if roomy { 10 } else { 4 };
             let prefix = if row.stale { "~" } else { "" };
             let pct_text = format!("{prefix}{pct}%");
-            let pct_padded = format!("{pct_text:>5}");
+            let suffix_w = quota_w.saturating_sub(cols.meter_w);
+            let pct_padded = if is_rightmost {
+                format!("{pct_text:>suffix_w$}")
+            } else {
+                let right5 = format!("{pct_text:>5}");
+                format!(" {right5:<rem$}", rem = suffix_w.saturating_sub(1))
+            };
             let fill_role = meter_role_for_percent(pct, row.stale);
-            let mut spans = meter_spans(meter_w, pct, fill_role, selected, self.theme);
-            let used = meter_w + 1 + display_width(&pct_padded);
-            let pad = " ".repeat(quota_w.saturating_sub(used));
+            let mut spans = meter_spans(cols.meter_w, pct, fill_role, selected, self.theme);
             let text_style = if selected {
                 self.theme.role(ThemeRole::Selection)
             } else {
                 self.theme.role(ThemeRole::Ink)
             };
-            spans.push(Span::styled(format!(" {pct_padded}{pad}"), text_style));
+            spans.push(Span::styled(pct_padded, text_style));
             spans
         } else {
             let style = if selected {
@@ -708,10 +668,12 @@ impl AccountsFrame<'_> {
             } else {
                 self.theme.role(row.fallback_role)
             };
-            vec![Span::styled(
-                fit_with_pad(&row.fallback_text, quota_w),
-                style,
-            )]
+            let cell = if is_rightmost {
+                fit_right(&row.fallback_text, quota_w)
+            } else {
+                fit_with_pad(&row.fallback_text, quota_w)
+            };
+            vec![Span::styled(cell, style)]
         }
     }
 
@@ -721,7 +683,8 @@ impl AccountsFrame<'_> {
         selected: bool,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
+        let cols = AccountTableCols::compute(u16::try_from(width).unwrap_or(u16::MAX));
+        let roomy = cols.reset.is_some();
         let status = self.data.status(account);
         let acct_state = self.data.state_of(account);
         let health = AccountStatus::classify(
@@ -735,12 +698,11 @@ impl AccountsFrame<'_> {
         } else {
             state_style(acct_state, self.theme)
         };
-        let win_rows = self.account_window_rows(account, status, acct_state, roomy);
+        let win_rows = self.account_window_rows(account, status, acct_state, !cols.compact_labels);
         let first_reset = win_rows
             .first()
             .map_or_else(|| "Unknown".to_owned(), |r| r.reset.clone());
 
-        let cols = TableColumnWidths::for_width(width);
         let mut lines = Vec::with_capacity(win_rows.len() + usize::from(!roomy));
         let age_text = short_age_cell(self.probed, account, status, self.data.now);
 
@@ -783,7 +745,7 @@ impl AccountsFrame<'_> {
         acct_state: AccountState,
         state_style_resolved: Style,
         wrow: &WindowRowData,
-        cols: &TableColumnWidths,
+        cols: &AccountTableCols,
         age_text: &str,
         selected: bool,
         first: bool,
@@ -799,6 +761,7 @@ impl AccountsFrame<'_> {
         } else {
             self.theme.role(ThemeRole::Supporting)
         };
+        let gap_str = " ".repeat(cols.agent.0.saturating_sub(cols.account.0 + cols.account.1));
 
         let mut spans: Vec<Span<'static>> = Vec::new();
         if first {
@@ -809,53 +772,47 @@ impl AccountsFrame<'_> {
             };
             spans.push(Span::styled(action_prefix(selected), base_style));
             spans.push(Span::styled(
-                fit_with_pad(account.id.as_str(), cols.id_w),
+                fit_with_pad(account.id.as_str(), cols.account.1),
                 base_style,
             ));
-            spans.push(Span::styled(" ", base_style));
+            spans.push(Span::styled(gap_str.clone(), base_style));
             spans.push(Span::styled(
-                fit_with_pad(provider_display_name(account.provider), cols.agent_w),
+                fit_with_pad(provider_display_name(account.provider), cols.agent.1),
                 base_style,
             ));
-            spans.push(Span::styled(" ", base_style));
+            spans.push(Span::styled(gap_str.clone(), base_style));
             spans.push(Span::styled(
-                fit_with_pad(&acct_state.marked_label(), cols.state_w),
+                fit_with_pad(&acct_state.marked_label(), cols.state.1),
                 st_style,
             ));
         } else {
             spans.push(Span::styled(
                 format!(
-                    "{UNSELECTED_PREFIX}{} {} {}",
-                    " ".repeat(cols.id_w),
-                    " ".repeat(cols.agent_w),
-                    " ".repeat(cols.state_w)
+                    "{UNSELECTED_PREFIX}{}{gap_str}{}{gap_str}{}",
+                    " ".repeat(cols.account.1),
+                    " ".repeat(cols.agent.1),
+                    " ".repeat(cols.state.1)
                 ),
                 Style::default(),
             ));
         }
-        spans.push(Span::styled(" ", base_style));
+        spans.push(Span::styled(gap_str.clone(), base_style));
         spans.push(Span::styled(
-            fit_with_pad(&wrow.label, cols.win_w),
+            fit_with_pad(&wrow.label, cols.window.1),
             muted_style,
         ));
-        spans.push(Span::styled(" ", base_style));
-        spans.extend(self.quota_cell_spans(wrow, cols.roomy, row_sel, cols.quota_w));
+        spans.push(Span::styled(gap_str.clone(), base_style));
+        spans.extend(self.quota_cell_spans(wrow, cols, row_sel));
 
-        if cols.roomy {
-            spans.push(Span::styled(" ", base_style));
-            if cols.has_age {
-                spans.push(Span::styled(
-                    fit_with_pad(&wrow.reset, cols.reset_w),
-                    muted_style,
-                ));
-                spans.push(Span::styled(" ", base_style));
+        if let Some((_, rw)) = cols.reset {
+            spans.push(Span::styled(gap_str.clone(), base_style));
+            if let Some((_, aw)) = cols.age {
+                spans.push(Span::styled(fit_with_pad(&wrow.reset, rw), muted_style));
+                spans.push(Span::styled(gap_str, base_style));
                 let age_cell = if first { age_text } else { "" };
-                spans.push(Span::styled(fit_cells(age_cell, cols.age_w), muted_style));
+                spans.push(Span::styled(fit_right(age_cell, aw), muted_style));
             } else {
-                spans.push(Span::styled(
-                    fit_cells(&wrow.reset, cols.reset_w),
-                    muted_style,
-                ));
+                spans.push(Span::styled(fit_right(&wrow.reset, rw), muted_style));
             }
         }
         Line::from(spans)

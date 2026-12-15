@@ -2123,22 +2123,11 @@ fn check_responsive_list_density(
         "vertical span too short: {used_bottom}/{} rows at {viewport}",
         density.available_rows
     );
-    if viewport == crate::tui::testing::Viewport::FULL_SCREEN {
-        // Fixed comparison table columns span >=115 cols at 200x55 per screens.txt so Reset/Age stay readable.
-        assert!(
-            density.max_used_width >= 110,
-            "table too narrow at {viewport}: {}/{}",
-            density.max_used_width,
-            density.usable_width
-        );
-    } else {
-        assert!(
-            density.max_used_width * 3 >= density.usable_width * 2,
-            "horizontal body density too low: {}/{} at {viewport}",
-            density.max_used_width,
-            density.usable_width
-        );
-    }
+    assert_eq!(
+        density.max_used_width, density.usable_width,
+        "table must span to inner right edge at {viewport}: {}/{}",
+        density.max_used_width, density.usable_width
+    );
 }
 
 #[test]
@@ -2195,11 +2184,7 @@ fn accounts_responsive_snapshots_and_density() {
         SELECTION_MARKER,
         &["claude-work", "5h", "Week", "38%"],
     );
-    assert!(
-        last_non_blank_row(&one_frame) < Viewport::LAPTOP.footer_row(),
-        "short 1-account fixture must attach footer:\n{}",
-        one_frame.text()
-    );
+    one_frame.assert_reserved_footer(&["Enter Details", "Esc Back", "/ Menu", "? Help"]);
     assert_local_snapshot("accounts-responsive-one-120x40", &one_frame.text());
 
     // Account Detail at 120x40 and 200x55 attaches footer and displays full window comparison + actions.
@@ -2578,4 +2563,125 @@ fn prototype_account_detail_header_tabs_and_horizontal_columns() {
         "Left from Account actions must return to left column:\n{}",
         back_left.text()
     );
+}
+
+fn assert_accounts_list_edges_and_density(
+    list_state: &AccountsState,
+    list_rows: &[String],
+    w: u16,
+    h: u16,
+) {
+    if w >= 120 {
+        let hdr_row = list_rows
+            .iter()
+            .find(|r| r.contains("Account") && r.contains("Quota left"))
+            .expect("table header");
+        let hdr_right = hdr_row.trim_end().chars().count();
+        assert!(
+            hdr_right + 2 >= usize::from(w - 2),
+            "Accounts header right edge {hdr_right} short of {} at {w}x{h}:\n{hdr_row}",
+            w - 2
+        );
+        let data_row = list_rows
+            .iter()
+            .find(|r| r.contains("claude-work"))
+            .expect("claude-work row");
+        let data_right = data_row.trim_end().chars().count();
+        assert!(
+            data_right + 2 >= usize::from(w - 2),
+            "Accounts row right edge {data_right} short of {} at {w}x{h}:\n{data_row}",
+            w - 2
+        );
+    }
+    if (w, h) == (200, 55) || (w, h) == (235, 55) {
+        let (many_accts, many_statuses, many_now) = mixed_multi_window_fixture(20);
+        let many_frame = render_accounts_frame(
+            list_state,
+            &many_accts,
+            &many_statuses,
+            many_now,
+            None,
+            crate::tui::testing::Viewport::new(w, h),
+        );
+        many_frame.assert_bounds();
+        let many_rows = many_frame.rows();
+        let body_rows = &many_rows[1..usize::from(h - 1)];
+        let last_non_blank = body_rows
+            .iter()
+            .rposition(|r| !r.trim().is_empty())
+            .unwrap_or(0);
+        assert!(
+            last_non_blank * 10 >= body_rows.len() * 7,
+            "Accounts list stops too high at {w}x{h}: {last_non_blank}/{}",
+            body_rows.len()
+        );
+    }
+}
+
+#[test]
+fn accounts_table_of_sizes_invariants() {
+    use crate::tui::testing::{SELECTION_MARKER, Viewport};
+
+    let _tz = super::view::TestUtcOffsetGuard::new(0);
+    let (accounts, statuses, now) = mixed_multi_window_fixture(8);
+    let list_state = AccountsState::default();
+    let mut detail_state = AccountsState::default();
+    detail_state.open(Some("claude-work".parse().expect("id")));
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let viewport = Viewport::new(w, h);
+        let list_frame =
+            render_accounts_frame(&list_state, &accounts, &statuses, now, None, viewport);
+        list_frame.assert_bounds();
+        list_frame.assert_monochrome();
+        list_frame.assert_unique_marker(SELECTION_MARKER);
+        list_frame.assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
+
+        assert_accounts_list_edges_and_density(&list_state, &list_frame.rows(), w, h);
+
+        let one_frame = render_accounts_frame(
+            &list_state,
+            &accounts[0..1],
+            &statuses[0..1],
+            now,
+            None,
+            viewport,
+        );
+        one_frame.assert_bounds();
+        one_frame.assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
+
+        let detail_frame =
+            render_accounts_frame(&detail_state, &accounts, &statuses, now, None, viewport);
+        detail_frame.assert_bounds();
+        detail_frame.assert_monochrome();
+        detail_frame.assert_footer_at(h - 1, &["Enter Open", "Esc Back", "/ Menu", "? Help"]);
+        assert!(
+            !detail_frame.text().contains('\u{00b7}'),
+            "middot forbidden at {w}x{h}"
+        );
+        let detail_text = detail_frame.single_spaced_text();
+        assert!(
+            detail_text.contains("Quota windows") && detail_text.contains("Account actions"),
+            "missing sections at {w}x{h}"
+        );
+        if w >= 100 {
+            let quota_hdr = detail_frame
+                .rows()
+                .into_iter()
+                .find(|r| r.contains("Quota windows"))
+                .expect("Quota windows");
+            assert!(
+                quota_hdr.contains("Account actions"),
+                "Account detail should split side-by-side at {w}x{h}:\n{quota_hdr}"
+            );
+        }
+    }
 }

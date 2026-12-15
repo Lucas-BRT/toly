@@ -1,24 +1,24 @@
 
-    Account       Agent        State            Window          Quota left
+    Account           Agent       State            Window      Quota left
 
-    acct-34-prod  Antigravity  ● Ready          5h              █▍──   33%
     Checked 12m ago    Next reset 16:00
 
-    acct-39-prod  Copilot      ● Ready          5h              ██▊─   68%
+    acct-34-prod      Antigravity ● Ready          5h          ███──────   33%
     Checked 12m ago    Next reset 16:00
 
-    acct-44-prod  Claude Code  ● Ready          5h              █▏──   28%
+    acct-39-prod      Copilot     ● Ready          5h          ██████▏──   68%
     Checked 12m ago    Next reset 16:00
 
-    acct-49-prod  Codex        ● Ready          5h              ██▌─   63%
+    acct-44-prod      Claude Code ● Ready          5h          ██▌──────   28%
     Checked 12m ago    Next reset 16:00
 
-    acct-54-prod  Antigravity  ● Ready          5h              ▉───   23%
+    acct-49-prod      Codex       ● Ready          5h          █████▋───   63%
     Checked 12m ago    Next reset 16:00
 
-  > claude-work   Claude Code  ● Ready          5h              ██▉─   72%
-                                                Week            █▌──   38%
+    acct-54-prod      Antigravity ● Ready          5h          ██▏──────   23%
+    Checked 12m ago    Next reset 16:00
+
+  > claude-work       Claude Code ● Ready          5h          ██████▌──   72%
+                                                   Week        ███▍─────   38%
     Checked 2m ago    Next reset 16:40
-
-
   Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help

@@ -14,15 +14,15 @@ use crate::tui::telemetry::side_panel_lines;
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellLayout,
-    ShellStatus, ShellTier, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line,
-    clip_line_cells, display_width, fit_cells, group_gap, plain_account_error, render_backdrop,
+    ShellStatus, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line, clip_line_cells,
+    display_width, fit_cells, fit_right, group_gap, plain_account_error, render_backdrop,
     render_responsive_shell, wrap_cells,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
@@ -133,8 +133,6 @@ const FIELD_MARGIN: usize = 16;
 const BYTES_PER_STEP: u64 = 1024;
 /// Lines scrolled per PageUp/PageDown in long tab lists (e.g. Models).
 const SUBVIEW_PAGE_STEP: usize = 6;
-/// Width threshold for the wider Quota table columns.
-const WIDE_QUOTA_THRESHOLD: usize = 62;
 
 /// A folder size in the largest unit that keeps it at least 1.
 fn size_text(size: FolderSize) -> String {
@@ -321,7 +319,7 @@ impl AccountsFrame<'_> {
             .then_some(self.state.detail_actions_cursor);
         let action_lines = self.build_actions_lines(account, action_focused, right_width);
 
-        let body_rows = if probe.tier == ShellTier::Compact {
+        let body_rows = if probe.tracks.is_none() {
             left_lines.len() + 1 + action_lines.len()
         } else {
             left_lines.len().max(action_lines.len())
@@ -372,7 +370,7 @@ impl AccountsFrame<'_> {
         left_lines: Vec<Line<'static>>,
         action_lines: Vec<Line<'static>>,
     ) {
-        if regions.tier == ShellTier::Compact {
+        if regions.tracks.is_none() {
             let height = usize::from(regions.primary.height);
             let mut combined = left_lines;
             let visible = if self.state.detail_column == DetailColumn::Left
@@ -616,14 +614,23 @@ impl AccountsFrame<'_> {
         width: usize,
     ) {
         let now = self.data.now;
-        let m = if width >= WIDE_QUOTA_THRESHOLD {
-            21
-        } else {
-            18
-        };
-        let n = if width >= WIDE_QUOTA_THRESHOLD { 13 } else { 7 };
-        let rx = m + n + 9;
-        let reset_w = width.saturating_sub(rx);
+        let width_u16 = u16::try_from(width).unwrap_or(u16::MAX);
+        let meter_u16 = (width_u16 / 5).clamp(6, 24);
+        let left_col_u16 = (meter_u16 + 6).max(15);
+        let reset_col_u16 = 16u16;
+        let [win_r, left_r, reset_r] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(left_col_u16),
+            Constraint::Length(reset_col_u16),
+        ])
+        .spacing(2)
+        .areas(Rect::new(0, 0, width_u16, 1));
+        let win_w = usize::from(win_r.width);
+        let gap1 = usize::from(left_r.x.saturating_sub(win_r.right()));
+        let col_w =
+            usize::from(left_r.width) + usize::from(reset_r.x.saturating_sub(left_r.right()));
+        let reset_w = usize::from(reset_r.width);
+        let n = usize::from(meter_u16);
 
         let mut windows: Vec<&toly_core::QuotaWindow> = st
             .windows
@@ -649,11 +656,11 @@ impl AccountsFrame<'_> {
         if !windows.is_empty() {
             lines.push(Line::styled(
                 format!(
-                    "{:<m$}{:<col$}{}",
+                    "{:<w_col$}{:<col_w$}{}",
                     "Window",
                     "Left",
-                    fit_cells("Reset (local)", reset_w),
-                    col = rx - m
+                    fit_right("Reset (local)", reset_w),
+                    w_col = win_w + gap1,
                 ),
                 self.theme.role(ThemeRole::Supporting),
             ));
@@ -673,13 +680,12 @@ impl AccountsFrame<'_> {
                 |at| format_prototype_reset(at, now),
             );
             let mut spans = vec![Span::styled(
-                format!("{:<m$}", fit_cells(&name, m.saturating_sub(1))),
+                format!("{:<w_col$}", fit_cells(&name, win_w), w_col = win_w + gap1),
                 self.theme.role(ThemeRole::Ink),
             )];
-            let col_w = rx - m;
             self.push_quota_meter_spans(&mut spans, reading, n, col_w);
             spans.push(Span::styled(
-                fit_cells(&reset, reset_w),
+                fit_right(&reset, reset_w),
                 self.theme.role(ThemeRole::Supporting),
             ));
             lines.push(Line::from(spans));
