@@ -45,7 +45,7 @@ impl Interface {
     /// Returns ordered contextual action hints for the currently active screen.
     #[allow(dead_code)]
     pub(in crate::tui::run) fn action_hints(&self, shown: Shown<'_>) -> Vec<ActionHint> {
-        match self.screen {
+        let mut hints = match self.screen {
             Screen::Home => home::hints(self, shown),
             Screen::Accounts => accounts::hints(self),
             Screen::Options => options::hints(self),
@@ -56,7 +56,17 @@ impl Interface {
             Screen::Doctor => doctor::hints(self),
             Screen::Welcome => welcome::hints(self),
             Screen::Summary => launch::hints(self),
+        };
+        if self.screen == Screen::Home {
+            for hint in &mut hints {
+                *hint = match hint.key {
+                    "Tab" => ActionHint::new("→", "Accounts"),
+                    "Tab/Esc" => ActionHint::new("←/Esc", "Decision"),
+                    _ => *hint,
+                };
+            }
         }
+        hints
     }
 
     /// Returns local key binding descriptions for the active screen.
@@ -233,6 +243,24 @@ impl Interface {
         }
 
         if modifiers.is_empty() {
+            if self.screen == Screen::Home && !self.home.is_typing() && !self.home.is_help() {
+                let horizontal = match code {
+                    KeyCode::Right if !self.home.account_list_focused() => Some(KeyCode::Tab),
+                    KeyCode::Left if self.home.account_list_focused() => Some(KeyCode::BackTab),
+                    _ => None,
+                };
+                if let Some(key) = horizontal {
+                    return self.dispatch_screen_key(key, modifiers, shown, elapsed);
+                }
+            }
+            if matches!(code, KeyCode::Tab | KeyCode::BackTab) && !self.tab_cycles_sections(shown) {
+                let linear = if code == KeyCode::Tab {
+                    KeyCode::Down
+                } else {
+                    KeyCode::Up
+                };
+                return self.dispatch_screen_key(linear, modifiers, shown, elapsed);
+            }
             if let KeyCode::Char(ch) = code
                 && let Some(tab) = MainTab::from_digit(ch)
             {
@@ -248,6 +276,13 @@ impl Interface {
         }
 
         self.dispatch_screen_key(code, modifiers, shown, elapsed)
+    }
+
+    /// Lets an adapter opt into Tab for section cycling; other screens use linear row order.
+    fn tab_cycles_sections(&self, shown: Shown<'_>) -> bool {
+        self.action_hints(shown).iter().any(|hint| {
+            hint.key.starts_with("Tab") && hint.label.to_ascii_lowercase().contains("section")
+        })
     }
 
     /// Hands an unconsumed key to the single active screen adapter.

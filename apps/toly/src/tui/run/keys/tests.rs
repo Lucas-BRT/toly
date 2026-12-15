@@ -149,6 +149,40 @@ fn startup_enters_welcome_on_first_run_and_home_directly_otherwise() {
 }
 
 #[test]
+fn horizontal_navigation_enters_and_leaves_the_adjacent_launch_column() {
+    let world = World::runnable();
+    let mut interface = on(Screen::Home);
+
+    assert!(!interface.home.account_list_focused());
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert!(interface.home.account_list_focused());
+    let step = world.press(&mut interface, KeyCode::Enter);
+    assert!(matches!(
+        step,
+        Step::Launch(request)
+            if request.1.account.as_ref().is_some_and(|account| account.to_string() == "claude-work")
+    ));
+
+    let mut interface = on(Screen::Home);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Left), Step::Stay);
+    assert!(!interface.home.account_list_focused());
+}
+
+#[test]
+fn tab_moves_linearly_when_the_screen_has_no_section_cycle() {
+    let world = World::new();
+    let mut via_tab = on(Screen::Home);
+    let mut via_down = on(Screen::Home);
+    assert_eq!(world.press(&mut via_tab, KeyCode::Tab), Step::Stay);
+    assert_eq!(world.press(&mut via_down, KeyCode::Down), Step::Stay);
+    assert_eq!(
+        world.press(&mut via_tab, KeyCode::Enter),
+        world.press(&mut via_down, KeyCode::Enter)
+    );
+}
+
+#[test]
 fn control_c_quits_from_every_screen() {
     let world = World::new();
     for screen in [
