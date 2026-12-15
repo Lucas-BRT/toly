@@ -5,8 +5,8 @@ use crate::ops::sessions::ListedSession;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
-    SpanningBands, action_line, action_prefix, display_width, fit_cells, fit_path_cells,
-    group_gap, render_backdrop, render_responsive_shell, scroll_offset, wrap_cells,
+    SpanningBands, action_line, action_prefix, display_width, fit_cells, fit_path_cells, group_gap,
+    render_backdrop, render_responsive_shell, scroll_offset, wrap_cells,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -56,11 +56,8 @@ const SEARCH_FOOTER_KEYS: &[(&str, &str)] = &[
 ];
 
 /// Footer keys shown while choosing a Provider or Account filter.
-const FILTER_FOOTER_KEYS: &[(&str, &str)] = &[
-    ("Up/Down", "Choose"),
-    ("Enter", "Apply"),
-    ("Esc", "Cancel"),
-];
+const FILTER_FOOTER_KEYS: &[(&str, &str)] =
+    &[("Up/Down", "Choose"), ("Enter", "Apply"), ("Esc", "Cancel")];
 
 /// Footer keys shown while viewing Sessions Help.
 const HELP_FOOTER_KEYS: &[(&str, &str)] = &[
@@ -139,10 +136,8 @@ impl SessionsFrame<'_> {
         let show_find = self.state.searching || !self.state.query.is_empty();
         let list_w = usize::from(probe_regions.primary.width);
         let visual_rows = self.build_visual_rows(list_w);
-        let content_rows = u16::try_from(
-            visual_rows.len() + if show_find { 2 } else { 0 },
-        )
-        .unwrap_or(u16::MAX);
+        let content_rows =
+            u16::try_from(visual_rows.len() + if show_find { 2 } else { 0 }).unwrap_or(u16::MAX);
 
         let selected_action = (!self.state.searching).then(|| self.state.selected_verb());
         let status_role =
@@ -512,10 +507,7 @@ impl SessionsFrame<'_> {
         } else {
             format!("   {count}")
         };
-        let raw_name = path.map_or_else(
-            || "other / no folder".to_owned(),
-            display_folder_path,
-        );
+        let raw_name = path.map_or_else(|| "other / no folder".to_owned(), display_folder_path);
         let fixed_w = FOLDER_PREFIX_WIDTH + display_width(&count_tag);
         let path_room = width.saturating_sub(fixed_w).max(MIN_TITLE_WIDTH);
         let fitted_name = if path.is_some() {
@@ -532,15 +524,11 @@ impl SessionsFrame<'_> {
             Span::styled(marker, self.theme.role(ThemeRole::Ink)),
             Span::styled(
                 glyph,
-                self.theme
-                    .role(ThemeRole::Ink)
-                    .add_modifier(Modifier::BOLD),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 fitted_name,
-                self.theme
-                    .role(ThemeRole::Ink)
-                    .add_modifier(Modifier::BOLD),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
             ),
             Span::styled(count_tag, self.theme.role(ThemeRole::Supporting)),
         ])
@@ -556,10 +544,7 @@ impl SessionsFrame<'_> {
         let marker = action_prefix(selected);
         let glyph = "▸ ";
         let count_tag = format!("   {count}");
-        let raw_name = path.map_or_else(
-            || "other / no folder".to_owned(),
-            display_folder_path,
-        );
+        let raw_name = path.map_or_else(|| "other / no folder".to_owned(), display_folder_path);
         let fixed_w = FOLDER_PREFIX_WIDTH + display_width(&count_tag);
         let path_room = width.saturating_sub(fixed_w).max(MIN_TITLE_WIDTH);
         let fitted_name = if path.is_some() {

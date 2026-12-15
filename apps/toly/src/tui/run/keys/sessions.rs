@@ -321,12 +321,12 @@ mod tests {
         assert_eq!(send_key(&mut interface, KeyCode::Char('1')), Step::Stay);
         assert_eq!(interface.screen, Screen::Sessions);
         assert_eq!(send_key(&mut interface, KeyCode::Down), Step::Stay);
-        assert_eq!(
-            send_key(&mut interface, KeyCode::Enter),
-            Step::LoadSessions
-        );
+        assert_eq!(send_key(&mut interface, KeyCode::Enter), Step::LoadSessions);
         assert_eq!(capture_mode(&interface), CaptureMode::Browse);
-        assert_eq!(interface.sessions.filter().provider, Some(ProviderKind::Agy));
+        assert_eq!(
+            interface.sessions.filter().provider,
+            Some(ProviderKind::Agy)
+        );
 
         // `u` opens Account filter picker in Modal capture mode; Esc cancels cleanly.
         assert_eq!(send_key(&mut interface, KeyCode::Char('u')), Step::Stay);

@@ -168,6 +168,7 @@ impl AccountsState {
     }
 
     /// Currently active tab in Account detail.
+    #[cfg(test)]
     pub(in crate::tui) const fn active_detail_tab(&self) -> DetailTab {
         self.detail_tab
     }

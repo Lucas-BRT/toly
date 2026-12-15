@@ -6,14 +6,17 @@ use super::modes::provider_display_name;
 use super::remove::{Choice, FolderSize, RemoveForm};
 use super::view::{AccountsFrame, format_prototype_reset, meter_spans, render_scrollable_lines};
 use super::{AccountsData, AccountsEffect, AccountsState};
-use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, model_scopes, model_visible, span, state_style};
+use crate::tui::quota::{
+    QuotaFreshness, QuotaReading, health_style, model_scopes, model_visible, quota_view_lines,
+    span, state_style,
+};
 use crate::tui::telemetry::side_panel_lines;
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellLayout,
     ShellStatus, ShellTier, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line,
-    clip_line_cells, display_width, fit_cells, group_gap, plain_account_error,
-    render_backdrop, render_responsive_shell, wrap_cells,
+    clip_line_cells, display_width, fit_cells, group_gap, plain_account_error, render_backdrop,
+    render_responsive_shell, wrap_cells,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -312,13 +315,8 @@ impl AccountsFrame<'_> {
         let left_focused_action = (self.state.detail_column == DetailColumn::Left
             && self.state.detail_left_cursor > 0)
             .then_some(self.state.detail_left_cursor);
-        let left_lines = self.build_tab_pane_lines(
-            account,
-            status,
-            active_tab,
-            left_focused_action,
-            left_width,
-        );
+        let left_lines =
+            self.build_tab_pane_lines(account, status, active_tab, left_focused_action, left_width);
         let action_focused = (self.state.detail_column == DetailColumn::Actions)
             .then_some(self.state.detail_actions_cursor);
         let action_lines = self.build_actions_lines(account, action_focused, right_width);
@@ -364,6 +362,16 @@ impl AccountsFrame<'_> {
             frame.render_widget(Paragraph::new(top_lines), top);
         }
 
+        self.render_detail_body(frame, &regions, left_lines, action_lines);
+    }
+
+    fn render_detail_body(
+        &self,
+        frame: &mut Frame<'_>,
+        regions: &crate::tui::view::ShellRegions,
+        left_lines: Vec<Line<'static>>,
+        action_lines: Vec<Line<'static>>,
+    ) {
         if regions.tier == ShellTier::Compact {
             let height = usize::from(regions.primary.height);
             let mut combined = left_lines;
@@ -444,9 +452,7 @@ impl AccountsFrame<'_> {
             &Line::from(vec![
                 Span::styled(
                     left,
-                    self.theme
-                        .role(ThemeRole::Ink)
-                        .add_modifier(Modifier::BOLD),
+                    self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(state_text, state_style_resolved),
             ]),
@@ -537,7 +543,10 @@ impl AccountsFrame<'_> {
         focused: Option<usize>,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let mut lines = vec![rule_heading("Account actions", width, self.theme), group_gap()];
+        let mut lines = vec![
+            rule_heading("Account actions", width, self.theme),
+            group_gap(),
+        ];
         for (idx, action) in DetailAction::ALL.iter().enumerate() {
             let selected = focused == Some(idx);
             let label = action.label(account);
@@ -568,7 +577,7 @@ impl AccountsFrame<'_> {
             }
             DetailTab::Profile => self.profile_tab_lines(account, status, width),
             DetailTab::Stats => self.stats_tab_lines(account, focused_action.is_some(), width),
-            DetailTab::Models => self.models_tab_lines(account, status, width),
+            DetailTab::Models => self.models_tab_lines(account, status),
         }
     }
 
@@ -579,7 +588,10 @@ impl AccountsFrame<'_> {
         width: usize,
     ) -> Vec<Line<'static>> {
         let now = self.data.now;
-        let mut lines = vec![rule_heading("Quota windows", width, self.theme), group_gap()];
+        let mut lines = vec![
+            rule_heading("Quota windows", width, self.theme),
+            group_gap(),
+        ];
         let Some(st) = status else {
             lines.push(Line::styled(
                 "No quota reading yet.",
@@ -587,8 +599,28 @@ impl AccountsFrame<'_> {
             ));
             return lines;
         };
+        self.append_quota_window_rows(&mut lines, account, st, width);
+        self.append_quota_extras(&mut lines, account, st, now, width);
+        lines.push(Line::styled(
+            checked_age_line(status, now),
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        lines
+    }
 
-        let m = if width >= WIDE_QUOTA_THRESHOLD { 21 } else { 18 };
+    fn append_quota_window_rows(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        account: &AccountConfig,
+        st: &AccountStatus,
+        width: usize,
+    ) {
+        let now = self.data.now;
+        let m = if width >= WIDE_QUOTA_THRESHOLD {
+            21
+        } else {
+            18
+        };
         let n = if width >= WIDE_QUOTA_THRESHOLD { 13 } else { 7 };
         let rx = m + n + 9;
         let reset_w = width.saturating_sub(rx);
@@ -644,55 +676,8 @@ impl AccountsFrame<'_> {
                 format!("{:<m$}", fit_cells(&name, m.saturating_sub(1))),
                 self.theme.role(ThemeRole::Ink),
             )];
-            match reading {
-                QuotaReading::Measured {
-                    remaining,
-                    freshness,
-                    ..
-                } => {
-                    let pct = remaining.value();
-                    let stale = !matches!(freshness, QuotaFreshness::Fresh);
-                    let fill_role = if stale {
-                        ThemeRole::Supporting
-                    } else if pct < QUOTA_CRITICAL_PERCENT {
-                        ThemeRole::Failure
-                    } else if pct < QUOTA_LOW_PERCENT {
-                        ThemeRole::Attention
-                    } else {
-                        ThemeRole::Healthy
-                    };
-                    spans.extend(meter_spans(n, pct, fill_role, false, self.theme));
-                    let pct_str = if stale {
-                        format!(" ~{pct}%")
-                    } else {
-                        format!(" {pct}%")
-                    };
-                    let col_w = rx - m;
-                    let pad = " ".repeat(col_w.saturating_sub(n + display_width(&pct_str)));
-                    spans.push(Span::styled(
-                        format!("{pct_str}{pad}"),
-                        self.theme.role(ThemeRole::Ink),
-                    ));
-                }
-                QuotaReading::ResetExpected => {
-                    spans.push(Span::styled(
-                        format!("{:<col$}", "Reset expected", col = rx - m),
-                        self.theme.role(ThemeRole::Attention),
-                    ));
-                }
-                QuotaReading::Unlimited => {
-                    spans.push(Span::styled(
-                        format!("{:<col$}", "Unlimited", col = rx - m),
-                        self.theme.role(ThemeRole::Healthy),
-                    ));
-                }
-                QuotaReading::Unknown { .. } => {
-                    spans.push(Span::styled(
-                        format!("{:<col$}", "Unknown", col = rx - m),
-                        self.theme.role(ThemeRole::Supporting),
-                    ));
-                }
-            }
+            let col_w = rx - m;
+            self.push_quota_meter_spans(&mut spans, reading, n, col_w);
             spans.push(Span::styled(
                 fit_cells(&reset, reset_w),
                 self.theme.role(ThemeRole::Supporting),
@@ -700,7 +685,73 @@ impl AccountsFrame<'_> {
             lines.push(Line::from(spans));
             lines.push(group_gap());
         }
+    }
 
+    fn push_quota_meter_spans(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        reading: QuotaReading,
+        n: usize,
+        col_w: usize,
+    ) {
+        match reading {
+            QuotaReading::Measured {
+                remaining,
+                freshness,
+                ..
+            } => {
+                let pct = remaining.value();
+                let stale = !matches!(freshness, QuotaFreshness::Fresh);
+                let fill_role = if stale {
+                    ThemeRole::Supporting
+                } else if pct < QUOTA_CRITICAL_PERCENT {
+                    ThemeRole::Failure
+                } else if pct < QUOTA_LOW_PERCENT {
+                    ThemeRole::Attention
+                } else {
+                    ThemeRole::Healthy
+                };
+                spans.extend(meter_spans(n, pct, fill_role, false, self.theme));
+                let pct_str = if stale {
+                    format!(" ~{pct}%")
+                } else {
+                    format!(" {pct}%")
+                };
+                let pad = " ".repeat(col_w.saturating_sub(n + display_width(&pct_str)));
+                spans.push(Span::styled(
+                    format!("{pct_str}{pad}"),
+                    self.theme.role(ThemeRole::Ink),
+                ));
+            }
+            QuotaReading::ResetExpected => {
+                spans.push(Span::styled(
+                    format!("{:<col_w$}", "Reset expected"),
+                    self.theme.role(ThemeRole::Attention),
+                ));
+            }
+            QuotaReading::Unlimited => {
+                spans.push(Span::styled(
+                    format!("{:<col_w$}", "Unlimited"),
+                    self.theme.role(ThemeRole::Healthy),
+                ));
+            }
+            QuotaReading::Unknown { .. } => {
+                spans.push(Span::styled(
+                    format!("{:<col_w$}", "Unknown"),
+                    self.theme.role(ThemeRole::Supporting),
+                ));
+            }
+        }
+    }
+
+    fn append_quota_extras(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        account: &AccountConfig,
+        st: &AccountStatus,
+        now: DateTime<Utc>,
+        width: usize,
+    ) {
         if let Some(budget) = &st.key_budget {
             lines.push(Line::styled(
                 budget.summary_line(st.last_probe_error.is_some()),
@@ -742,12 +793,6 @@ impl AccountsFrame<'_> {
                 lines.push(Line::styled(wrapped, self.theme.role(role)));
             }
         }
-
-        lines.push(Line::styled(
-            checked_age_line(status, now),
-            self.theme.role(ThemeRole::Supporting),
-        ));
-        lines
     }
 
     fn sessions_tab_lines(
@@ -758,11 +803,17 @@ impl AccountsFrame<'_> {
         width: usize,
     ) -> Vec<Line<'static>> {
         let active = status.map_or(0, |s| s.sessions.count());
-        let mut lines = vec![rule_heading("Recent sessions", width, self.theme), group_gap()];
+        let mut lines = vec![
+            rule_heading("Recent sessions", width, self.theme),
+            group_gap(),
+        ];
         let note = if active > 0 {
             format!("{active} active sessions on {}", account.id)
         } else {
-            format!("Browse recorded sessions for {} in this folder or all folders.", account.id)
+            format!(
+                "Browse recorded sessions for {} in this folder or all folders.",
+                account.id
+            )
         };
         for wrapped in wrap_cells(&note, width) {
             lines.push(Line::styled(
@@ -866,77 +917,37 @@ impl AccountsFrame<'_> {
         &self,
         account: &AccountConfig,
         status: Option<&AccountStatus>,
-        width: usize,
     ) -> Vec<Line<'static>> {
         let scopes = status.map_or_default(model_scopes);
         let active_scope = scopes
             .get(self.state.scope_index % scopes.len().max(1))
             .cloned();
-        let models: Vec<&ModelBucket> = status.map_or_default(|st| {
+        let count = status.map_or(0, |st| {
             st.model_buckets
                 .iter()
                 .filter(|(model, scope)| {
                     active_scope.as_ref() == Some(*scope) && model_visible(st, model)
                 })
-                .map(|(model, _)| model)
-                .collect()
+                .count()
         });
         let scope_label = active_scope
             .as_ref()
             .map_or_else(|| "All".to_owned(), ToString::to_string);
         let mut lines = vec![
             Line::styled(
-                format!("Connected models ({scope_label}, {} models)", models.len()),
-                self.theme
-                    .role(ThemeRole::Ink)
-                    .add_modifier(Modifier::BOLD),
+                format!("Connected models ({scope_label}, {count} models)"),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
             ),
             group_gap(),
         ];
-        if models.is_empty() {
-            let msg = if account.provider == ProviderKind::Opencode {
-                "No models in catalog yet. Press r to probe."
-            } else {
-                "Model catalog is available for OpenCode accounts."
-            };
-            lines.push(Line::styled(msg, self.theme.role(ThemeRole::Supporting)));
-            return lines;
-        }
-        let model_col_w = if width >= 70 { 32 } else { 20 };
-        if let Some(st) = status {
-            for model in models {
-                let remaining = st.lowest_remaining_percent(model, self.data.now);
-                let blocked = st.active_cooldown(model, self.data.now).is_some();
-                let mut spans = vec![Span::styled(
-                    format!("{:<model_col_w$} ", fit_cells(model.as_str(), model_col_w)),
-                    self.theme.role(if blocked {
-                        ThemeRole::Failure
-                    } else {
-                        ThemeRole::Ink
-                    }),
-                )];
-                if let Some(pct) = remaining {
-                    let fill_role = if blocked || pct.value() < QUOTA_CRITICAL_PERCENT {
-                        ThemeRole::Failure
-                    } else if pct.value() < QUOTA_LOW_PERCENT {
-                        ThemeRole::Attention
-                    } else {
-                        ThemeRole::Healthy
-                    };
-                    spans.extend(meter_spans(10, pct.value(), fill_role, false, self.theme));
-                    spans.push(Span::styled(
-                        format!(" {}%", pct.value()),
-                        self.theme.role(ThemeRole::Ink),
-                    ));
-                } else {
-                    spans.push(Span::styled(
-                        "Unknown",
-                        self.theme.role(ThemeRole::Supporting),
-                    ));
-                }
-                lines.push(clip_line_cells(&Line::from(spans), width));
-            }
-        }
+        lines.extend(quota_view_lines(
+            Some(account.provider),
+            status,
+            self.data.now,
+            true,
+            self.state.scope_index,
+            self.theme,
+        ));
         lines
     }
 
@@ -1128,8 +1139,8 @@ impl AccountsState {
         let max_left = left_pane_action_count(self.detail_tab);
         self.detail_left_cursor = self.detail_left_cursor.min(max_left);
 
-        let is_backtab =
-            code == KeyCode::BackTab || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT));
+        let is_backtab = code == KeyCode::BackTab
+            || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT));
 
         if code == KeyCode::Tab && !is_backtab {
             return self.step_detail_tab(&tabs, account, true);
@@ -1138,6 +1149,61 @@ impl AccountsState {
             return self.step_detail_tab(&tabs, account, false);
         }
 
+        match code {
+            KeyCode::Right
+            | KeyCode::Left
+            | KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::Char('j' | 'k')
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageDown
+            | KeyCode::PageUp => {
+                self.handle_detail_navigation(code, max_left, max_actions);
+            }
+            KeyCode::Char('?') => {
+                self.help = true;
+                self.help_scroll = 0;
+            }
+            KeyCode::Esc => {
+                self.notice = None;
+                self.detail = None;
+                self.detail_column = DetailColumn::Left;
+                self.detail_left_cursor = 0;
+                self.detail_actions_cursor = 0;
+                self.subview_scroll = 0;
+            }
+            KeyCode::Char('r') => return AccountsEffect::Probe,
+            KeyCode::Char('l') => return AccountsEffect::Login(account.id.clone()),
+            KeyCode::Char('o') => return AccountsEffect::Options(account.id.clone()),
+            KeyCode::Char('e') => self.start_edit(account),
+            KeyCode::Char('d' | ' ') => return Self::toggle(account),
+            KeyCode::Char('x') => {
+                self.notice = None;
+                self.removal = Some(RemoveForm::new(account.id.clone()));
+                return AccountsEffect::MeasureProfile(account.id.clone());
+            }
+            KeyCode::Char('T') => return AccountsEffect::OpenTelemetry(account.id.clone()),
+            KeyCode::Char('t') => {
+                self.detail_tab = DetailTab::Stats;
+                self.detail_column = DetailColumn::Left;
+                self.detail_left_cursor = 0;
+                self.subview_scroll = 0;
+                return AccountsEffect::LoadTelemetry(account.id.clone());
+            }
+            KeyCode::Char('g') if self.detail_tab == DetailTab::Models => {
+                self.scope_index = self.scope_index.wrapping_add(1);
+                self.subview_scroll = 0;
+            }
+            KeyCode::Enter => {
+                return self.activate_detail_focus(account);
+            }
+            _ => {}
+        }
+        AccountsEffect::None
+    }
+
+    fn handle_detail_navigation(&mut self, code: KeyCode, max_left: usize, max_actions: usize) {
         match code {
             KeyCode::Right => {
                 if self.detail_column == DetailColumn::Left {
@@ -1185,46 +1251,8 @@ impl AccountsState {
             KeyCode::PageUp => {
                 self.subview_scroll = self.subview_scroll.saturating_sub(SUBVIEW_PAGE_STEP);
             }
-            KeyCode::Char('?') => {
-                self.help = true;
-                self.help_scroll = 0;
-            }
-            KeyCode::Esc => {
-                self.notice = None;
-                self.detail = None;
-                self.detail_column = DetailColumn::Left;
-                self.detail_left_cursor = 0;
-                self.detail_actions_cursor = 0;
-                self.subview_scroll = 0;
-            }
-            KeyCode::Char('r') => return AccountsEffect::Probe,
-            KeyCode::Char('l') => return AccountsEffect::Login(account.id.clone()),
-            KeyCode::Char('o') => return AccountsEffect::Options(account.id.clone()),
-            KeyCode::Char('e') => self.start_edit(account),
-            KeyCode::Char('d' | ' ') => return Self::toggle(account),
-            KeyCode::Char('x') => {
-                self.notice = None;
-                self.removal = Some(RemoveForm::new(account.id.clone()));
-                return AccountsEffect::MeasureProfile(account.id.clone());
-            }
-            KeyCode::Char('T') => return AccountsEffect::OpenTelemetry(account.id.clone()),
-            KeyCode::Char('t') => {
-                self.detail_tab = DetailTab::Stats;
-                self.detail_column = DetailColumn::Left;
-                self.detail_left_cursor = 0;
-                self.subview_scroll = 0;
-                return AccountsEffect::LoadTelemetry(account.id.clone());
-            }
-            KeyCode::Char('g') if self.detail_tab == DetailTab::Models => {
-                self.scope_index = self.scope_index.wrapping_add(1);
-                self.subview_scroll = 0;
-            }
-            KeyCode::Enter => {
-                return self.activate_detail_focus(account);
-            }
             _ => {}
         }
-        AccountsEffect::None
     }
 
     fn step_detail_tab(

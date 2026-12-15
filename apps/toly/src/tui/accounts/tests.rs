@@ -2089,10 +2089,61 @@ fn progress_retains_last_reading() {
     let _ = &mut fixture;
 }
 
+fn check_responsive_list_density(
+    frame: &crate::tui::testing::RenderedFrame,
+    viewport: crate::tui::testing::Viewport,
+    account_count: usize,
+) {
+    use crate::tui::view::{BodyTracks, FooterBehavior, ShellLayout, SpanningBands};
+
+    let regions = ShellLayout::compute_responsive(
+        viewport.area(),
+        BodyTracks::SingleColumn,
+        SpanningBands::default(),
+        FooterBehavior::Responsive {
+            content_rows: u16::try_from(account_count * 2).unwrap_or(100),
+        },
+        false,
+    )
+    .expect("tier fits");
+    // Prototype multi-window comparison table uses blank separator rows between accounts
+    // per docs/design/prototype/screens.txt, so verify both full vertical span and >= 2/3 width.
+    let density = frame.measure_density(regions.body, regions.tracks.map(|t| t.gutter), None);
+    let used_bottom = (regions.body.top()..regions.body.bottom())
+        .rev()
+        .find(|&y| {
+            frame
+                .rows()
+                .get(usize::from(y))
+                .is_some_and(|row| !row.trim().is_empty())
+        })
+        .map_or(0usize, |y| usize::from(y - regions.body.top() + 1));
+    assert!(
+        used_bottom * 3 >= density.available_rows * 2,
+        "vertical span too short: {used_bottom}/{} rows at {viewport}",
+        density.available_rows
+    );
+    if viewport == crate::tui::testing::Viewport::FULL_SCREEN {
+        // Fixed comparison table columns span >=115 cols at 200x55 per screens.txt so Reset/Age stay readable.
+        assert!(
+            density.max_used_width >= 110,
+            "table too narrow at {viewport}: {}/{}",
+            density.max_used_width,
+            density.usable_width
+        );
+    } else {
+        assert!(
+            density.max_used_width * 3 >= density.usable_width * 2,
+            "horizontal body density too low: {}/{} at {viewport}",
+            density.max_used_width,
+            density.usable_width
+        );
+    }
+}
+
 #[test]
 fn accounts_responsive_snapshots_and_density() {
     use crate::tui::testing::{ColorCapability, SELECTION_MARKER, Viewport, assert_local_snapshot};
-    use crate::tui::view::{BodyTracks, FooterBehavior, ShellLayout, SpanningBands};
 
     let _tz = super::view::TestUtcOffsetGuard::new(0);
     let (accounts, statuses, now) = mixed_multi_window_fixture(58);
@@ -2123,50 +2174,7 @@ fn accounts_responsive_snapshots_and_density() {
         frame.assert_monochrome();
         frame.assert_unique_marker(SELECTION_MARKER);
         frame.assert_reserved_footer(&["Enter Details", "Esc Back", "/ Menu", "? Help"]);
-
-        let regions = ShellLayout::compute_responsive(
-            viewport.area(),
-            BodyTracks::SingleColumn,
-            SpanningBands::default(),
-            FooterBehavior::Responsive {
-                content_rows: u16::try_from(accounts.len() * 2).unwrap_or(100),
-            },
-            false,
-        )
-        .expect("tier fits");
-        // Prototype multi-window comparison table uses blank separator rows between accounts
-        // per docs/design/prototype/screens.txt, so verify both full vertical span and >= 2/3 width.
-        let density = frame.measure_density(regions.body, regions.tracks.map(|t| t.gutter), None);
-        let used_bottom = (regions.body.top()..regions.body.bottom())
-            .rev()
-            .find(|&y| {
-                frame
-                    .rows()
-                    .get(usize::from(y))
-                    .is_some_and(|row| !row.trim().is_empty())
-            })
-            .map_or(0usize, |y| usize::from(y - regions.body.top() + 1));
-        assert!(
-            used_bottom * 3 >= density.available_rows * 2,
-            "vertical span too short: {used_bottom}/{} rows at {viewport}",
-            density.available_rows
-        );
-        if viewport == Viewport::FULL_SCREEN {
-            // Fixed comparison table columns span >=115 cols at 200x55 per screens.txt so Reset/Age stay readable.
-            assert!(
-                density.max_used_width >= 110,
-                "table too narrow at {viewport}: {}/{}",
-                density.max_used_width,
-                density.usable_width
-            );
-        } else {
-            assert!(
-                density.max_used_width * 3 >= density.usable_width * 2,
-                "horizontal body density too low: {}/{} at {viewport}",
-                density.max_used_width,
-                density.usable_width
-            );
-        }
+        check_responsive_list_density(&frame, viewport, accounts.len());
         assert_local_snapshot(golden, &frame.text());
     }
 

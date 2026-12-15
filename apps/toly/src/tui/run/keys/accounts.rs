@@ -197,14 +197,12 @@ mod tests {
     use toly_core::{AccountConfig, AccountId};
     use toly_store::AppConfig;
 
-    #[test]
-    fn isolated_env_account_actions_preserve_scope_through_key_adapter() {
-        let paths = IsolatedTestPaths::new();
+    fn isolated_accounts_interface(paths: &IsolatedTestPaths, fixture: &FakeAccounts) -> Interface {
         let env = paths.env_map();
-        let mut cfg = AppConfig::default();
-        let fixture = FakeAccounts::standard_mix();
-        cfg.accounts = fixture.accounts().to_vec();
-
+        let cfg = AppConfig {
+            accounts: fixture.accounts().to_vec(),
+            ..AppConfig::default()
+        };
         let options = UiOptions::resolve(&cfg, |key| {
             if key == "NO_COLOR" {
                 Some(std::ffi::OsString::from("1"))
@@ -215,7 +213,14 @@ mod tests {
         let mut iface = Interface::new(options, paths.home().to_path_buf());
         iface.screen = Screen::Accounts;
         iface.visits.sync_screen(iface.screen);
+        iface
+    }
 
+    #[test]
+    fn isolated_env_account_actions_preserve_scope_through_key_adapter() {
+        let paths = IsolatedTestPaths::new();
+        let fixture = FakeAccounts::standard_mix();
+        let mut iface = isolated_accounts_interface(&paths, &fixture);
         let model = HomeModel::new(HomeData {
             accounts: fixture.accounts(),
             statuses: fixture.statuses(),
@@ -259,9 +264,15 @@ mod tests {
             hints.iter().any(|h| h.key == "Tab" && h.label == "Section"),
             "Account detail hints must expose `Tab Section`: {hints:?}"
         );
-        assert_eq!(iface.accounts.active_detail_tab(), crate::tui::accounts::DetailTab::Quota);
+        assert_eq!(
+            iface.accounts.active_detail_tab(),
+            crate::tui::accounts::DetailTab::Quota
+        );
         iface.on_key(KeyCode::Tab, KeyModifiers::NONE, shown, Duration::ZERO);
-        assert_eq!(iface.accounts.active_detail_tab(), crate::tui::accounts::DetailTab::Sessions);
+        assert_eq!(
+            iface.accounts.active_detail_tab(),
+            crate::tui::accounts::DetailTab::Sessions
+        );
 
         // Inside Sessions tab, Down -> Enter opens Screen::Sessions scoped to claude-work.
         iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
@@ -309,15 +320,23 @@ mod tests {
         // Return to Accounts list and verify rendering at 80x24 and 128x38 under NO_COLOR.
         iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
         assert_eq!(iface.screen, Screen::Accounts);
+        assert_monochrome_viewports(&iface.accounts, data, &profile);
+    }
+
+    fn assert_monochrome_viewports(
+        state: &crate::tui::accounts::AccountsState,
+        data: AccountsData<'_>,
+        profile: &dyn Fn(&AccountConfig) -> String,
+    ) {
+        let theme = ColorCapability::Monochrome.native_theme();
         for viewport in Viewport::ALL {
             let frame = RenderedFrame::draw(viewport, |frame| {
-                let theme = ColorCapability::Monochrome.native_theme();
                 AccountsFrame {
-                    state: &iface.accounts,
+                    state,
                     data,
                     theme: &theme,
                     probed: None,
-                    profile: &profile,
+                    profile,
                     status: None,
                     telemetry: None,
                 }

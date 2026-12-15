@@ -33,8 +33,14 @@ const LIST_HERE_KEYS: &[(&str, &str)] = &[
 
 /// Local shortcuts shown under "Here" when viewing Account Detail.
 const DETAIL_HERE_KEYS: &[(&str, &str)] = &[
-    ("Tab / Shift-Tab", "Cycle detail tabs (Quota, Sessions, Profile, Stats, Models)"),
-    ("Left / Right", "Move between quota/tabs and Account actions"),
+    (
+        "Tab / Shift-Tab",
+        "Cycle detail tabs (Quota, Sessions, Profile, Stats, Models)",
+    ),
+    (
+        "Left / Right",
+        "Move between quota/tabs and Account actions",
+    ),
     ("Enter", "Open tab or run selected action"),
     ("o", "Run with options for this account"),
     ("e", "Edit account ID, label, and priority"),

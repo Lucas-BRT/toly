@@ -1,18 +1,16 @@
 //! Accounts comparison table and Filters and sort sheet.
 
 use super::modes::{provider_display_name, provider_short_name};
-use super::view::{
-    AccountsFrame, fit_with_pad, format_prototype_reset, meter_spans,
-};
+use super::view::{AccountsFrame, fit_with_pad, format_prototype_reset, meter_spans};
 use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMode, SortMode};
 use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_style};
-use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
     SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, display_width, fit_cells,
     group_gap, plain_account_error, render_backdrop, render_clipped_lines, render_responsive_shell,
 };
+use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -28,6 +26,141 @@ use toly_core::{
 const ROOMY_WIDTH_THRESHOLD: usize = 105;
 /// Minimum primary inner width that adds the rightmost `Age` column.
 const AGE_COLUMN_THRESHOLD: usize = 124;
+
+struct TableColumnWidths {
+    roomy: bool,
+    has_age: bool,
+    id_w: usize,
+    agent_w: usize,
+    state_w: usize,
+    win_w: usize,
+    quota_w: usize,
+    reset_w: usize,
+    age_w: usize,
+}
+
+impl TableColumnWidths {
+    const fn for_width(width: usize) -> Self {
+        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
+        let has_age = width >= AGE_COLUMN_THRESHOLD;
+        if roomy {
+            let age_w = if has_age {
+                width.saturating_sub(114)
+            } else {
+                0
+            };
+            let reset_w = if has_age {
+                13
+            } else {
+                width.saturating_sub(100)
+            };
+            Self {
+                roomy,
+                has_age,
+                id_w: 18,
+                agent_w: 17,
+                state_w: 19,
+                win_w: 21,
+                quota_w: 18,
+                reset_w,
+                age_w,
+            }
+        } else {
+            Self {
+                roomy,
+                has_age,
+                id_w: 13,
+                agent_w: 12,
+                state_w: 16,
+                win_w: 15,
+                quota_w: width.saturating_sub(62),
+                reset_w: 0,
+                age_w: 0,
+            }
+        }
+    }
+}
+
+fn window_row_from_reading(label: String, reading: QuotaReading, reset: String) -> WindowRowData {
+    match reading {
+        QuotaReading::Measured {
+            remaining,
+            freshness,
+            ..
+        } => WindowRowData {
+            label,
+            percent: Some(remaining.value()),
+            stale: !matches!(freshness, QuotaFreshness::Fresh),
+            fallback_text: String::new(),
+            fallback_role: ThemeRole::Ink,
+            reset,
+        },
+        QuotaReading::ResetExpected => WindowRowData {
+            label,
+            percent: None,
+            stale: false,
+            fallback_text: "Reset expected".to_owned(),
+            fallback_role: ThemeRole::Attention,
+            reset: "Reset expected".to_owned(),
+        },
+        QuotaReading::Unlimited => WindowRowData {
+            label,
+            percent: None,
+            stale: false,
+            fallback_text: "Unlimited".to_owned(),
+            fallback_role: ThemeRole::Healthy,
+            reset,
+        },
+        QuotaReading::Unknown { .. } => WindowRowData {
+            label,
+            percent: None,
+            stale: false,
+            fallback_text: "Unknown".to_owned(),
+            fallback_role: ThemeRole::Supporting,
+            reset,
+        },
+    }
+}
+
+fn empty_account_window_row(
+    acct_state: AccountState,
+    default_cd_reset: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> WindowRowData {
+    let (fallback_text, fallback_role, reset) = match acct_state {
+        AccountState::Cooling(_) => (
+            "Unknown".to_owned(),
+            ThemeRole::Supporting,
+            default_cd_reset.map_or_else(
+                || "Unknown".to_owned(),
+                |at| format_prototype_reset(at, now),
+            ),
+        ),
+        AccountState::AuthRequired => (
+            "Login required".to_owned(),
+            ThemeRole::Attention,
+            "Unknown".to_owned(),
+        ),
+        AccountState::Disabled => (
+            "Disabled".to_owned(),
+            ThemeRole::Supporting,
+            "Unknown".to_owned(),
+        ),
+        _ => (
+            "Unknown".to_owned(),
+            ThemeRole::Supporting,
+            "Unknown".to_owned(),
+        ),
+    };
+    WindowRowData {
+        label: "—".to_owned(),
+        percent: None,
+        stale: false,
+        fallback_text,
+        fallback_role,
+        reset,
+    }
+}
 
 /// Non-account action rows shown only in empty or filtered-empty states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,185 +567,116 @@ impl AccountsFrame<'_> {
         let mut out = Vec::new();
 
         if let Some(st) = status {
-            let mut windows: Vec<&QuotaWindow> = st
-                .windows
-                .iter()
-                .filter(|w| {
-                    w.remaining.is_some()
-                        || w.is_unlimited()
-                        || w.has_reset_at(now)
-                        || w.resets_at.is_some()
-                })
-                .collect();
-            windows.sort_by_key(|w| {
-                let is_non_default = w.bucket != default_bucket;
-                let period_rank = match w.period() {
-                    Some(WindowPeriod::FiveHours) => 0u8,
-                    Some(WindowPeriod::Week) => 1,
-                    None => 2,
-                };
-                (is_non_default, period_rank)
+            self.push_status_window_rows(&mut out, account, st, roomy);
+        }
+
+        if out.is_empty() {
+            out.push(empty_account_window_row(
+                acct_state,
+                default_cd.map(|c| c.resets_at),
+                now,
+            ));
+        }
+        out
+    }
+
+    fn push_status_window_rows(
+        &self,
+        out: &mut Vec<WindowRowData>,
+        account: &AccountConfig,
+        st: &AccountStatus,
+        roomy: bool,
+    ) {
+        let now = self.data.now;
+        let default_bucket = ModelBucket::default_bucket();
+        let default_cd = st.active_cooldown(&default_bucket, now);
+        let mut windows: Vec<&QuotaWindow> = st
+            .windows
+            .iter()
+            .filter(|w| {
+                w.remaining.is_some()
+                    || w.is_unlimited()
+                    || w.has_reset_at(now)
+                    || w.resets_at.is_some()
+            })
+            .collect();
+        windows.sort_by_key(|w| {
+            let is_non_default = w.bucket != default_bucket;
+            let period_rank = match w.period() {
+                Some(WindowPeriod::FiveHours) => 0u8,
+                Some(WindowPeriod::Week) => 1,
+                None => 2,
+            };
+            (is_non_default, period_rank)
+        });
+
+        for (idx, win) in windows.iter().enumerate() {
+            let reset_at = win.resets_at.or_else(|| {
+                (idx == 0)
+                    .then_some(default_cd)
+                    .flatten()
+                    .map(|c| c.resets_at)
             });
+            let label = prototype_window_label(account.provider, win, roomy);
+            let reading = QuotaReading::from_window(
+                win,
+                st.last_probed_at,
+                st.last_probe_error.is_some(),
+                now,
+            );
+            let reset = reset_at.map_or_else(
+                || "Unknown".to_owned(),
+                |at| format_prototype_reset(at, now),
+            );
+            out.push(window_row_from_reading(label, reading, reset));
+        }
 
-            for (idx, win) in windows.iter().enumerate() {
-                let label = prototype_window_label(account.provider, win, roomy);
-                let reading = QuotaReading::from_window(
-                    win,
-                    st.last_probed_at,
-                    st.last_probe_error.is_some(),
-                    now,
-                );
-                let reset_at = win.resets_at.or_else(|| {
-                    if idx == 0 {
-                        default_cd.map(|c| c.resets_at)
-                    } else {
-                        None
-                    }
-                });
-                let reset = reset_at.map_or_else(
-                    || "Unknown".to_owned(),
-                    |at| format_prototype_reset(at, now),
-                );
-                match reading {
-                    QuotaReading::Measured {
-                        remaining,
-                        freshness,
-                        ..
-                    } => {
-                        let stale = !matches!(freshness, QuotaFreshness::Fresh);
-                        out.push(WindowRowData {
-                            label,
-                            percent: Some(remaining.value()),
-                            stale,
-                            fallback_text: String::new(),
-                            fallback_role: ThemeRole::Ink,
-                            reset,
-                        });
-                    }
-                    QuotaReading::ResetExpected => {
-                        out.push(WindowRowData {
-                            label,
-                            percent: None,
-                            stale: false,
-                            fallback_text: "Reset expected".to_owned(),
-                            fallback_role: ThemeRole::Attention,
-                            reset: "Reset expected".to_owned(),
-                        });
-                    }
-                    QuotaReading::Unlimited => {
-                        out.push(WindowRowData {
-                            label,
-                            percent: None,
-                            stale: false,
-                            fallback_text: "Unlimited".to_owned(),
-                            fallback_role: ThemeRole::Healthy,
-                            reset,
-                        });
-                    }
-                    QuotaReading::Unknown { .. } => {
-                        out.push(WindowRowData {
-                            label,
-                            percent: None,
-                            stale: false,
-                            fallback_text: "Unknown".to_owned(),
-                            fallback_role: ThemeRole::Supporting,
-                            reset,
-                        });
-                    }
-                }
-            }
-
-            if let Some(budget) = &st.key_budget {
-                out.push(WindowRowData {
-                    label: "Budget".to_owned(),
-                    percent: None,
-                    stale: st.last_probe_error.is_some(),
-                    fallback_text: format!("${}", budget.remaining_usd),
-                    fallback_role: ThemeRole::Healthy,
-                    reset: "Unknown".to_owned(),
-                });
-            }
-            for metric in &st.metrics {
-                let is_stale =
-                    st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
-                let label = if roomy {
-                    "Requests".to_owned()
+        if let Some(budget) = &st.key_budget {
+            out.push(WindowRowData {
+                label: "Budget".to_owned(),
+                percent: None,
+                stale: st.last_probe_error.is_some(),
+                fallback_text: format!("${}", budget.remaining_usd),
+                fallback_role: ThemeRole::Healthy,
+                reset: "Unknown".to_owned(),
+            });
+        }
+        for metric in &st.metrics {
+            let is_stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
+            out.push(WindowRowData {
+                label: if roomy { "Requests" } else { "Req." }.to_owned(),
+                percent: None,
+                stale: is_stale,
+                fallback_text: metric.compact_label(is_stale),
+                fallback_role: if is_stale {
+                    ThemeRole::Attention
                 } else {
-                    "Req.".to_owned()
-                };
-                out.push(WindowRowData {
-                    label,
-                    percent: None,
-                    stale: is_stale,
-                    fallback_text: metric.compact_label(is_stale),
-                    fallback_role: if is_stale {
-                        ThemeRole::Attention
-                    } else {
-                        ThemeRole::Ink
-                    },
-                    reset: "Unknown".to_owned(),
-                });
-            }
-            for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
-                let covered = windows
-                    .iter()
-                    .any(|w| w.bucket == cd.bucket && w.resets_at.is_some());
-                if !covered && cd.bucket != default_bucket {
-                    let label = if account.provider == ProviderKind::Agy
-                        && cd.bucket.as_str() == "claude"
-                    {
+                    ThemeRole::Ink
+                },
+                reset: "Unknown".to_owned(),
+            });
+        }
+        for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
+            let covered = windows
+                .iter()
+                .any(|w| w.bucket == cd.bucket && w.resets_at.is_some());
+            if !covered && cd.bucket != default_bucket {
+                let label =
+                    if account.provider == ProviderKind::Agy && cd.bucket.as_str() == "claude" {
                         "Claude+GPT".to_owned()
                     } else {
                         capitalize_first(cd.bucket.as_str())
                     };
-                    out.push(WindowRowData {
-                        label,
-                        percent: None,
-                        stale: false,
-                        fallback_text: "Cooldown".to_owned(),
-                        fallback_role: ThemeRole::Attention,
-                        reset: format_prototype_reset(cd.resets_at, now),
-                    });
-                }
+                out.push(WindowRowData {
+                    label,
+                    percent: None,
+                    stale: false,
+                    fallback_text: "Cooldown".to_owned(),
+                    fallback_role: ThemeRole::Attention,
+                    reset: format_prototype_reset(cd.resets_at, now),
+                });
             }
         }
-
-        if out.is_empty() {
-            let (fallback_text, fallback_role, reset) = match acct_state {
-                AccountState::Cooling(_) => (
-                    "Unknown".to_owned(),
-                    ThemeRole::Supporting,
-                    default_cd.map_or_else(
-                        || "Unknown".to_owned(),
-                        |cd| format_prototype_reset(cd.resets_at, now),
-                    ),
-                ),
-                AccountState::AuthRequired => (
-                    "Login required".to_owned(),
-                    ThemeRole::Attention,
-                    "Unknown".to_owned(),
-                ),
-                AccountState::Disabled => (
-                    "Disabled".to_owned(),
-                    ThemeRole::Supporting,
-                    "Unknown".to_owned(),
-                ),
-                _ => (
-                    "Unknown".to_owned(),
-                    ThemeRole::Supporting,
-                    "Unknown".to_owned(),
-                ),
-            };
-            out.push(WindowRowData {
-                label: "—".to_owned(),
-                percent: None,
-                stale: false,
-                fallback_text,
-                fallback_role,
-                reset,
-            });
-        }
-        out
     }
 
     fn quota_cell_spans(
@@ -644,7 +708,10 @@ impl AccountsFrame<'_> {
             } else {
                 self.theme.role(row.fallback_role)
             };
-            vec![Span::styled(fit_with_pad(&row.fallback_text, quota_w), style)]
+            vec![Span::styled(
+                fit_with_pad(&row.fallback_text, quota_w),
+                style,
+            )]
         }
     }
 
@@ -655,7 +722,6 @@ impl AccountsFrame<'_> {
         width: usize,
     ) -> Vec<Line<'static>> {
         let roomy = width >= ROOMY_WIDTH_THRESHOLD;
-        let has_age = width >= AGE_COLUMN_THRESHOLD;
         let status = self.data.status(account);
         let acct_state = self.data.state_of(account);
         let health = AccountStatus::classify(
@@ -674,99 +740,26 @@ impl AccountsFrame<'_> {
             .first()
             .map_or_else(|| "Unknown".to_owned(), |r| r.reset.clone());
 
-        let (id_w, agent_w, state_w, win_w, quota_w, reset_w, age_w) = if roomy {
-            let age_w = if has_age { width.saturating_sub(114) } else { 0 };
-            let reset_w = if has_age {
-                13
-            } else {
-                width.saturating_sub(100)
-            };
-            (18, 17, 19, 21, 18, reset_w, age_w)
-        } else {
-            (13, 12, 16, 15, width.saturating_sub(62), 0, 0)
-        };
-
+        let cols = TableColumnWidths::for_width(width);
         let mut lines = Vec::with_capacity(win_rows.len() + usize::from(!roomy));
         let age_text = short_age_cell(self.probed, account, status, self.data.now);
 
         for (sub_idx, wrow) in win_rows.into_iter().enumerate() {
-            let first = sub_idx == 0;
-            let row_sel = selected && first;
-            let base_style = if row_sel {
-                self.theme.role(ThemeRole::Selection)
-            } else {
-                self.theme.role(ThemeRole::Ink)
-            };
-            let muted_style = if row_sel {
-                self.theme.role(ThemeRole::Selection)
-            } else {
-                self.theme.role(ThemeRole::Supporting)
-            };
-            let id_style = if row_sel {
-                self.theme.role(ThemeRole::Selection)
-            } else {
-                self.theme.role(ThemeRole::Ink)
-            };
-
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            if first {
-                spans.push(Span::styled(action_prefix(selected), id_style));
-                spans.push(Span::styled(
-                    fit_with_pad(account.id.as_str(), id_w),
-                    id_style,
-                ));
-                spans.push(Span::styled(" ", base_style));
-                spans.push(Span::styled(
-                    fit_with_pad(provider_display_name(account.provider), agent_w),
-                    base_style,
-                ));
-                spans.push(Span::styled(" ", base_style));
-                let st_style = if row_sel {
-                    self.theme.role(ThemeRole::Selection)
-                } else {
-                    state_style_resolved
-                };
-                spans.push(Span::styled(
-                    fit_with_pad(&acct_state.marked_label(), state_w),
-                    st_style,
-                ));
-            } else {
-                spans.push(Span::styled(
-                    format!(
-                        "{UNSELECTED_PREFIX}{} {} {}",
-                        " ".repeat(id_w),
-                        " ".repeat(agent_w),
-                        " ".repeat(state_w)
-                    ),
-                    Style::default(),
-                ));
-            }
-            spans.push(Span::styled(" ", base_style));
-            spans.push(Span::styled(fit_with_pad(&wrow.label, win_w), muted_style));
-            spans.push(Span::styled(" ", base_style));
-            spans.extend(self.quota_cell_spans(&wrow, roomy, row_sel, quota_w));
-
-            if roomy {
-                spans.push(Span::styled(" ", base_style));
-                if has_age {
-                    spans.push(Span::styled(
-                        fit_with_pad(&wrow.reset, reset_w),
-                        muted_style,
-                    ));
-                    spans.push(Span::styled(" ", base_style));
-                    let age_cell = if first { &age_text } else { "" };
-                    spans.push(Span::styled(fit_cells(age_cell, age_w), muted_style));
-                } else {
-                    spans.push(Span::styled(fit_cells(&wrow.reset, reset_w), muted_style));
-                }
-            }
-            lines.push(Line::from(spans));
+            lines.push(self.format_table_row(
+                account,
+                acct_state,
+                state_style_resolved,
+                &wrow,
+                &cols,
+                &age_text,
+                selected,
+                sub_idx == 0,
+            ));
         }
 
         if !roomy {
             let checked = compact_age_label(self.probed, account, status, self.data.now);
-            let meta = if status.is_some_and(|s| !s.windows.is_empty() || !s.cooldowns.is_empty())
-            {
+            let meta = if status.is_some_and(|s| !s.windows.is_empty() || !s.cooldowns.is_empty()) {
                 format!("Checked {checked}    Next reset {first_reset}")
             } else {
                 format!("Checked {checked}")
@@ -781,6 +774,91 @@ impl AccountsFrame<'_> {
         }
 
         lines
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn format_table_row(
+        &self,
+        account: &AccountConfig,
+        acct_state: AccountState,
+        state_style_resolved: Style,
+        wrow: &WindowRowData,
+        cols: &TableColumnWidths,
+        age_text: &str,
+        selected: bool,
+        first: bool,
+    ) -> Line<'static> {
+        let row_sel = selected && first;
+        let base_style = if row_sel {
+            self.theme.role(ThemeRole::Selection)
+        } else {
+            self.theme.role(ThemeRole::Ink)
+        };
+        let muted_style = if row_sel {
+            self.theme.role(ThemeRole::Selection)
+        } else {
+            self.theme.role(ThemeRole::Supporting)
+        };
+
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        if first {
+            let st_style = if row_sel {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                state_style_resolved
+            };
+            spans.push(Span::styled(action_prefix(selected), base_style));
+            spans.push(Span::styled(
+                fit_with_pad(account.id.as_str(), cols.id_w),
+                base_style,
+            ));
+            spans.push(Span::styled(" ", base_style));
+            spans.push(Span::styled(
+                fit_with_pad(provider_display_name(account.provider), cols.agent_w),
+                base_style,
+            ));
+            spans.push(Span::styled(" ", base_style));
+            spans.push(Span::styled(
+                fit_with_pad(&acct_state.marked_label(), cols.state_w),
+                st_style,
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!(
+                    "{UNSELECTED_PREFIX}{} {} {}",
+                    " ".repeat(cols.id_w),
+                    " ".repeat(cols.agent_w),
+                    " ".repeat(cols.state_w)
+                ),
+                Style::default(),
+            ));
+        }
+        spans.push(Span::styled(" ", base_style));
+        spans.push(Span::styled(
+            fit_with_pad(&wrow.label, cols.win_w),
+            muted_style,
+        ));
+        spans.push(Span::styled(" ", base_style));
+        spans.extend(self.quota_cell_spans(wrow, cols.roomy, row_sel, cols.quota_w));
+
+        if cols.roomy {
+            spans.push(Span::styled(" ", base_style));
+            if cols.has_age {
+                spans.push(Span::styled(
+                    fit_with_pad(&wrow.reset, cols.reset_w),
+                    muted_style,
+                ));
+                spans.push(Span::styled(" ", base_style));
+                let age_cell = if first { age_text } else { "" };
+                spans.push(Span::styled(fit_cells(age_cell, cols.age_w), muted_style));
+            } else {
+                spans.push(Span::styled(
+                    fit_cells(&wrow.reset, cols.reset_w),
+                    muted_style,
+                ));
+            }
+        }
+        Line::from(spans)
     }
 
     fn append_empty_notice(&self, items: &mut Vec<RenderedItem>) {

@@ -174,7 +174,10 @@ fn renders_active_and_open_sessions_and_filters_with_f() {
     assert!(rendered.contains("2h ago"));
     // Current-folder mode collapses other folders below as `▸ <folder>   <count>`.
     let raw_rendered = render_mono(&state, Viewport::MINIMUM).text();
-    assert!(raw_rendered.contains("▸ other / no folder   1"), "{raw_rendered}");
+    assert!(
+        raw_rendered.contains("▸ other / no folder   1"),
+        "{raw_rendered}"
+    );
     assert!(!rendered.contains("Investigate locks"));
 
     // Move down to the collapsed other folder and press Enter to expand to all folders.
@@ -635,7 +638,10 @@ fn resume_keeps_owner_and_forwarded_arguments() {
 
     let frame = render_mono(&state, Viewport::MINIMUM);
     let text = frame.single_spaced_text();
-    assert!(!text.contains("Toly / Sessions"), "unexpected title:\n{text}");
+    assert!(
+        !text.contains("Toly / Sessions"),
+        "unexpected title:\n{text}"
+    );
     assert!(text.contains("▾ "), "missing collapsible folder:\n{text}");
     assert!(
         text.contains("claude-main"),
@@ -773,9 +779,15 @@ fn overflow_reaches_last_cached_session() {
 
     // Before `m`, each tier caps visible sessions by height and offers a muted `<n> more` row.
     let min_text = render_mono(&state, Viewport::COMPACT).single_spaced_text();
-    assert!(min_text.contains("42 more"), "expected `42 more` at 80x24:\n{min_text}");
+    assert!(
+        min_text.contains("42 more"),
+        "expected `42 more` at 80x24:\n{min_text}"
+    );
     let full_text = render_mono(&state, Viewport::FULL_SCREEN).single_spaced_text();
-    assert!(full_text.contains("27 more"), "expected `27 more` at 200x55:\n{full_text}");
+    assert!(
+        full_text.contains("27 more"),
+        "expected `27 more` at 200x55:\n{full_text}"
+    );
 
     // Expanding `<n> more` (via `m`) lets End reach the last cached session.
     state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
@@ -883,10 +895,7 @@ fn late_filter_result_cannot_replace_scope() {
     assert!(state.notice.is_none());
 }
 
-#[test]
-fn prototype_sessions_layout_height_collapsed_folders_and_more() {
-    let now = fixed_now();
-    let cwd = PathBuf::from("/repo/toly");
+fn sessions_across_two_folders(cwd: &Path, now: chrono::DateTime<Utc>) -> Vec<ListedSession> {
     let mut sessions = Vec::new();
     for idx in 0..18 {
         sessions.push(ListedSession {
@@ -897,8 +906,8 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
                     .parse()
                     .expect("sid"),
                 title: Some(format!("Toly session {idx:02}")),
-                directory: Some(cwd.clone()),
-                updated_at: now - Duration::minutes(i64::try_from(idx).expect("i64")),
+                directory: Some(cwd.to_path_buf()),
+                updated_at: now - Duration::minutes(i64::from(idx)),
                 state: SessionState::Saved,
             },
             account_active_pids: 0,
@@ -914,18 +923,23 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
                     .expect("sid"),
                 title: Some(format!("Dotfiles session {idx:02}")),
                 directory: Some(PathBuf::from("/repo/dotfiles")),
-                updated_at: now - Duration::hours(1 + i64::try_from(idx).expect("i64")),
+                updated_at: now - Duration::hours(1 + i64::from(idx)),
                 state: SessionState::Saved,
             },
             account_active_pids: 0,
         });
     }
+    sessions
+}
 
-    let mut state = SessionsState::new(
-        cwd.clone(),
-        SessionFilter::for_directory(Some(cwd)),
-        vec![],
-    );
+#[test]
+fn prototype_sessions_layout_height_collapsed_folders_and_more() {
+    let now = fixed_now();
+    let cwd = PathBuf::from("/repo/toly");
+    let sessions = sessions_across_two_folders(&cwd, now);
+
+    let mut state =
+        SessionsState::new(cwd.clone(), SessionFilter::for_directory(Some(cwd)), vec![]);
     state.set_test_clock(now, Some(5));
     state.set_report(SessionScanReport {
         sessions,
@@ -937,14 +951,30 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
     let compact_text = assert_responsive_invariants(
         &compact,
         ColorCapability::Monochrome,
-        &["Enter Resume", "Esc Back", "f Find", "a All folders", "/ Menu", "? Help"],
+        &[
+            "Enter Resume",
+            "Esc Back",
+            "f Find",
+            "a All folders",
+            "/ Menu",
+            "? Help",
+        ],
         SELECTION_MARKER,
         &["▾ /repo/toly", "12 more", "▸ /repo/dotfiles 2"],
     );
-    assert!(compact.text().contains("▸ /repo/dotfiles   2"), "{}", compact.text());
+    assert!(
+        compact.text().contains("▸ /repo/dotfiles   2"),
+        "{}",
+        compact.text()
+    );
     assert!(!compact_text.contains("Conversations"), "{compact_text}");
     assert!(!compact_text.contains('·'), "{compact_text}");
-    assert!(!compact_text.contains("c Clear") && !compact_text.contains("m More") && !compact_text.contains("r Reload"), "{compact_text}");
+    assert!(
+        !compact_text.contains("c Clear")
+            && !compact_text.contains("m More")
+            && !compact_text.contains("r Reload"),
+        "{compact_text}"
+    );
 
     // At 120x40: grows with height -> 14 sessions -> "4 more", and footer adds p Provider & u Account.
     let laptop = render_mono(&state, Viewport::LAPTOP);
@@ -962,9 +992,18 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
             "? Help",
         ],
         SELECTION_MARKER,
-        &["▾ /repo/toly", "Toly session 13", "4 more", "▸ /repo/dotfiles 2"],
+        &[
+            "▾ /repo/toly",
+            "Toly session 13",
+            "4 more",
+            "▸ /repo/dotfiles 2",
+        ],
     );
-    assert!(laptop.text().contains("▸ /repo/dotfiles   2"), "{}", laptop.text());
+    assert!(
+        laptop.text().contains("▸ /repo/dotfiles   2"),
+        "{}",
+        laptop.text()
+    );
     assert!(!laptop_text.contains("Toly session 14"), "{laptop_text}");
     assert!(!laptop_text.contains("Load more"), "{laptop_text}");
     assert!(!laptop_text.contains("Selected session"), "{laptop_text}");
@@ -974,7 +1013,11 @@ fn prototype_sessions_layout_height_collapsed_folders_and_more() {
     let full_text = full.single_spaced_text();
     assert!(full_text.contains("Toly session 17"), "{full_text}");
     assert!(!full_text.contains(" more"), "{full_text}");
-    assert!(full.text().contains("▸ /repo/dotfiles   2"), "{}", full.text());
+    assert!(
+        full.text().contains("▸ /repo/dotfiles   2"),
+        "{}",
+        full.text()
+    );
 }
 
 #[test]

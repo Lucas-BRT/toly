@@ -258,7 +258,10 @@ impl SessionsState {
     }
 
     /// Updates known account IDs for the `u` Account filter sheet.
-    pub(in crate::tui) fn set_known_accounts(&mut self, accounts: impl IntoIterator<Item = AccountId>) {
+    pub(in crate::tui) fn set_known_accounts(
+        &mut self,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) {
         self.known_accounts.extend(accounts);
     }
 
@@ -435,6 +438,7 @@ impl SessionsState {
     }
 
     /// Whether any folder, provider, account, or search filter narrows the loaded list.
+    #[cfg(test)]
     pub(super) const fn has_scope_restriction(&self) -> bool {
         self.filter.directory.is_some()
             || self.filter.provider.is_some()
