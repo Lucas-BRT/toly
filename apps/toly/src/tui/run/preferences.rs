@@ -64,6 +64,11 @@ impl Interface {
         self.settings_jobs.poll(host, &mut effects);
     }
 
+    pub(in crate::tui::run) fn flush_settings_mutations(&mut self, host: &mut impl Host) {
+        let mut effects = settings_effects!(self);
+        self.settings_jobs.flush_mutations(host, &mut effects);
+    }
+
     /// Passes on to the terminal and the refresh what a saved preference changed.
     pub(in crate::tui::run) fn restyle(
         &mut self,

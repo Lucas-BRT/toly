@@ -473,7 +473,7 @@ pub(crate) fn run_with_sessions(
     }
 
     interface.account_reads.cancel_all();
-    interface.settings_jobs.cancel_reads();
+    interface.flush_settings_mutations(host);
     Ok(())
 }
 

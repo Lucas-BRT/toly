@@ -252,6 +252,33 @@ impl SettingsJobs {
         }
     }
 
+    /// Waits for any in-flight or queued mutation to finish persisting before exit.
+    pub(in crate::tui::run) fn flush_mutations(
+        &mut self,
+        host: &mut impl Host,
+        effects: &mut SettingsEffects<'_>,
+    ) {
+        self.cancel_reads();
+        while let Some(active) = self.in_flight.take() {
+            if let Ok(outcome) = active.rx.recv() {
+                match outcome {
+                    MutationOutcome::Prefer { change, result } => {
+                        self.finish_prefer(change, result, host, effects);
+                    }
+                    MutationOutcome::Calibrate(result) => {
+                        self.finish_calibrate(result, host, effects);
+                    }
+                    MutationOutcome::Tool(result) => self.finish_tool(result, host, effects),
+                    MutationOutcome::Setup(result) => self.finish_setup(result, host, effects),
+                }
+                self.cancel_reads();
+            }
+            if let Some(next) = self.queue.pop_front() {
+                self.dispatch_mutation(next, host, effects);
+            }
+        }
+    }
+
     /// Enqueues a Settings/maintenance mutation, rejecting duplicates and serializing execution.
     pub(in crate::tui::run) fn enqueue_mutation(
         &mut self,
