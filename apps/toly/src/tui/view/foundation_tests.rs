@@ -51,7 +51,7 @@ fn shell_reserves_footer_at_minimum() {
     let spec = ShellSpec {
         title: "Launch",
         title_right: Some("2 ready"),
-        context: "~/Projects/toly · most-quota",
+        context: "~/Projects/toly, most-quota",
         selected_action: Some("Run"),
         hints: ShellHints {
             esc_label: Some("Back"),
@@ -67,7 +67,7 @@ fn shell_reserves_footer_at_minimum() {
             override_mode: None,
         },
         status: Some(ShellStatus {
-            text: "Ready · claude-work [###..] 62% left",
+            text: "Ready, claude-work [###..] 62% left",
             role: ThemeRole::Healthy,
         }),
         split: ShellSplit::SingleColumn,
@@ -77,26 +77,20 @@ fn shell_reserves_footer_at_minimum() {
         frame.render_widget(Paragraph::new(overflow_body.join("\n")), regions.primary);
     });
 
-    assert_eq!(regions.body.height, 18);
+    assert_eq!(regions.body.height, 20);
     assert_eq!(regions.footer.y, 23);
 
     for (idx, row) in rows.iter().enumerate() {
         assert!(row.starts_with("  "), "row {idx} missing left inset: {row}");
         assert!(row.ends_with("  "), "row {idx} missing right inset: {row}");
     }
-    assert!(rows[0].contains("Launch"), "row 0 title: {}", rows[0]);
     assert!(
-        rows[1].contains("~/Projects/toly"),
-        "row 1 context: {}",
-        rows[1]
+        rows[0].trim().is_empty(),
+        "top inset must remain blank: {}",
+        rows[0]
     );
     assert!(
-        rows[2].trim().is_empty(),
-        "row 2 must be blank: {}",
-        rows[2]
-    );
-    assert!(
-        rows[21].contains("Ready · claude-work"),
+        rows[21].contains("Ready, claude-work"),
         "row 21 status: {}",
         rows[21]
     );
@@ -132,6 +126,46 @@ fn shell_reserves_footer_at_minimum() {
     assert!(line.contains("Esc Back"), "{line}");
     assert!(line.contains("/ Menu"), "{line}");
     assert!(line.contains("? Help"), "{line}");
+}
+
+#[test]
+fn footer_shows_project_branch_until_hints_need_the_width() {
+    let theme = Theme::default();
+    let spec = ShellSpec {
+        title: "Launch",
+        title_right: None,
+        context: "~/Projects/toly (main)",
+        selected_action: Some("Run"),
+        hints: ShellHints {
+            esc_label: None,
+            menu: true,
+            help: true,
+            secondary: &[("o", "Options")],
+            override_mode: None,
+        },
+        status: None,
+        split: ShellSplit::SingleColumn,
+    };
+    let (rows, _) = render_rows_with_theme(80, 24, &theme, &spec, |_, _| {});
+    assert!(rows[23].contains('('), "footer context: {}", rows[23]);
+    assert!(!rows[0].contains("Launch"), "title row: {}", rows[0]);
+
+    let crowded = ShellSpec {
+        hints: ShellHints {
+            esc_label: Some("Back"),
+            menu: true,
+            help: true,
+            secondary: &[
+                ("o", "Options"),
+                ("c", "Continue last"),
+                ("a", "Add account"),
+            ],
+            override_mode: None,
+        },
+        ..spec
+    };
+    let (rows, _) = render_rows_with_theme(80, 24, &theme, &crowded, |_, _| {});
+    assert!(!rows[23].contains("(main)"), "crowded footer: {}", rows[23]);
 }
 
 #[test]
@@ -250,6 +284,7 @@ fn long_ids_fit_display_cells() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn foundation_shell_golden_and_no_color_accept() {
     let now: DateTime<Utc> = FIXED_NOW.parse().expect("instant");
     let bucket = ModelBucket::default_bucket();
@@ -268,7 +303,7 @@ fn foundation_shell_golden_and_no_color_accept() {
     let spec = ShellSpec {
         title: "Launch",
         title_right: Some("2 accounts"),
-        context: "~/Projects/toly · policy most-quota",
+        context: "~/Projects/toly, policy most-quota",
         selected_action: Some("Run"),
         hints: ShellHints {
             esc_label: Some("Back"),
@@ -278,7 +313,7 @@ fn foundation_shell_golden_and_no_color_accept() {
             override_mode: None,
         },
         status: Some(ShellStatus {
-            text: "claude-work Ready · 5h [###..] 62% left",
+            text: "claude-work Ready, 5h [###..] 62% left",
             role: ThemeRole::Healthy,
         }),
         split: ShellSplit::PassivePreview,
@@ -292,7 +327,7 @@ fn foundation_shell_golden_and_no_color_accept() {
                     theme,
                     true,
                     &format!(
-                        "Run claude-work · {} · {}",
+                        "Run claude-work, {}  {}",
                         health_label(AccountHealth::Ready),
                         ready_reading.format_with_track()
                     ),
@@ -302,7 +337,7 @@ fn foundation_shell_golden_and_no_color_accept() {
                     theme,
                     false,
                     &format!(
-                        "Run codex-new · {} · {}",
+                        "Run codex-new, {}  {}",
                         health_label(AccountHealth::Unknown),
                         unknown_reading.format_with_track()
                     ),
@@ -339,6 +374,10 @@ fn foundation_shell_golden_and_no_color_accept() {
             .map(|row| row.trim_end())
             .collect::<Vec<_>>()
             .join("\n")
+    );
+    assert!(
+        !snapshot_text.contains('·'),
+        "shared shell snapshot contains a middle dot"
     );
     assert_local_snapshot("foundation-shell", &snapshot_text);
 

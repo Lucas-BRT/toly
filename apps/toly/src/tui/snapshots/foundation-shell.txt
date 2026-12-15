@@ -1,8 +1,6 @@
-  Launch                                                            2 accounts
-  ~/Projects/toly · policy most-quota
 
-  > Run claude-work · Ready · [###..] 62% left
-    Run codex-new · Unknown · unknown
+  > Run claude-work, Ready  [###..] 62% left
+    Run codex-new, Unknown  unknown
 
     Options
     Accounts
@@ -19,6 +17,8 @@
 
 
 
-  claude-work Ready · 5h [###..] 62% left
+
+
+  claude-work Ready, 5h [###..] 62% left
 
   Enter Run  o Options  a Add  Esc Back  / Menu  ? Help

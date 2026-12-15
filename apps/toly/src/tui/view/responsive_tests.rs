@@ -152,18 +152,18 @@ fn short_content_attaches_hints() {
         let regions = captured.expect("fits");
         assert!(regions.footer_attached, "{width}x{height} should attach");
         assert!(!regions.overflow);
-        assert_eq!(regions.body.y, 3);
+        assert_eq!(regions.body.y, 1);
         assert_eq!(regions.body.height, 6);
         assert_eq!(regions.footer.y, 10);
         assert!(regions.footer.y < height - 1);
 
-        // With status: status sits immediately below content (y=9), footer at y=10.
+        // With status: status sits immediately below content, then the footer.
         let with_status = base_spec(
             BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
             SpanningBands::default(),
             FooterBehavior::Responsive { content_rows: 6 },
             Some(ShellStatus {
-                text: "codex-home needs login · l Log in",
+                text: "codex-home needs login, l Log in",
                 role: ThemeRole::Attention,
             }),
         );
@@ -176,8 +176,8 @@ fn short_content_attaches_hints() {
         )
         .expect("fits");
         assert!(regions_status.footer_attached);
-        assert_eq!(regions_status.status.y, 9);
-        assert_eq!(regions_status.footer.y, 10);
+        assert_eq!(regions_status.status.y, 7);
+        assert_eq!(regions_status.footer.y, 8);
     }
 }
 
@@ -195,7 +195,7 @@ fn overflow_pins_hints_and_keeps_last_row_reachable() {
     ] {
         let total_rows = 90usize;
         let status = has_status.then_some(ShellStatus {
-            text: "More items below · scroll to continue",
+            text: "More items below, scroll to continue",
             role: ThemeRole::Supporting,
         });
         let spec = base_spec(
@@ -471,7 +471,7 @@ fn render_showcase_top_band(
             theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("  ·  {}  ·  {SAMPLE_LONG_PATH}", account.provider),
+            format!("  {}  {SAMPLE_LONG_PATH}", account.provider),
             theme.role(ThemeRole::Supporting),
         ),
     ]);
@@ -534,11 +534,11 @@ fn render_showcase_primary(
         let state_col = fit_cells(&health_label(health), 14);
         let quota_col = reading.format_with_track();
         let detail_note = match health {
-            AccountHealth::Cooling(_) => "resets in 1h30m · checked 12m ago".to_owned(),
-            AccountHealth::AuthRequired => "login expired · run login to check".to_owned(),
-            AccountHealth::Disabled => "excluded from routing · disabled".to_owned(),
-            AccountHealth::Unknown => "no saved reading · probe to measure".to_owned(),
-            _ => format!("resets 16:40 · checked 12m ago · {}", account.label),
+            AccountHealth::Cooling(_) => "resets in 1h30m, checked 12m ago".to_owned(),
+            AccountHealth::AuthRequired => "login expired, run login to check".to_owned(),
+            AccountHealth::Disabled => "excluded from routing, disabled".to_owned(),
+            AccountHealth::Unknown => "no saved reading, probe to measure".to_owned(),
+            _ => format!("resets 16:40, checked 12m ago, {}", account.label),
         };
         let row_text = match tier {
             ShellTier::Compact | ShellTier::Laptop => {
@@ -586,14 +586,14 @@ fn render_showcase_supporting(
     let mut detail_lines = vec![
         Line::styled(
             format!(
-                "Provider: {}  ·  Priority {}",
+                "Provider: {}  Priority {}",
                 sel_acc.provider, sel_acc.priority
             ),
             theme.role(ThemeRole::Ink),
         ),
         Line::styled(
             format!(
-                "Label: {}  ·  Quota: {}",
+                "Label: {}  Quota: {}",
                 sel_acc.label,
                 reading.format_with_track()
             ),
@@ -642,14 +642,14 @@ fn render_responsive_showcase(
     let mut captured_regions = None;
     let mut extents = RecordedExtents::new();
     let status_line = (!short_mode).then_some(ShellStatus {
-        text: "codex-home Cooldown · resets in 1h30m · More accounts below",
+        text: "codex-home Cooldown, resets in 1h30m, More accounts below",
         role: ThemeRole::Attention,
     });
     let title_right = format!("{total_rows} accounts");
     let spec = ResponsiveShellSpec {
         title: "Toly / Accounts",
         title_right: Some(&title_right),
-        context: "~/Projects/acme-platform · problems first · all providers",
+        context: "~/Projects/acme-platform, problems first, all providers",
         selected_action: Some("Details"),
         hints: ShellHints {
             esc_label: Some("Back"),
@@ -745,10 +745,9 @@ fn responsive_shell_snapshots_density_no_color_and_ansi16_at_all_three_targets()
         ansi_frame.assert_bounds();
         ansi_frame.assert_color_capability(ColorCapability::Basic16);
         ansi_frame.assert_unique_marker(SELECTION_MARKER);
-        ansi_frame.assert_text_role("Toly / Accounts", &ansi16, ThemeRole::Ink);
-        ansi_frame.assert_text_has_modifier("Toly / Accounts", Modifier::BOLD);
+        assert!(!ansi_frame.single_spaced_text().contains("Toly / Accounts"));
         ansi_frame.assert_text_role(
-            "codex-home Cooldown · resets in 1h30m · More accounts below",
+            "codex-home Cooldown, resets in 1h30m, More accounts below",
             &ansi16,
             ThemeRole::Attention,
         );

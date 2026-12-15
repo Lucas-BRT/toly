@@ -1,15 +1,15 @@
-  Toly / Accounts                                                                                           4 accounts
-  ~/Projects/acme-platform · problems first · all providers
 
-  Active selection: claude-work  ·  claude  ·  /home/developer/workspaces/acme-platform/services/billing-core/src/han…
+  Active selection: claude-work  claude  /home/developer/workspaces/acme-platform/services/billing-core/src/handlers/…
     Account        Provider  State           5h window                     Supporting detail
 
   > claude-work    claude   Ready          [###..] 72% left     reset…    claude-work
-    codex-home     codex    Cooldown (1h3… unknown              reset…    Provider: claude  ·  Priority 50
-    claude-backup  claude   Login required unknown · probe failed log…    Label: Work  ·  Quota: [###..] 72% left
+    codex-home     codex    Cooldown (1h3… unknown              reset…    Provider: claude  Priority 50
+    claude-backup  claude   Login required unknown, probe failed logi…    Label: Work  Quota: [###..] 72% left
     codex-lab      codex    Disabled       unknown              exclu…    Profile path: /home/developer/workspaces/ac…
 
-  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help
+  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help           ~/Projects/toly-ux-X1 (ux/X1)
+
+
 
 
 

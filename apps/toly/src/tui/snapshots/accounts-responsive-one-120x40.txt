@@ -1,5 +1,3 @@
-  Toly / Accounts                                                                                            1 account
-  Problems first  ·  1 ready
 
     Account        Provider State           Next window                   claude-work
   > claude-work    Claude   Ready           5h [###..] 72% left (2m)      Claude Code  ·  Work  ·  Priority 50
@@ -24,7 +22,9 @@
                                                                           l / r  Log in or probe accounts
                                                                           Space  Enable or disable routing
 
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help
+  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help  ~/Projects/tol…/toly (ux/X1)
+
+
 
 
 

@@ -10,6 +10,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
 
 /// Minimum terminal width (`80`) for the Compact tier.
 pub(in crate::tui) const COMPACT_MIN_WIDTH: u16 = 80;
@@ -29,8 +32,8 @@ pub(in crate::tui) const SIDE_INSET: u16 = 2;
 pub(in crate::tui) const TRACK_GUTTER_WIDTH: u16 = 4;
 /// Percentage of post-inset, post-gutter width allocated to the narrower track (`floor(40%)`).
 const NARROW_TRACK_PERCENT: u16 = 40;
-/// Rows reserved at the top of the shell: title, context, blank gap.
-const HEADER_ROWS: u16 = 3;
+/// Top inset retained above the first body row.
+const HEADER_ROWS: u16 = 1;
 /// Rows reserved at the bottom of the compact/legacy shell: status, blank gap, footer.
 const FOOTER_BAND_ROWS: u16 = 3;
 /// Spacing between adjacent footer hints.
@@ -149,6 +152,7 @@ pub(in crate::tui) enum FooterBehavior {
 
 /// Inputs to draw one frame of the responsive shell.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(in crate::tui) struct ResponsiveShellSpec<'a> {
     pub(in crate::tui) title: &'a str,
     pub(in crate::tui) title_right: Option<&'a str>,
@@ -206,6 +210,7 @@ impl Default for ShellHints<'_> {
 
 /// Inputs to draw one frame of the common shell.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(in crate::tui) struct ShellSpec<'a> {
     pub(in crate::tui) title: &'a str,
     pub(in crate::tui) title_right: Option<&'a str>,
@@ -444,8 +449,8 @@ impl ShellLayout {
         let inner_x = surface.x + SIDE_INSET;
         let inner_w = surface.width.saturating_sub(SIDE_INSET * 2);
 
-        let title = Rect::new(inner_x, surface.y, inner_w, 1);
-        let context = Rect::new(inner_x, surface.y + 1, inner_w, 1);
+        let title = Rect::new(inner_x, surface.y, inner_w, 0);
+        let context = Rect::new(inner_x, surface.y, inner_w, 0);
         let vertical =
             compute_vertical_band(surface, inner_x, inner_w, tier, footer_behavior, has_status);
         let partitioned = compute_body_regions(vertical.body, tier, body_tracks, bands);
@@ -598,7 +603,7 @@ pub(in crate::tui) fn budget_footer_hints(
     out
 }
 
-/// Paints the responsive terminal shell chrome (title, context, optional status row, and
+/// Paints the responsive terminal shell chrome (optional status row and
 /// attached or pinned footer hints) and returns the computed layout regions, or `None` below `80x24`.
 pub(in crate::tui) fn render_responsive_shell(
     frame: &mut Frame<'_>,
@@ -617,8 +622,6 @@ pub(in crate::tui) fn render_responsive_shell(
         spec.status.is_some(),
     )?;
 
-    render_title_row(frame, regions.title, spec.title, spec.title_right, theme);
-    render_context_row(frame, regions.context, spec.context, theme);
     if let Some(status) = spec.status
         && regions.status.height > 0
     {
@@ -633,12 +636,13 @@ pub(in crate::tui) fn render_responsive_shell(
         regions.footer,
         spec.selected_action,
         &spec.hints,
+        project_context(),
         theme,
     );
     Some(regions)
 }
 
-/// Paints the terminal shell chrome (title, context, optional status row, and footer hints)
+/// Paints the terminal shell chrome (optional status row and footer hints)
 /// and returns the resulting layout regions, or `None` when the viewport is below `80x24`.
 pub(in crate::tui) fn render_shell(
     frame: &mut Frame<'_>,
@@ -651,8 +655,6 @@ pub(in crate::tui) fn render_shell(
     }
     let regions = ShellLayout::compute(area, spec.split)?;
 
-    render_title_row(frame, regions.title, spec.title, spec.title_right, theme);
-    render_context_row(frame, regions.context, spec.context, theme);
     if let Some(status) = spec.status {
         let text = fit_cells(status.text, usize::from(regions.status.width));
         frame.render_widget(
@@ -665,46 +667,58 @@ pub(in crate::tui) fn render_shell(
         regions.footer,
         spec.selected_action,
         &spec.hints,
+        project_context(),
         theme,
     );
     Some(regions)
 }
 
-fn render_title_row(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    title: &str,
-    title_right: Option<&str>,
-    theme: &Theme,
-) {
-    let total_w = usize::from(area.width);
-    let title_style = theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD);
-    let Some(right_raw) = title_right.filter(|text| !text.is_empty()) else {
-        let left = fit_cells(title, total_w);
-        frame.render_widget(Paragraph::new(Line::styled(left, title_style)), area);
-        return;
-    };
-    let max_right = total_w / 2;
-    let right = fit_cells(right_raw, max_right);
-    let right_w = display_width(&right);
-    let left_budget = total_w.saturating_sub(right_w + 2);
-    let left = fit_cells(title, left_budget);
-    let left_w = display_width(&left);
-    let gap = total_w.saturating_sub(left_w + right_w);
-    let line = Line::from(vec![
-        Span::styled(left, title_style),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(right, theme.role(ThemeRole::Supporting)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+/// Project directory and current branch, cached for the dashboard lifetime.
+fn project_context() -> Option<&'static str> {
+    static CONTEXT: OnceLock<Option<String>> = OnceLock::new();
+    CONTEXT
+        .get_or_init(|| {
+            let cwd = std::env::current_dir().ok()?;
+            let branch = Command::new("git")
+                .args(["-C"])
+                .arg(&cwd)
+                .args(["branch", "--show-current"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())?;
+            if branch.is_empty() {
+                return None;
+            }
+            let root = Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(["rev-parse", "--show-toplevel"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map_or_else(
+                    || cwd.to_string_lossy().into_owned(),
+                    |output| String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+                );
+            let project = project_directory(Path::new(&root));
+            Some(format!("{project} ({branch})"))
+        })
+        .as_deref()
 }
 
-fn render_context_row(frame: &mut Frame<'_>, area: Rect, context: &str, theme: &Theme) {
-    let text = fit_cells(context, usize::from(area.width));
-    frame.render_widget(
-        Paragraph::new(Line::styled(text, theme.role(ThemeRole::Ink))),
-        area,
-    );
+fn project_directory(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(relative) = path.strip_prefix(home)
+    {
+        let suffix = relative.to_string_lossy();
+        return if suffix.is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{suffix}")
+        };
+    }
+    path.to_string_lossy().into_owned()
 }
 
 fn render_shell_footer_line(
@@ -712,10 +726,23 @@ fn render_shell_footer_line(
     area: Rect,
     selected_action: Option<&str>,
     hints: &ShellHints<'_>,
+    context: Option<&str>,
     theme: &Theme,
 ) {
-    let budgeted = budget_footer_hints(selected_action, hints, usize::from(area.width));
-    let mut spans = Vec::with_capacity(budgeted.len() * 4);
+    let width = usize::from(area.width);
+    let all_hints = budget_footer_hints(selected_action, hints, usize::MAX);
+    let all_hint_width = hints_total_width(
+        all_hints
+            .iter()
+            .map(|hint| (hint.key.as_str(), hint.label.as_str())),
+    );
+    let context =
+        context.filter(|text| all_hint_width + HINT_SEPARATOR_WIDTH + display_width(text) <= width);
+    let hint_budget = context.map_or(width, |text| {
+        width.saturating_sub(display_width(text) + HINT_SEPARATOR_WIDTH)
+    });
+    let budgeted = budget_footer_hints(selected_action, hints, hint_budget);
+    let mut spans = Vec::with_capacity(budgeted.len() * 4 + usize::from(context.is_some()) * 2);
     for (idx, hint) in budgeted.iter().enumerate() {
         if idx > 0 {
             spans.push(Span::styled(HINT_SEPARATOR, theme.role(ThemeRole::Ink)));
@@ -731,6 +758,20 @@ fn render_shell_footer_line(
             theme.role(ThemeRole::Ink)
         };
         spans.push(Span::styled(hint.label.clone(), label_style));
+    }
+    if let Some(context) = context {
+        let used = hints_total_width(
+            budgeted
+                .iter()
+                .map(|hint| (hint.key.as_str(), hint.label.as_str())),
+        );
+        spans.push(Span::raw(
+            " ".repeat(width.saturating_sub(used + display_width(context))),
+        ));
+        spans.push(Span::styled(
+            context.to_owned(),
+            theme.role(ThemeRole::Supporting),
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -849,4 +890,56 @@ fn strip_selection_prefix(line: &Line<'_>) -> Line<'static> {
         spans.push(Span::styled(content.to_owned(), span.style));
     }
     Line::from(spans).style(line.style)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShellHints, render_shell_footer_line};
+    use crate::tui::theme::Theme;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn footer(context: &str, secondary: &[(&str, &str)]) -> String {
+        let hints = ShellHints {
+            esc_label: None,
+            menu: true,
+            help: true,
+            secondary,
+            override_mode: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                render_shell_footer_line(
+                    frame,
+                    frame.area(),
+                    Some("Run"),
+                    &hints,
+                    Some(context),
+                    &Theme::default(),
+                );
+            })
+            .expect("draw");
+        terminal.backend().buffer().content()[..80]
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    #[test]
+    fn context_keeps_main_branch_and_drops_when_hints_overflow() {
+        let context = "~/Projects/toly (main)";
+        assert!(footer(context, &[]).contains("(main)"));
+        assert!(
+            !footer(
+                context,
+                &[
+                    ("o", "Options and arguments"),
+                    ("c", "Continue last conversation"),
+                    ("a", "Add account profile"),
+                ]
+            )
+            .contains("(main)")
+        );
+    }
 }

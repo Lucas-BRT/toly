@@ -1,5 +1,3 @@
-  Toly / Accounts                                                   2 accounts
-  Problems first  ·  1 ready, 1 unavailable
 
   > codex-home     Codex    Cooldown        Resets in 1h30m
     Never checked
@@ -10,6 +8,8 @@
     Filters and sort
     Add account
     Import installed CLIs
+
+
 
 
 

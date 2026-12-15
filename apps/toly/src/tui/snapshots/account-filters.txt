@@ -1,5 +1,3 @@
-  Toly / Accounts / Filters                                       2 of 2 shown
-  Choose sort order or filter
 
     Sort
   > Problems first (current)
@@ -21,4 +19,6 @@
 
 
 
-  Up/Down Choose  Enter Apply  Esc Cancel
+
+
+  Up/Down Choose  Enter Apply  Esc Cancel        ~/Projects/toly-ux-X1 (ux/X1)

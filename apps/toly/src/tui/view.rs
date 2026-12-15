@@ -154,13 +154,13 @@ pub(super) fn truncate_middle_path(path: &str, max_chars: usize) -> String {
     format!("{PATH_ELLIPSIS}{tail}")
 }
 
-/// Fits a `<path> · <meta>` (or `<path>, <meta>`) project footer into `max_chars` by
+/// Fits a `<path>, <meta>` project footer into `max_chars` by
 /// middle-truncating the path while keeping the folder name and policy suffix intact.
 pub(super) fn truncate_project_line(project: &str, max_chars: usize) -> String {
     if project.chars().count() <= max_chars {
         return project.to_owned();
     }
-    let split = project.find(" · ").or_else(|| project.find(", "));
+    let split = project.find(", ");
     if let Some(idx) = split {
         let (path, rest) = project.split_at(idx);
         let rest_len = rest.chars().count();
@@ -388,7 +388,7 @@ pub(super) fn locked_options_line(
         }
         for i in s..e {
             if i > s {
-                total += 3; // " · "
+                total += 2; // ", "
             }
             total += chip_len(i);
         }
@@ -411,7 +411,7 @@ pub(super) fn locked_options_line(
     }
     for (offset, idx) in (start..end).enumerate() {
         if offset > 0 {
-            spans.push(Span::styled(" · ", theme.muted()));
+            spans.push(Span::styled(", ", theme.muted()));
         }
         if idx == selected {
             spans.push(Span::styled(
@@ -910,7 +910,7 @@ pub(super) fn format_updated_ago(at: std::time::Instant, refreshing: bool) -> St
         format!("updated {}m ago", secs / 60)
     };
     if refreshing {
-        format!("{age} · refreshing...")
+        format!("{age}, refreshing...")
     } else {
         age
     }
@@ -1096,11 +1096,11 @@ mod tests {
 
     #[test]
     fn middle_path_truncation_preserves_folder_name_and_policy_tail() {
-        let line = "/tmp/claude-1000/very-long-workspace-dir/scratchpad/tui · policy most-quota · no .toly.toml";
+        let line = "/tmp/claude-1000/very-long-workspace-dir/scratchpad/tui, policy most-quota, no .toly.toml";
         let trimmed = truncate_project_line(line, 64);
         assert!(trimmed.chars().count() <= 64, "{trimmed}");
         assert!(
-            trimmed.contains("/tui · policy most-quota · no .toly.toml"),
+            trimmed.contains("/tui, policy most-quota, no .toly.toml"),
             "{trimmed}"
         );
         assert!(trimmed.starts_with("/tmp/"), "{trimmed}");
