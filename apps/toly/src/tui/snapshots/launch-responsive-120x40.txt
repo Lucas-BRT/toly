@@ -1,13 +1,13 @@
 
 
-  Claude Code on claude-0
-                                                                                                         _________
-  > Run Claude Code                                                                                  ___/==|==|==\___
-                                                                                                   _/###|###|###\___>
-    Continue last on claude-0                                                                     ~|###|###|###|___/
-    Run with options                                                                                \______________/
-                                                                                                     /\   /\   /\
-  Checked 12m ago                                                                                   v v v v v v
+  Claude Code on claude-0                                                                     ▄▄▄▄██▜▜▛▛██▜▜██▄▄
+                                                                                              ▄▄▄▄██▜▜▛▛██▜▜██▄▄
+  > Run Claude Code                                                                       ██▄▄██▌▌██▐▐▌▌██▐▐██████▄▄
+                                                                                          ██▄▄██▌▌██▐▐▌▌██▐▐██████▄▄
+    Continue last on claude-0                                                         ▄▄▀▀██████▙▙██▟▟▙▙██▟▟████████▄▄
+    Run with options                                                                  ▄▄▀▀██████▙▙██▟▟▙▙██▟▟████████▄▄
+                                                                                    ▀▀▀▀▀▀  ▄▄██▀▀          ████▄▄  ▀▀
+  Checked 12m ago                                                                   ▀▀▀▀▀▀  ▄▄██▀▀          ████▄▄  ▀▀
 
 
 

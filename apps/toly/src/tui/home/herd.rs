@@ -6,9 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use toly_mascot::{
-    Armadillo, HeroTier, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize,
-};
+use toly_mascot::{Armadillo, HeroTier, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
 
 /// A ready account takes a few steps on arrival, then settles into its idle pose.
 const ARRIVAL: Duration = Duration::from_millis(800);
