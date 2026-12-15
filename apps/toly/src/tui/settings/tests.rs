@@ -657,7 +657,7 @@ proptest::proptest! {
             SettingsOverlay::UpdateConfirm { .. } => "Update to",
             SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
             SettingsOverlay::Locked(_) | SettingsOverlay::ToolInput { .. } => "Esc Cancel",
-            _ => "Esc Back",
+            SettingsOverlay::None => "Esc Back",
         };
         let text = assert_settings_frame(width, height, &[expected_marker], &state, &theme);
         if matches!(state.overlay, SettingsOverlay::None) && state.pane == SettingsPane::Items {
