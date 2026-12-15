@@ -4,14 +4,24 @@ use super::model::LaunchMascot;
 use crate::tui::view::draws_armadillos;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use toly_mascot::{Armadillo, HeroTier, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
+use toly_mascot::{Armadillo, MAIN_COLUMNS, QUADRANTS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
 
 /// A ready account takes a few steps on arrival, then settles into its idle pose.
 const ARRIVAL: Duration = Duration::from_millis(800);
 /// Minimum headline text budget beside the 60-column `HeroTier::FullScreen` sprite.
 const MIN_FULL_HERO_TEXT_WIDTH: usize = 40;
+
+/// How far the pixel armadillo is enlarged on Launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeroTier {
+    /// Every sub-pixel is one cell: 34x8.
+    Laptop,
+    /// Every sub-pixel is 2x2 cells: 68x16.
+    FullScreen,
+}
 
 /// Selected mascot tier for the available Launch top band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +33,8 @@ pub(super) enum LaunchMascotSize {
 impl LaunchMascotSize {
     pub(super) const fn dimensions(self) -> (u16, u16) {
         match self {
-            // The pixel armadillo scaled by whole cells: 3x and 2x of the 17x4 sprite.
-            Self::Hero(HeroTier::FullScreen) => (MAIN_COLUMNS * 3, SPRITE_ROWS * 3),
+            // The pixel armadillo scaled by whole cells: 4x and 2x of the 17x4 sprite.
+            Self::Hero(HeroTier::FullScreen) => (MAIN_COLUMNS * 4, SPRITE_ROWS * 4),
             Self::Hero(HeroTier::Laptop) => (MAIN_COLUMNS * 2, SPRITE_ROWS * 2),
             Self::Small => (MAIN_COLUMNS, SPRITE_ROWS),
         }
@@ -108,22 +118,46 @@ impl LaunchSprite {
         }
         match size {
             LaunchMascotSize::Hero(tier) => {
-                let scale = if tier == HeroTier::FullScreen { 3 } else { 2 };
+                let scale = if tier == HeroTier::FullScreen { 2 } else { 1 };
                 let mut scratch = Buffer::empty(Rect::new(0, 0, MAIN_COLUMNS, SPRITE_ROWS));
                 self.mascot
                     .widget(&self.armadillo(), self.state.coat, self.now)
                     .render(scratch.area, &mut scratch);
-                for y in 0..SPRITE_ROWS * scale {
-                    for x in 0..MAIN_COLUMNS * scale {
-                        let cell = scratch[(x / scale, y / scale)].clone();
-                        buffer[(area.x + x, area.y + y)] = cell;
-                    }
-                }
+                enlarge(&scratch, scale, area, buffer);
             }
             LaunchMascotSize::Small => {
                 self.mascot
                     .widget(&self.armadillo(), self.state.coat, self.now)
                     .render(area, buffer);
+            }
+        }
+    }
+}
+
+/// Paints every quadrant of `source` as a solid `scale`x`scale` block of cells,
+/// so the pixel art stays crisp instead of stretching its quadrant glyphs.
+fn enlarge(source: &Buffer, scale: u16, area: Rect, buffer: &mut Buffer) {
+    for cy in 0..source.area.height {
+        for cx in 0..source.area.width {
+            let cell = &source[(cx, cy)];
+            let glyph = cell.symbol().chars().next().unwrap_or(' ');
+            let bits = QUADRANTS.iter().position(|q| *q == glyph).unwrap_or(0);
+            for quadrant in 0..4u16 {
+                let lit = bits >> quadrant & 1 == 1;
+                let color = if lit { cell.fg } else { cell.bg };
+                if color == Color::Reset {
+                    continue;
+                }
+                let x0 = (cx * 2 + quadrant % 2) * scale;
+                let y0 = (cy * 2 + quadrant / 2) * scale;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let (x, y) = (area.x + x0 + dx, area.y + y0 + dy);
+                        if x < area.right() && y < area.bottom() {
+                            buffer[(x, y)].set_symbol(" ").set_bg(color);
+                        }
+                    }
+                }
             }
         }
     }

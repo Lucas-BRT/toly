@@ -3,7 +3,6 @@
 use crate::animation::{Armadillo, Moment};
 use crate::cells::SpriteFrame;
 use crate::color::{Coat, ColorMode};
-use crate::hero::{HeroPose, HeroTier, HeroWidget};
 use crate::motion::Motion;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -85,17 +84,6 @@ impl Mascot {
         }
     }
 
-    /// A large Launch illustration in the requested tier and visual state.
-    #[must_use]
-    pub fn hero_widget(
-        self,
-        tier: HeroTier,
-        pose: HeroPose,
-        coat: Coat,
-        now: Duration,
-    ) -> HeroWidget {
-        HeroWidget::new(self, tier, pose, coat, now)
-    }
 }
 
 /// One armadillo at one instant.
