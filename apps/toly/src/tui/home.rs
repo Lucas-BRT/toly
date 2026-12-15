@@ -82,8 +82,10 @@ pub(in crate::tui) enum LaunchFocus {
     RecentSession,
 }
 
-/// Default recent-sessions limit before the first Laptop/FullScreen render.
+/// Default recent-sessions limit before the first render.
 const DEFAULT_RECENT_LIMIT: usize = 3;
+/// Default recent-sessions row step before the first render.
+const DEFAULT_RECENT_STEP: usize = 3;
 /// Number of accounts at or below which Launch expands every quota window.
 const EXPAND_ALL_WINDOWS_LIMIT: usize = 4;
 
@@ -104,10 +106,16 @@ pub(super) struct HomeState {
     recent_sessions: Vec<ListedSession>,
     /// Stable session identity while a recent session owns focus.
     focused_session: Option<(AccountId, String)>,
-    /// Last rendered shell tier; compact keeps the account list reachable through Accounts rows.
+    /// Last rendered split state; narrow viewports keep accounts reachable via `Accounts (N)`.
     account_panel_available: Cell<bool>,
-    /// Visible recent session count for the active tier (`3` on Laptop, `4` on `FullScreen`).
+    /// Visible recent session count derived from the last rendered height.
     recent_limit: Cell<usize>,
+    /// Row stride between recent session entries derived from the last rendered height.
+    recent_step: Cell<usize>,
+    /// Account row gap derived from the last rendered height (`0`, `1`, or `2` extra lines).
+    account_gap_rows: Cell<usize>,
+    /// Whether all quota windows were expanded in the last rendered accounts table.
+    account_show_all: Cell<bool>,
     /// Answer to the last choice or feedback notice.
     notice: Option<String>,
     help: bool,
@@ -127,6 +135,9 @@ impl Default for HomeState {
             focused_session: None,
             account_panel_available: Cell::new(true),
             recent_limit: Cell::new(DEFAULT_RECENT_LIMIT),
+            recent_step: Cell::new(DEFAULT_RECENT_STEP),
+            account_gap_rows: Cell::new(1),
+            account_show_all: Cell::new(false),
             notice: None,
             help: false,
             help_scroll: 0,
@@ -615,8 +626,9 @@ impl HomeState {
     }
 
     fn account_row_y_offsets(&self, model: &HomeModel) -> Vec<usize> {
-        let show_all = model.account_panel.len() <= EXPAND_ALL_WINDOWS_LIMIT;
-        let gap = usize::from(self.recent_limit.get() >= 4 && !show_all) + 1;
+        let show_all =
+            self.account_show_all.get() || model.account_panel.len() <= EXPAND_ALL_WINDOWS_LIMIT;
+        let gap = self.account_gap_rows.get();
         let mut ys = Vec::with_capacity(model.account_panel.len());
         let mut row = 4usize;
         for acct in &model.account_panel {
@@ -636,7 +648,7 @@ impl HomeState {
     }
 
     fn recent_y_offset(&self, index: Option<usize>) -> usize {
-        let step = if self.recent_limit.get() >= 4 { 5 } else { 4 };
+        let step = self.recent_step.get().max(2);
         index.map_or(0, |idx| 3 + idx * step)
     }
 

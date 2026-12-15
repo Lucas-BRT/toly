@@ -12,14 +12,15 @@ pub(super) use shell::{
     BodyTracks, BudgetedHint, COMPACT_MIN_HEIGHT, COMPACT_MIN_WIDTH, FULL_SCREEN_MIN_HEIGHT,
     FULL_SCREEN_MIN_WIDTH, FooterBehavior, LAPTOP_MIN_HEIGHT, LAPTOP_MIN_WIDTH,
     ResponsiveShellSpec, SIDE_INSET, ShellHints, ShellLayout, ShellRegions, ShellSpec, ShellSplit,
-    ShellStatus, ShellTier, SpanningBands, TRACK_GUTTER_WIDTH, TrackOrder, TrackPair,
-    budget_footer_hints, render_clipped_lines, render_passive_preview, render_passive_track,
-    render_responsive_shell, render_shell,
+    ShellStatus, ShellTier, SpanningBands, TRACK_GUTTER_WIDTH, TWO_TRACK_MIN_WIDTH, TrackOrder,
+    TrackPair, budget_footer_hints, render_clipped_lines, render_passive_preview,
+    render_passive_track, render_responsive_shell, render_shell,
 };
 #[allow(unused_imports)]
 pub(super) use text::{
-    SELECTION_PREFIX, UNSELECTED_PREFIX, action_line, action_prefix, clip_line_cells,
-    display_width, fit_cells, fit_path_cells, group_gap, wrap_cells, wrap_prose,
+    AccountTableCols, SELECTION_PREFIX, TABLE_AGE_MIN_WIDTH, TABLE_RESET_MIN_WIDTH,
+    UNSELECTED_PREFIX, action_line, action_prefix, clip_line_cells, display_width, fit_cells,
+    fit_path_cells, fit_right, group_gap, wrap_cells, wrap_prose,
 };
 
 use super::theme::Theme;

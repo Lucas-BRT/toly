@@ -1,40 +1,40 @@
 
-                                                                          ▄▄█▜▛█▜█▄
-  Claude Code on claude-0                                               █▄█▌█▐▌█▐███▄
-                                                                      ▄▀███▙█▟▙█▟████▄
-  > Run Claude Code                                                  ▀▀▀ ▄█▀     ██▄ ▀
 
-    Continue last on claude-0
-    Run with options
+  Claude Code on claude-0
+                                                                                                         _________
+  > Run Claude Code                                                                                  ___/==|==|==\___
+                                                                                                   _/###|###|###\___>
+    Continue last on claude-0                                                                     ~|###|###|###|___/
+    Run with options                                                                                \______________/
+                                                                                                     /\   /\   /\
+  Checked 12m ago                                                                                   v v v v v v
 
-  Checked 12m ago
 
 
+  Accounts  ─────────────────────────────────────────────────────────────────    Recent sessions  ───────────    All ›
 
-  Accounts  ───────────────────────────────────────────────────────────────    Recent sessions  ─────────────    All ›
+    Account          Agent       State            Window      Quota left
+    claude-0         Claude Code ● Ready          5h          ██████▌──   72%      No recent sessions in demo
+                                                  wk          ██████▌──   72%
 
-    Account       Agent       State            Window        Quota left
-                                                                                 No recent sessions in demo
-    claude-0      Claude Code ● Ready          5h            ██▉─   72%
+    claude-1         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-1      Claude Code ● Ready          5h            ██▉─   72%
+    claude-2         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-2      Claude Code ● Ready          5h            ██▉─   72%
+    claude-3         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-3      Claude Code ● Ready          5h            ██▉─   72%
+    claude-4         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-4      Claude Code ● Ready          5h            ██▉─   72%
+    claude-5         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-5      Claude Code ● Ready          5h            ██▉─   72%
+    claude-6         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
 
-    claude-6      Claude Code ● Ready          5h            ██▉─   72%
-
-    claude-7      Claude Code ● Ready          5h            ██▉─   72%
-
+    claude-7         Claude Code ● Ready          5h          ██████▌──   72%
+                                                  wk          ██████▌──   72%
   Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                                     ~/Projects/toly (main)
-
-
-
-
-
-

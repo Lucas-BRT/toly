@@ -6,7 +6,7 @@ use super::text::{clip_line_cells, display_width, fit_cells};
 use super::{fits_minimum, render_backdrop};
 use crate::tui::theme::{Theme, ThemeRole};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -26,6 +26,8 @@ pub(in crate::tui) const LAPTOP_MIN_HEIGHT: u16 = 30;
 pub(in crate::tui) const FULL_SCREEN_MIN_WIDTH: u16 = 160;
 /// Minimum terminal height (`50`) for the `FullScreen` tier.
 pub(in crate::tui) const FULL_SCREEN_MIN_HEIGHT: u16 = 50;
+/// Minimum terminal width (`100`) for continuous two-column body tracks.
+pub(in crate::tui) const TWO_TRACK_MIN_WIDTH: u16 = 100;
 /// Empty columns kept on both left and right edges of the surface.
 pub(in crate::tui) const SIDE_INSET: u16 = 2;
 /// Blank gutter columns separating two body tracks.
@@ -34,8 +36,6 @@ pub(in crate::tui) const TRACK_GUTTER_WIDTH: u16 = 4;
 const NARROW_TRACK_PERCENT: u16 = 40;
 /// Top inset retained above the first body row.
 const HEADER_ROWS: u16 = 1;
-/// Rows reserved at the bottom of the compact/legacy shell: status, blank gap, footer.
-const FOOTER_BAND_ROWS: u16 = 3;
 /// Spacing between adjacent footer hints.
 const HINT_SEPARATOR: &str = "  ";
 /// Spacing width between adjacent footer hints.
@@ -266,59 +266,44 @@ fn compute_vertical_band(
     surface: Rect,
     inner_x: u16,
     inner_w: u16,
-    tier: ShellTier,
+    _tier: ShellTier,
     footer_behavior: FooterBehavior,
     has_status: bool,
 ) -> VerticalBand {
-    let body_y = surface.y + HEADER_ROWS;
-    let available = surface.height.saturating_sub(HEADER_ROWS);
+    let inner_rect = Rect::new(inner_x, surface.y, inner_w, surface.height);
 
     match footer_behavior {
         FooterBehavior::PinnedLegacyBand => {
-            let body_h = available.saturating_sub(FOOTER_BAND_ROWS);
+            let [_, body, status, _, footer] = Layout::vertical([
+                Constraint::Length(HEADER_ROWS),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .areas(inner_rect);
             VerticalBand {
-                body: Rect::new(inner_x, body_y, inner_w, body_h),
-                status: Rect::new(inner_x, surface.bottom().saturating_sub(3), inner_w, 1),
-                footer: Rect::new(inner_x, surface.bottom().saturating_sub(1), inner_w, 1),
+                body,
+                status,
+                footer,
                 footer_attached: false,
                 overflow: false,
             }
         }
-        FooterBehavior::Responsive { content_rows } if matches!(tier, ShellTier::Compact) => {
-            let body_h = available.saturating_sub(FOOTER_BAND_ROWS);
-            VerticalBand {
-                body: Rect::new(inner_x, body_y, inner_w, body_h),
-                status: Rect::new(inner_x, surface.bottom().saturating_sub(3), inner_w, 1),
-                footer: Rect::new(inner_x, surface.bottom().saturating_sub(1), inner_w, 1),
-                footer_attached: false,
-                overflow: content_rows > body_h,
-            }
-        }
         FooterBehavior::Responsive { content_rows } => {
-            if content_rows.saturating_add(2) <= available {
-                let status_y = body_y + content_rows;
-                return VerticalBand {
-                    body: Rect::new(inner_x, body_y, inner_w, content_rows),
-                    status: Rect::new(inner_x, status_y, inner_w, u16::from(has_status)),
-                    footer: Rect::new(inner_x, status_y + 1, inner_w, 1),
-                    footer_attached: true,
-                    overflow: false,
-                };
-            }
-            let reserved_bottom = 1 + u16::from(has_status);
-            let body_h = available.saturating_sub(reserved_bottom);
-            let footer_y = surface.bottom().saturating_sub(1);
-            let status = if has_status {
-                Rect::new(inner_x, footer_y.saturating_sub(1), inner_w, 1)
-            } else {
-                Rect::new(inner_x, footer_y, inner_w, 0)
-            };
+            let [_, body, status, footer] = Layout::vertical([
+                Constraint::Length(HEADER_ROWS),
+                Constraint::Fill(1),
+                Constraint::Length(u16::from(has_status)),
+                Constraint::Length(1),
+            ])
+            .areas(inner_rect);
             VerticalBand {
-                body: Rect::new(inner_x, body_y, inner_w, body_h),
+                body,
                 status,
-                footer: Rect::new(inner_x, footer_y, inner_w, 1),
+                footer,
                 footer_attached: false,
-                overflow: content_rows > body_h,
+                overflow: content_rows > body.height,
             }
         }
     }
@@ -334,41 +319,39 @@ struct BodyPartition {
 
 fn compute_body_regions(
     body: Rect,
-    tier: ShellTier,
+    allow_two_tracks: bool,
     body_tracks: BodyTracks,
     bands: SpanningBands,
 ) -> BodyPartition {
-    let mut top = body.y;
-    let mut bottom = body.bottom();
-
-    let top_band = if bands.top_rows > 0 && top < bottom {
-        let h = bands.top_rows.min(bottom - top);
-        let rect = Rect::new(body.x, top, body.width, h);
-        top += h;
-        if top < bottom {
-            top += 1;
-        }
-        Some(rect)
+    let top_h = if bands.top_rows > 0 && body.height > 0 {
+        bands.top_rows.min(body.height)
     } else {
-        None
+        0
     };
-
-    let bottom_band = if bands.bottom_rows > 0 && top < bottom {
-        let h = bands.bottom_rows.min(bottom - top);
-        let rect = Rect::new(body.x, bottom - h, body.width, h);
-        bottom -= h;
-        if top < bottom {
-            bottom -= 1;
-        }
-        Some(rect)
+    let top_gap = u16::from(top_h > 0 && body.height > top_h);
+    let rem_after_top = body.height.saturating_sub(top_h + top_gap);
+    let bottom_h = if bands.bottom_rows > 0 && rem_after_top > 0 {
+        bands.bottom_rows.min(rem_after_top)
     } else {
-        None
+        0
     };
+    let bottom_gap = u16::from(bottom_h > 0 && rem_after_top > bottom_h);
 
-    let middle = Rect::new(body.x, top, body.width, bottom.saturating_sub(top));
+    let [top_rect, _, middle, _, bottom_rect] = Layout::vertical([
+        Constraint::Length(top_h),
+        Constraint::Length(top_gap),
+        Constraint::Fill(1),
+        Constraint::Length(bottom_gap),
+        Constraint::Length(bottom_h),
+    ])
+    .areas(body);
+
+    let top_band = (top_h > 0).then_some(top_rect);
+    let bottom_band = (bottom_h > 0).then_some(bottom_rect);
+
     let (primary, preview, tracks) = match body_tracks {
         BodyTracks::TwoTracks(order)
-            if tier.supports_tracks() && middle.width > TRACK_GUTTER_WIDTH + 1 =>
+            if allow_two_tracks && middle.width > TRACK_GUTTER_WIDTH + 1 =>
         {
             let usable = middle.width - TRACK_GUTTER_WIDTH;
             let narrow_w = (usable * NARROW_TRACK_PERCENT) / 100;
@@ -377,19 +360,12 @@ fn compute_body_regions(
                 TrackOrder::WiderFirst => (wide_w, narrow_w),
                 TrackOrder::NarrowerFirst => (narrow_w, wide_w),
             };
-            let left = Rect::new(middle.x, middle.y, left_w, middle.height);
-            let gutter = Rect::new(
-                middle.x + left_w,
-                middle.y,
-                TRACK_GUTTER_WIDTH,
-                middle.height,
-            );
-            let right = Rect::new(
-                middle.x + left_w + TRACK_GUTTER_WIDTH,
-                middle.y,
-                right_w,
-                middle.height,
-            );
+            let [left, gutter, right] = Layout::horizontal([
+                Constraint::Length(left_w),
+                Constraint::Length(TRACK_GUTTER_WIDTH),
+                Constraint::Length(right_w),
+            ])
+            .areas(middle);
             (
                 left,
                 Some(right),
@@ -423,17 +399,23 @@ impl ShellLayout {
             ShellSplit::SingleColumn => BodyTracks::SingleColumn,
             ShellSplit::PassivePreview => BodyTracks::TwoTracks(TrackOrder::WiderFirst),
         };
-        Self::compute_responsive(
+        if !fits_minimum(area) {
+            return None;
+        }
+        let tier = ShellTier::for_area(area)?;
+        Some(Self::compute_with_track_rule(
             area,
+            tier,
+            tier.supports_tracks(),
             tracks,
             SpanningBands::default(),
             FooterBehavior::PinnedLegacyBand,
             false,
-        )
+        ))
     }
 
-    /// Computes responsive shell regions with tier, track ordering, spanning bands, and
-    /// attached/pinned footer behavior, returning `None` below `80x24`.
+    /// Computes responsive shell regions with continuous two-track activation (`width >= 100`),
+    /// spanning bands, and always-pinned footer behavior, returning `None` below `80x24`.
     pub(in crate::tui) fn compute_responsive(
         area: Rect,
         body_tracks: BodyTracks,
@@ -445,17 +427,48 @@ impl ShellLayout {
             return None;
         }
         let tier = ShellTier::for_area(area)?;
+        let allow_two_tracks = area.width >= TWO_TRACK_MIN_WIDTH;
+        Some(Self::compute_with_track_rule(
+            area,
+            tier,
+            allow_two_tracks,
+            body_tracks,
+            bands,
+            footer_behavior,
+            has_status,
+        ))
+    }
+
+    fn compute_with_track_rule(
+        area: Rect,
+        tier: ShellTier,
+        allow_two_tracks: bool,
+        body_tracks: BodyTracks,
+        bands: SpanningBands,
+        footer_behavior: FooterBehavior,
+        has_status: bool,
+    ) -> ShellRegions {
         let surface = area;
-        let inner_x = surface.x + SIDE_INSET;
-        let inner_w = surface.width.saturating_sub(SIDE_INSET * 2);
+        let [_, inner_h, _] = Layout::horizontal([
+            Constraint::Length(SIDE_INSET),
+            Constraint::Fill(1),
+            Constraint::Length(SIDE_INSET),
+        ])
+        .areas(surface);
 
-        let title = Rect::new(inner_x, surface.y, inner_w, 0);
-        let context = Rect::new(inner_x, surface.y, inner_w, 0);
-        let vertical =
-            compute_vertical_band(surface, inner_x, inner_w, tier, footer_behavior, has_status);
-        let partitioned = compute_body_regions(vertical.body, tier, body_tracks, bands);
+        let title = Rect::new(inner_h.x, surface.y, inner_h.width, 0);
+        let context = Rect::new(inner_h.x, surface.y, inner_h.width, 0);
+        let vertical = compute_vertical_band(
+            surface,
+            inner_h.x,
+            inner_h.width,
+            tier,
+            footer_behavior,
+            has_status,
+        );
+        let partitioned = compute_body_regions(vertical.body, allow_two_tracks, body_tracks, bands);
 
-        Some(ShellRegions {
+        ShellRegions {
             tier,
             surface,
             title,
@@ -470,7 +483,7 @@ impl ShellLayout {
             footer: vertical.footer,
             footer_attached: vertical.footer_attached,
             overflow: vertical.overflow,
-        })
+        }
     }
 }
 

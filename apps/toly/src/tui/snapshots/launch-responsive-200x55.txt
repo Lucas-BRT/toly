@@ -1,55 +1,55 @@
 
-                                                                                                                        ▄▄█▜▛█▜█▄
-  Claude Code on claude-0                                                                                             █▄█▌█▐▌█▐███▄
-                                                                                                                    ▄▀███▙█▟▙█▟████▄
-  > Run Claude Code                                                                                                ▀▀▀ ▄█▀     ██▄ ▀
-
-    Continue last on claude-0
-    Run with options
-
-
-
-
-
-  Accounts  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────    Recent sessions  ────────────────────────────────────────    All ›
-
-    Account           Agent           State               Window              Quota left            Reset           Age
-                                                                                                                                      No recent sessions in demo
-    claude-0          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+                                                                                                                                                                            __________________
+  Claude Code on claude-0                                                                                                                                                   __________________
+                                                                                                                                                                    ______//====||====||====\\______
+  > Run Claude Code                                                                                                                                                 ______//====||====||====\\______
+                                                                                                                                                                __//######||######||######\\______>>
+    Continue last on claude-0                                                                                                                                   __//######||######||######\\______>>
+    Run with options                                                                                                                                          ~~||######||######||######||______//
+                                                                                                                                                              ~~||######||######||######||______//
+                                                                                                                                                                  \\____________________________//
+                                                                                                                                                                  \\____________________________//
+                                                                                                                                                                    //\\      //\\      //\\
+                                                                                                                                                                    //\\      //\\      //\\
+                                                                                                                                                                  vv  vv  vv  vv  vv  vv
+                                                                                                                                                                  vv  vv  vv  vv  vv  vv
 
 
-    claude-1          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+  Accounts  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────    Recent sessions  ──────────────────────────────────────    All ›
+
+    Account                 Agent           State             Window           Quota left              Reset                   Age
+                                                                                                                                        No recent sessions in demo
+    claude-0                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-2          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-1                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-3          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-2                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-4          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-3                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-5          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-4                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-6          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-5                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
 
 
-    claude-7          Claude Code     ● Ready             5h                  ███████▎──   72%      Unknown         12m
+    claude-6                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
+
+
+    claude-7                Claude Code     ● Ready           5h               ███████████▌────   72%  Unknown                 12m
+                                                              Week             ███████████▌────   72%  Unknown
+
 
 
   Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                                                                                                                     ~/Projects/toly (main)
-
-
-
-
-
-
-
-
-
-
-
-
-

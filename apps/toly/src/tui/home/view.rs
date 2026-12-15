@@ -6,24 +6,24 @@ use super::{EXPAND_ALL_WINDOWS_LIMIT, HomeState, LaunchFocus};
 use crate::run::decision::SelectionReason;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellSpec, ShellSplit,
-    ShellStatus, ShellTier, SpanningBands, action_line, action_prefix, display_width,
-    draws_armadillos, fit_cells, fit_path_cells, group_gap, render_responsive_shell, render_shell,
-    truncate_project_line, wrap_cells,
+    AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellSpec,
+    ShellSplit, ShellStatus, SpanningBands, TABLE_AGE_MIN_WIDTH, TWO_TRACK_MIN_WIDTH, action_line,
+    action_prefix, display_width, draws_armadillos, fit_cells, fit_path_cells, fit_right,
+    group_gap, render_responsive_shell, render_shell, truncate_project_line, wrap_cells,
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::time::Duration;
 use toly_core::{AccountHealth, ModelBucket, ProviderKind, QuotaWindow};
-use toly_mascot::{ColorMode, MAIN_COLUMNS, Mascot, SPRITE_ROWS};
+use toly_mascot::{ColorMode, Mascot};
 
 /// Blank columns separating Launch text from the right-side mascot.
 const MASCOT_GUTTER: usize = 2;
-/// Minimum headline width reserved beside the compact H-art pose.
+/// Minimum headline width reserved beside the mascot.
 const MIN_HERO_TEXT_WIDTH: usize = 24;
 /// Minimum rows needed before drawing top/bottom scroll indicators.
 const MIN_INDICATOR_ROWS: usize = 3;
@@ -31,17 +31,18 @@ const MIN_INDICATOR_ROWS: usize = 3;
 const MENU_LABEL_WIDTH: usize = 28;
 /// Width of the key column in the Help view.
 const HELP_KEY_WIDTH: usize = 16;
-/// Top spanning band height on Laptop (`120x40`) and `FullScreen` (`200x55`).
-const LAUNCH_TOP_BAND_ROWS: u16 = 11;
+/// Minimum terminal width (`100`) for the two-column Launch layout.
+const WIDE_LAUNCH_MIN_WIDTH: u16 = TWO_TRACK_MIN_WIDTH;
+/// Target proportion (%) of body height allocated to the Launch top band.
+const TOP_BAND_PERCENT: u16 = 30;
+/// Maximum rows allocated to the Launch top band on tall terminals.
+const MAX_TOP_BAND_ROWS: u16 = 16;
+/// Minimum rows kept for the bottom Accounts/Recent section when splitting vertically.
+const MIN_BOTTOM_SECTION_ROWS: u16 = 10;
 /// Blank gutter between Accounts and Recent sessions columns.
 const BOTTOM_GUTTER: u16 = 4;
-/// Percentage of bottom body width given to Accounts (`66%`).
-const ACCOUNTS_WIDTH_PERCENT: u16 = 66;
-/// Minimum width at which Launch Accounts shows Reset & Age columns.
-const ROOMY_TABLE_WIDTH: usize = 105;
-/// Width of the eighth-block quota meter in narrow vs roomy tables.
-const COMPACT_METER_WIDTH: usize = 4;
-const ROOMY_METER_WIDTH: usize = 10;
+/// Width of the eighth-block quota meter in compact Launch quota summary.
+const COMPACT_QUOTA_METER_WIDTH: usize = 10;
 /// Eighth-block fill characters for sub-cell progress bars.
 const EIGHTH_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
@@ -60,7 +61,7 @@ pub(in crate::tui) struct HomeFrame<'a> {
 }
 
 impl HomeFrame<'_> {
-    fn effective_mascot(&self) -> Mascot {
+    fn effective_mascot(&self) -> toly_mascot::Mascot {
         let mut mascot = self.mascot;
         if self.theme.color_mode() == ColorMode::Monochrome {
             mascot.color = ColorMode::Monochrome;
@@ -119,20 +120,11 @@ impl HomeFrame<'_> {
             None
         };
 
-        let tier = ShellTier::for_area(area);
-        let is_wide = tier.is_some_and(ShellTier::supports_tracks);
-        let recent_limit = match tier {
-            Some(ShellTier::FullScreen) => 4,
-            Some(ShellTier::Laptop) => 3,
-            _ => 0,
-        };
+        let is_wide = area.width >= WIDE_LAUNCH_MIN_WIDTH;
         self.state.account_panel_available.set(is_wide);
-        if is_wide {
-            self.state.recent_limit.set(recent_limit);
-        }
-
+        let body_h = area.height.saturating_sub(2 + u16::from(status.is_some()));
         let top_rows = if is_wide {
-            self.top_band_rows(area.width.saturating_sub(4))
+            self.top_band_rows(body_h)
         } else {
             0
         };
@@ -155,7 +147,7 @@ impl HomeFrame<'_> {
                 bottom_rows: 0,
             },
             footer: FooterBehavior::Responsive {
-                content_rows: self.content_rows(area, top_rows, recent_limit),
+                content_rows: body_h,
             },
         };
         let Some(regions) = render_responsive_shell(frame, area, &responsive, self.theme) else {
@@ -167,26 +159,24 @@ impl HomeFrame<'_> {
             return;
         }
         let top_rect = regions.top_band.unwrap_or(regions.primary);
-        self.render_launch_top(frame, top_rect, regions.tier != ShellTier::FullScreen);
         let bottom = regions.primary;
         if bottom.height == 0 || bottom.width <= BOTTOM_GUTTER + 1 {
+            self.render_launch_top(frame, top_rect, true, true);
             return;
         }
-        let usable = bottom.width - BOTTOM_GUTTER;
-        let left_w = (usable * ACCOUNTS_WIDTH_PERCENT) / 100;
-        let right_w = usable - left_w;
-        let accounts_rect = Rect::new(bottom.x, bottom.y, left_w, bottom.height);
-        let recent_rect = Rect::new(
-            bottom.x + left_w + BOTTOM_GUTTER,
-            bottom.y,
-            right_w,
-            bottom.height,
-        );
+        let [accounts_rect, _gutter, recent_rect] = Layout::horizontal([
+            Constraint::Fill(2),
+            Constraint::Length(BOTTOM_GUTTER),
+            Constraint::Fill(1),
+        ])
+        .areas(bottom);
+        let show_checked = accounts_rect.width < TABLE_AGE_MIN_WIDTH;
+        self.render_launch_top(frame, top_rect, show_checked, true);
         self.render_accounts_table(frame, accounts_rect);
         self.render_recent_sessions(frame, recent_rect, &folder);
     }
 
-    fn top_band_rows(&self, inner_width: u16) -> u16 {
+    fn top_band_rows(&self, body_height: u16) -> u16 {
         let primary_count = self
             .model
             .launch_rows
@@ -199,11 +189,13 @@ impl HomeFrame<'_> {
         } else {
             primary_count
         };
-        let min_rows = 2 + usize::from(has_reason) + action_rows + 3;
-        let _ = inner_width;
-        u16::try_from(min_rows)
-            .unwrap_or(LAUNCH_TOP_BAND_ROWS)
-            .max(LAUNCH_TOP_BAND_ROWS)
+        let min_rows = u16::try_from(2 + usize::from(has_reason) + action_rows + 3).unwrap_or(9);
+        let proportional = (body_height * TOP_BAND_PERCENT) / 100;
+        let cap = body_height
+            .saturating_sub(MIN_BOTTOM_SECTION_ROWS)
+            .max(min_rows)
+            .min(MAX_TOP_BAND_ROWS);
+        proportional.clamp(min_rows, cap)
     }
 
     fn decision_reason(&self) -> Option<String> {
@@ -223,7 +215,7 @@ impl HomeFrame<'_> {
         if area.height == 0 || area.width == 0 {
             return;
         }
-        let used = self.render_launch_top(frame, area, true);
+        let used = self.render_launch_top(frame, area, true, false);
         let band_y = area.y.saturating_add(used + 1);
         if band_y >= area.bottom() {
             return;
@@ -246,9 +238,13 @@ impl HomeFrame<'_> {
                 .iter()
                 .position(|e| matches!(e.action, Action::Sessions(None)));
             if let (Some(ai), Some(si)) = (accounts_idx, sessions_idx) {
-                let left_w = area.width.min(34);
-                let right_x = area.x.saturating_add(37);
-                let right_w = area.right().saturating_sub(right_x);
+                let row_rect = Rect::new(area.x, cur_y, area.width, 1);
+                let [left_rect, _gap, right_rect] = Layout::horizontal([
+                    Constraint::Fill(1),
+                    Constraint::Length(3),
+                    Constraint::Fill(1),
+                ])
+                .areas(row_rect);
                 let accounts_sel = self.state.selected == ai;
                 let sessions_sel = self.state.selected == si;
                 frame.render_widget(
@@ -256,62 +252,76 @@ impl HomeFrame<'_> {
                         self.theme,
                         accounts_sel,
                         &entries[ai].label,
-                        usize::from(left_w),
+                        usize::from(left_rect.width),
                     )),
-                    Rect::new(area.x, cur_y, left_w, 1),
+                    left_rect,
                 );
-                if right_w > 0 {
+                if right_rect.width > 0 {
                     let sess_label = launch_row_label(entries[si], folder);
                     frame.render_widget(
                         Paragraph::new(action_line(
                             self.theme,
                             sessions_sel,
                             &sess_label,
-                            usize::from(right_w),
+                            usize::from(right_rect.width),
                         )),
-                        Rect::new(right_x, cur_y, right_w, 1),
+                        right_rect,
                     );
                 }
             }
         }
     }
 
-    fn render_launch_top(&self, frame: &mut Frame<'_>, area: Rect, show_checked: bool) -> u16 {
-        let max_w = usize::from(area.width);
+    fn render_launch_top(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        show_checked: bool,
+        allow_hero: bool,
+    ) -> u16 {
         let headline = match &self.model.decision {
             LaunchDecision::Primary(p) => p.headline.as_str(),
             LaunchDecision::Repair(r) => r.headline.as_str(),
         };
         let reason = self.decision_reason();
 
-        let text_with_mascot = max_w.saturating_sub(usize::from(MAIN_COLUMNS) + MASCOT_GUTTER);
         let sprite = self.sprite();
-        let show_mascot = sprite.is_some()
-            && draws_armadillos(self.effective_mascot())
-            && area.height >= SPRITE_ROWS
-            && text_with_mascot >= MIN_HERO_TEXT_WIDTH
-            && display_width(headline) <= text_with_mascot;
-
-        let text_w = if show_mascot {
-            if area.width >= 100 {
-                (max_w * 56 / 100).max(text_with_mascot.min(48))
-            } else {
-                text_with_mascot
-            }
-        } else {
-            max_w
-        };
-        if show_mascot && let Some(sprite) = sprite {
-            let mascot_x = if area.width >= 100 {
-                area.x.saturating_add(
-                    (area.width * 58 / 100).min(area.width.saturating_sub(MAIN_COLUMNS)),
+        let headline_w = display_width(headline);
+        let chosen_mascot = sprite
+            .as_ref()
+            .filter(|_| draws_armadillos(self.effective_mascot()))
+            .and_then(|s| {
+                s.choose_size(
+                    area,
+                    MASCOT_GUTTER,
+                    MIN_HERO_TEXT_WIDTH,
+                    headline_w,
+                    allow_hero,
                 )
+            });
+
+        let text_area = if let Some(mascot_size) = chosen_mascot {
+            let (mascot_w, mascot_h) = mascot_size.dimensions();
+            let [left_rect, _gutter, mascot_col] = Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(u16::try_from(MASCOT_GUTTER).unwrap_or(2)),
+                Constraint::Length(mascot_w),
+            ])
+            .areas(area);
+            let mascot_y = if allow_hero {
+                mascot_col.y + mascot_col.height.saturating_sub(mascot_h) / 2
             } else {
-                area.right().saturating_sub(MAIN_COLUMNS)
+                mascot_col.y + u16::from(mascot_col.height > mascot_h)
             };
-            let mascot_rect = Rect::new(mascot_x, area.y, MAIN_COLUMNS, SPRITE_ROWS);
-            sprite.render(mascot_rect, frame.buffer_mut());
-        }
+            let mascot_rect = Rect::new(mascot_col.x, mascot_y, mascot_w, mascot_h);
+            if let Some(sprite) = sprite {
+                sprite.render_sized(mascot_size, mascot_rect, frame.buffer_mut());
+            }
+            left_rect
+        } else {
+            area
+        };
+        let text_w = usize::from(text_area.width);
 
         let mut lines: Vec<Line<'static>> = Vec::new();
         lines.push(group_gap());
@@ -351,14 +361,9 @@ impl HomeFrame<'_> {
         }
 
         let used = u16::try_from(lines.len())
-            .unwrap_or(area.height)
-            .min(area.height);
-        let rect = Rect::new(
-            area.x,
-            area.y,
-            u16::try_from(text_w).unwrap_or(area.width),
-            used,
-        );
+            .unwrap_or(text_area.height)
+            .min(text_area.height);
+        let rect = Rect::new(text_area.x, text_area.y, text_area.width, used);
         frame.render_widget(Paragraph::new(lines), rect);
         used
     }
@@ -434,7 +439,7 @@ impl HomeFrame<'_> {
                 ThemeRole::Healthy
             };
             spans.extend(meter_spans(
-                ROOMY_METER_WIDTH,
+                COMPACT_QUOTA_METER_WIDTH,
                 pct.value(),
                 role,
                 self.theme,
@@ -452,73 +457,34 @@ impl HomeFrame<'_> {
         Line::from(spans)
     }
 
-    fn content_rows(&self, area: Rect, top_rows: u16, recent_limit: usize) -> u16 {
-        let inner_width = area.width.saturating_sub(4);
-        let usable = inner_width.saturating_sub(BOTTOM_GUTTER);
-        let left_w = usize::from((usable * ACCOUNTS_WIDTH_PERCENT) / 100);
-        let panel_rows = self.account_table_rows(left_w);
-        let recent_rows = 3 + self.state.recent_sessions.len().min(recent_limit) * 4;
-        let total = usize::from(top_rows) + 1 + panel_rows.max(recent_rows);
-        u16::try_from(total)
-            .unwrap_or(u16::MAX)
-            .min(area.height.saturating_sub(3))
-    }
-
-    fn account_table_rows(&self, width: usize) -> usize {
-        let show_all = self.model.account_panel.len() <= EXPAND_ALL_WINDOWS_LIMIT;
-        let gap = usize::from(width >= ROOMY_TABLE_WIDTH && !show_all) + 1;
-        let mut rows = 3usize;
-        for row in &self.model.account_panel {
-            let win_count = row.status.as_ref().map_or(1, |st| {
-                if st.windows.is_empty() {
-                    1
-                } else if show_all {
-                    st.windows.len()
-                } else {
-                    1
-                }
-            });
-            rows += win_count + gap;
-        }
-        rows
-    }
-
     fn render_accounts_table(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.height == 0 || area.width == 0 {
             return;
         }
-        let w = usize::from(area.width);
-        let roomy = w >= ROOMY_TABLE_WIDTH;
-        let show_all = self.model.account_panel.len() <= EXPAND_ALL_WINDOWS_LIMIT;
-        let cols: &[usize] = if roomy {
-            &[2, 20, 36, 56, 76, 98, 114]
-        } else {
-            &[2, 16, 28, 45, 59]
-        };
+        let cols = AccountTableCols::compute(area.width);
+        let w = cols.width;
 
         let mut header_lines = vec![
             section_heading_line("Accounts", w, None, false, self.theme),
             group_gap(),
         ];
         if area.height >= 3 {
-            let headers = if roomy {
-                &[
-                    "Account",
-                    "Agent",
-                    "State",
-                    "Window",
-                    "Quota left",
-                    "Reset",
-                    "Age",
-                ][..]
-            } else {
-                &["Account", "Agent", "State", "Window", "Quota left"][..]
-            };
             let mut hdr_buf = vec![' '; w];
-            for (idx, name) in headers.iter().enumerate() {
-                if let Some(&col) = cols.get(idx) {
-                    write_at(&mut hdr_buf, col, name, w);
-                }
+            write_at(&mut hdr_buf, cols.account.0, "Account", w);
+            write_at(&mut hdr_buf, cols.agent.0, "Agent", w);
+            write_at(&mut hdr_buf, cols.state.0, "State", w);
+            write_at(&mut hdr_buf, cols.window.0, "Window", w);
+            write_at(&mut hdr_buf, cols.quota.0, "Quota left", w);
+            if let Some((rx, rw)) = cols.reset {
+                let reset_hdr = if cols.age.is_none() {
+                    fit_right("Reset", rw)
+                } else {
+                    fit_cells("Reset", rw)
+                };
+                write_at(&mut hdr_buf, rx, &reset_hdr, w);
+            }
+            if let Some((ax, aw)) = cols.age {
+                write_at(&mut hdr_buf, ax, &fit_right("Age", aw), w);
             }
             let hdr_str: String = hdr_buf.into_iter().collect();
             header_lines.push(Line::styled(
@@ -530,48 +496,72 @@ impl HomeFrame<'_> {
         let header_h = u16::try_from(header_lines.len())
             .unwrap_or(area.height)
             .min(area.height);
-        frame.render_widget(
-            Paragraph::new(header_lines),
-            Rect::new(area.x, area.y, area.width, header_h),
-        );
+        let [header_rect, body_rect] =
+            Layout::vertical([Constraint::Length(header_h), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(Paragraph::new(header_lines), header_rect);
 
-        let body_y = area.y + header_h;
-        let body_h = area.height.saturating_sub(header_h);
-        if body_h == 0 {
+        if body_rect.height == 0 {
             return;
         }
 
+        let body_avail = usize::from(body_rect.height);
+        let account_count = self.model.account_panel.len();
+        let all_win_lines: usize = self
+            .model
+            .account_panel
+            .iter()
+            .map(|row| row.status.as_ref().map_or(1, |st| st.windows.len().max(1)))
+            .sum();
+        let show_all = account_count <= EXPAND_ALL_WINDOWS_LIMIT
+            || all_win_lines + account_count.saturating_sub(1) <= body_avail;
+        let content_lines = if show_all {
+            all_win_lines
+        } else {
+            account_count
+        };
+        let (leading_gap, gap_between) = if account_count == 0 {
+            (0usize, 0usize)
+        } else if content_lines + account_count * 2 <= body_avail {
+            (1, 2)
+        } else if content_lines + account_count <= body_avail {
+            (1, 1)
+        } else if content_lines + account_count.saturating_sub(1) <= body_avail {
+            (0, 1)
+        } else {
+            (0, 0)
+        };
+        self.state.account_show_all.set(show_all);
+        self.state.account_gap_rows.set(gap_between);
+
         let mut body_lines: Vec<Line<'static>> = Vec::new();
         let mut selected_row = 0usize;
-        let gap_rows = usize::from(roomy && !show_all) + 1;
-
-        for row in &self.model.account_panel {
+        if leading_gap > 0 {
             body_lines.push(group_gap());
+        }
+
+        for (idx, row) in self.model.account_panel.iter().enumerate() {
+            if idx > 0 {
+                for _ in 0..gap_between {
+                    body_lines.push(group_gap());
+                }
+            }
             let selected = self.state.focus == LaunchFocus::Accounts
                 && self.state.focused_account.as_ref() == Some(&row.id);
             if selected {
                 selected_row = body_lines.len();
             }
-            body_lines.extend(self.table_account_lines(row, selected, cols, w, roomy, show_all));
-            if gap_rows > 1 {
-                body_lines.push(group_gap());
-            }
+            body_lines.extend(self.table_account_lines(row, selected, &cols, show_all));
         }
 
-        let shown = windowed_lines(body_lines, selected_row, usize::from(body_h), self.theme);
-        frame.render_widget(
-            Paragraph::new(shown),
-            Rect::new(area.x, body_y, area.width, body_h),
-        );
+        let shown = windowed_lines(body_lines, selected_row, body_avail, self.theme);
+        frame.render_widget(Paragraph::new(shown), body_rect);
     }
 
     fn table_account_lines(
         &self,
         row: &super::model::AccountPanelRow,
         selected: bool,
-        cols: &[usize],
-        width: usize,
-        roomy: bool,
+        cols: &AccountTableCols,
         show_all: bool,
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
@@ -615,12 +605,12 @@ impl HomeFrame<'_> {
                     state_role,
                 );
             }
-            push_pad(&mut spans, &mut cursor, cols[3]);
+            push_pad(&mut spans, &mut cursor, cols.window.0);
             let win_label = win_opt.map_or_else(
                 || "—".to_owned(),
-                |w| format_window_label(Some(row.provider), w, !roomy),
+                |w| format_window_label(Some(row.provider), w, cols.compact_labels),
             );
-            let win_fit = fit_cells(&win_label, cols[4].saturating_sub(cols[3] + 1));
+            let win_fit = fit_cells(&win_label, cols.window.1);
             spans.push(Span::styled(
                 win_fit.clone(),
                 self.theme.role(ThemeRole::Supporting),
@@ -631,18 +621,15 @@ impl HomeFrame<'_> {
                 &mut spans,
                 &mut cursor,
                 cols,
-                width,
-                roomy,
                 stale,
                 win_opt,
                 metric_fallback.as_deref(),
             );
-            if roomy && cols.len() >= 7 {
-                self.push_roomy_reset_age_cols(
+            if cols.reset.is_some() {
+                self.push_reset_age_cols(
                     &mut spans,
                     &mut cursor,
                     cols,
-                    width,
                     w_idx == 0,
                     stale,
                     &row.age_short,
@@ -659,7 +646,7 @@ impl HomeFrame<'_> {
         &self,
         spans: &mut Vec<Span<'static>>,
         cursor: &mut usize,
-        cols: &[usize],
+        cols: &AccountTableCols,
         selected: bool,
         id_str: &str,
         agent_str: &str,
@@ -677,42 +664,34 @@ impl HomeFrame<'_> {
         spans.push(Span::styled(prefix, active_style));
         *cursor = display_width(prefix);
 
-        let id_fit = fit_cells(id_str, cols[1].saturating_sub(cols[0] + 1));
+        let id_fit = fit_cells(id_str, cols.account.1);
         spans.push(Span::styled(id_fit.clone(), active_style));
         *cursor += display_width(&id_fit);
 
-        push_pad(spans, cursor, cols[1]);
-        let agent_fit = fit_cells(agent_str, cols[2].saturating_sub(cols[1] + 1));
+        push_pad(spans, cursor, cols.agent.0);
+        let agent_fit = fit_cells(agent_str, cols.agent.1);
         spans.push(Span::styled(
             agent_fit.clone(),
             self.theme.role(ThemeRole::Ink),
         ));
         *cursor += display_width(&agent_fit);
 
-        push_pad(spans, cursor, cols[2]);
-        let state_fit = fit_cells(state_text, cols[3].saturating_sub(cols[2] + 1));
+        push_pad(spans, cursor, cols.state.0);
+        let state_fit = fit_cells(state_text, cols.state.1);
         spans.push(Span::styled(state_fit.clone(), self.theme.role(state_role)));
         *cursor += display_width(&state_fit);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn push_quota_col(
         &self,
         spans: &mut Vec<Span<'static>>,
         cursor: &mut usize,
-        cols: &[usize],
-        width: usize,
-        roomy: bool,
+        cols: &AccountTableCols,
         stale: bool,
         win_opt: Option<&QuotaWindow>,
         metric_fallback: Option<&str>,
     ) {
-        push_pad(spans, cursor, cols[4]);
-        let meter_w = if roomy {
-            ROOMY_METER_WIDTH
-        } else {
-            COMPACT_METER_WIDTH
-        };
+        push_pad(spans, cursor, cols.quota.0);
         let expired = win_opt.is_some_and(|w| w.has_reset_at(self.model.now));
         if let Some(pct) = win_opt.filter(|_| !expired).and_then(|w| w.remaining) {
             let bar_role = if stale {
@@ -722,8 +701,8 @@ impl HomeFrame<'_> {
             } else {
                 ThemeRole::Healthy
             };
-            spans.extend(meter_spans(meter_w, pct.value(), bar_role, self.theme));
-            *cursor += meter_w;
+            spans.extend(meter_spans(cols.meter_w, pct.value(), bar_role, self.theme));
+            *cursor += cols.meter_w;
             let tilde = if stale { "~" } else { " " };
             let pct_str = format!(" {tilde}{:>3}%", pct.value());
             spans.push(Span::styled(
@@ -738,52 +717,54 @@ impl HomeFrame<'_> {
         } else {
             (metric_fallback.unwrap_or("Unknown"), ThemeRole::Supporting)
         };
-        let budget = cols
-            .get(5)
-            .copied()
-            .unwrap_or(width)
-            .saturating_sub(cols[4] + 1);
-        let fit = fit_cells(txt, budget);
+        let fit = fit_cells(txt, cols.quota.1);
         spans.push(Span::styled(fit.clone(), self.theme.role(role)));
         *cursor += display_width(&fit);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_roomy_reset_age_cols(
+    fn push_reset_age_cols(
         &self,
         spans: &mut Vec<Span<'static>>,
         cursor: &mut usize,
-        cols: &[usize],
-        width: usize,
+        cols: &AccountTableCols,
         show_age: bool,
         stale: bool,
         age_short: &str,
         win_opt: Option<&QuotaWindow>,
     ) {
-        push_pad(spans, cursor, cols[5]);
+        let Some((rx, rw)) = cols.reset else {
+            return;
+        };
+        push_pad(spans, cursor, rx);
         let reset_txt = win_opt.map_or_else(
             || "Unknown".to_owned(),
             |w| format_reset_time(w.resets_at, self.model.now),
         );
-        let reset_fit = fit_cells(&reset_txt, cols[6].saturating_sub(cols[5] + 1));
+        let reset_fit = if cols.age.is_none() {
+            fit_right(&reset_txt, rw)
+        } else {
+            fit_cells(&reset_txt, rw)
+        };
         spans.push(Span::styled(
             reset_fit.clone(),
             self.theme.role(ThemeRole::Supporting),
         ));
         *cursor += display_width(&reset_fit);
 
-        if show_age {
-            push_pad(spans, cursor, cols[6]);
+        if show_age && let Some((ax, aw)) = cols.age {
+            push_pad(spans, cursor, ax);
             let age_txt = if stale && age_short != "Never" {
                 format!("{age_short} (stale)")
             } else {
                 age_short.to_owned()
             };
-            let age_fit = fit_cells(&age_txt, width.saturating_sub(cols[6]));
+            let age_fit = fit_right(&age_txt, aw);
             spans.push(Span::styled(
-                age_fit,
+                age_fit.clone(),
                 self.theme.role(ThemeRole::Supporting),
             ));
+            *cursor += display_width(&age_fit);
         }
     }
 
@@ -801,6 +782,20 @@ impl HomeFrame<'_> {
             self.theme,
         )];
 
+        let avail = usize::from(area.height.saturating_sub(1));
+        let total = self.state.recent_sessions.len();
+        let (step, limit) = if total == 0 {
+            (3, 0)
+        } else if avail >= 4 * total && avail >= 12 {
+            (4, (avail / 4).min(total))
+        } else if avail / 3 >= 1 {
+            (3, (avail / 3).min(total))
+        } else {
+            (2, (avail / 2).min(total))
+        };
+        self.state.recent_step.set(step);
+        self.state.recent_limit.set(limit);
+
         let visible = self.state.visible_recent_sessions();
         if visible.is_empty() {
             lines.push(group_gap());
@@ -810,10 +805,9 @@ impl HomeFrame<'_> {
                 self.theme.role(ThemeRole::Supporting),
             ));
         } else {
-            let extra_gap = usize::from(self.state.recent_limit.get() >= 4);
+            let leading_gaps = step.saturating_sub(2);
             for listed in visible {
-                lines.push(group_gap());
-                if extra_gap > 0 {
+                for _ in 0..leading_gaps {
                     lines.push(group_gap());
                 }
                 let selected = self.state.focus == LaunchFocus::RecentSession

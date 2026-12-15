@@ -1,9 +1,9 @@
 
-                                                                  ▄▄█▜▛█▜█▄
-  Claude Code on claude-0                                       █▄█▌█▐▌█▐███▄
-                                                              ▄▀███▙█▟▙█▟████▄
-  > Run Claude Code                                          ▀▀▀ ▄█▀     ██▄ ▀
 
+  Claude Code on claude-0                                         ▄▄█▜▛█▜█▄
+                                                                █▄█▌█▐▌█▐███▄
+  > Run Claude Code                                           ▄▀███▙█▟▙█▟████▄
+                                                             ▀▀▀ ▄█▀     ██▄ ▀
     Continue last on claude-0
     Run with options
 
@@ -11,7 +11,7 @@
 
   Quota left   5h                  ███████▎──   72%
 
-    Accounts (8)                         Sessions
+    Accounts (8)                            Sessions
 
 
 

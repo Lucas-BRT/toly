@@ -132,10 +132,18 @@ fn full_screen_uses_both_outer_tracks() {
 }
 
 #[test]
-fn short_content_attaches_hints() {
+fn short_content_pins_footer_to_bottom_row() {
     let theme = Theme::default();
-    for (width, height) in [(120u16, 40u16), (160, 50), (200, 55), (220, 60)] {
-        // Without status: 6 content rows (y=1..7), 1 blank gap (y=7), footer attached at y=8.
+    for (width, height) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        // Without status: footer pinned on last row, body gets all rows from y=1..footer.y.
         let spec = base_spec(
             BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
             SpanningBands::default(),
@@ -150,34 +158,30 @@ fn short_content_attaches_hints() {
             })
             .expect("draw");
         let regions = captured.expect("fits");
-        assert!(regions.footer_attached, "{width}x{height} should attach");
+        assert!(
+            !regions.footer_attached,
+            "{width}x{height} must not attach footer"
+        );
         assert!(!regions.overflow);
         assert_eq!(regions.body.y, 1);
-        assert_eq!(regions.body.height, 6);
-        assert_eq!(regions.footer.y, 8);
-        assert!(regions.footer.y < height - 1);
+        assert_eq!(regions.footer.y, height - 1);
+        assert_eq!(regions.body.bottom(), regions.footer.y);
+        assert_eq!(regions.body.height, height - 2);
 
-        // With status: status sits immediately below content, then the footer.
-        let with_status = base_spec(
-            BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
-            SpanningBands::default(),
-            FooterBehavior::Responsive { content_rows: 6 },
-            Some(ShellStatus {
-                text: "codex-home needs login, l Log in",
-                role: ThemeRole::Attention,
-            }),
-        );
+        // With status: status sits directly above footer (height - 2), body fills up to status.
         let regions_status = ShellLayout::compute_responsive(
             Rect::new(0, 0, width, height),
-            with_status.tracks,
-            with_status.bands,
-            with_status.footer,
+            spec.tracks,
+            spec.bands,
+            spec.footer,
             true,
         )
         .expect("fits");
-        assert!(regions_status.footer_attached);
-        assert_eq!(regions_status.status.y, 7);
-        assert_eq!(regions_status.footer.y, 8);
+        assert!(!regions_status.footer_attached);
+        assert_eq!(regions_status.status.y, height - 2);
+        assert_eq!(regions_status.footer.y, height - 1);
+        assert_eq!(regions_status.body.bottom(), regions_status.status.y);
+        assert_eq!(regions_status.body.height, height - 3);
     }
 }
 
@@ -236,12 +240,9 @@ fn overflow_pins_hints_and_keeps_last_row_reachable() {
         assert_eq!(regions.footer.y, height - 1);
         if has_status {
             assert_eq!(regions.status.height, 1);
-            assert!(regions.body.bottom() <= regions.status.y);
-            if regions.tier != ShellTier::Compact {
-                assert_eq!(regions.status.y, height - 2);
-                assert_eq!(regions.body.bottom(), regions.status.y);
-            }
-        } else if regions.tier != ShellTier::Compact {
+            assert_eq!(regions.status.y, height - 2);
+            assert_eq!(regions.body.bottom(), regions.status.y);
+        } else {
             // Preceding row is NOT reserved when status is absent.
             assert_eq!(regions.body.bottom(), regions.footer.y);
         }
@@ -306,19 +307,22 @@ fn mixed_dimensions_choose_largest_fitting_tier() {
             assert_eq!(r.surface, area, "uncapped surface at {w}x{h}");
             assert_eq!(
                 r.tracks.is_some(),
-                expected.is_some_and(ShellTier::supports_tracks),
+                w >= super::TWO_TRACK_MIN_WIDTH,
                 "tracks presence at {w}x{h}"
             );
         }
     }
 
-    // Wide/short resize sequence: FullScreen -> Laptop -> Compact -> FullScreen.
+    // Wide/short resize sequence: two tracks activate continuously at width >= 100.
     let sequence = [
         (200, 55, ShellTier::FullScreen, true, 53),
         (200, 49, ShellTier::Laptop, true, 47),
-        (200, 24, ShellTier::Compact, false, 20),
+        (200, 24, ShellTier::Compact, true, 22),
+        (100, 30, ShellTier::Compact, true, 28),
+        (99, 30, ShellTier::Compact, false, 28),
         (160, 50, ShellTier::FullScreen, true, 48),
-        (220, 60, ShellTier::FullScreen, true, 58),
+        (235, 55, ShellTier::FullScreen, true, 53),
+        (300, 60, ShellTier::FullScreen, true, 58),
     ];
     for (w, h, expected_tier, expect_tracks, expected_overflow_body_h) in sequence {
         let regions = ShellLayout::compute_responsive(
@@ -759,20 +763,19 @@ fn responsive_shell_snapshots_density_no_color_and_ansi16_at_all_three_targets()
         );
     }
 
-    // Short finite content attaches footer below gap on Laptop (120x40) and FullScreen (200x55).
+    // Short finite content keeps footer pinned to the bottom row and gives body all remaining rows.
     let short_mix = FakeAccounts::standard_mix();
     let (short_frame, short_regions, _) =
         render_responsive_showcase(Viewport::LAPTOP, &mono, &short_mix, 0, true);
-    assert!(short_regions.footer_attached);
+    assert!(!short_regions.footer_attached);
     assert!(!short_regions.overflow);
-    assert!(short_regions.footer.y < Viewport::LAPTOP.footer_row());
+    assert_eq!(short_regions.footer.y, Viewport::LAPTOP.footer_row());
     short_frame.assert_bounds();
     short_frame.assert_monochrome();
     short_frame.assert_footer_at(
         short_regions.footer.y,
         &["Enter Details", "Esc Back", "/ Menu", "? Help"],
     );
-    short_frame.assert_snapshot("responsive-shell-120x40-attached");
 }
 
 #[test]

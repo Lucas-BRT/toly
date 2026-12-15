@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::tui::theme::{Theme, ThemeRole};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -278,4 +279,148 @@ pub(in crate::tui) fn clip_line_cells(line: &Line<'_>, max_cells: usize) -> Line
 #[allow(dead_code)]
 pub(in crate::tui) fn group_gap() -> Line<'static> {
     Line::raw("")
+}
+
+/// Minimum table width at which the `Reset` column is displayed.
+pub(in crate::tui) const TABLE_RESET_MIN_WIDTH: u16 = 95;
+/// Minimum table width at which the `Age` column is displayed.
+pub(in crate::tui) const TABLE_AGE_MIN_WIDTH: u16 = 112;
+/// Minimum and maximum eighth-block quota meter widths.
+const MIN_METER_WIDTH: u16 = 6;
+const MAX_METER_WIDTH: u16 = 24;
+/// Fixed width of the `State` column when width permits full labels (`! Login required`).
+const STATE_WIDE_WIDTH: u16 = 16;
+const STATE_NARROW_WIDTH: u16 = 14;
+/// Fixed width of the `Reset` and `Age` columns.
+const RESET_COL_WIDTH: u16 = 14;
+const AGE_COL_WIDTH: u16 = 11;
+/// Extra cells alongside the quota meter (`" ~100%"` = 6 cells).
+const QUOTA_PCT_SUFFIX_WIDTH: u16 = 6;
+
+/// Responsive column rects/offsets for account quota tables (`Launch` and `Accounts`).
+///
+/// Fixed-width columns (`State`, `Quota`, `Reset`, `Age`) get `Constraint::Length`,
+/// while `Account`, `Agent`, and `Window` share remaining width via `Constraint::Fill`
+/// / `Constraint::Min`, aligning the table's right edge with `width`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(in crate::tui) struct AccountTableCols {
+    pub(in crate::tui) width: usize,
+    pub(in crate::tui) prefix_w: usize,
+    pub(in crate::tui) account: (usize, usize),
+    pub(in crate::tui) agent: (usize, usize),
+    pub(in crate::tui) state: (usize, usize),
+    pub(in crate::tui) window: (usize, usize),
+    pub(in crate::tui) quota: (usize, usize),
+    pub(in crate::tui) meter_w: usize,
+    pub(in crate::tui) reset: Option<(usize, usize)>,
+    pub(in crate::tui) age: Option<(usize, usize)>,
+    pub(in crate::tui) compact_labels: bool,
+}
+
+#[allow(dead_code)]
+impl AccountTableCols {
+    /// Computes column start offsets and widths for a table of `table_width` cells.
+    pub(in crate::tui) fn compute(table_width: u16) -> Self {
+        let w = usize::from(table_width);
+        let row = Rect::new(0, 0, table_width, 1);
+        let gap: u16 = if table_width >= 100 { 2 } else { 1 };
+        let show_reset = table_width >= TABLE_RESET_MIN_WIDTH;
+        let show_age = table_width >= TABLE_AGE_MIN_WIDTH;
+        let meter_w = (table_width / 8).clamp(MIN_METER_WIDTH, MAX_METER_WIDTH);
+        let quota_w =
+            (meter_w + QUOTA_PCT_SUFFIX_WIDTH).max(if table_width >= 85 { 14 } else { 12 });
+        let state_w = if table_width >= 75 {
+            STATE_WIDE_WIDTH
+        } else {
+            STATE_NARROW_WIDTH
+        };
+
+        let [prefix_r, body_r] =
+            Layout::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(row);
+
+        let span = |r: Rect| (usize::from(r.x), usize::from(r.width));
+
+        if show_age {
+            let [acct, agent, state, win, quota, reset, age] = Layout::horizontal([
+                Constraint::Fill(3),
+                Constraint::Fill(2),
+                Constraint::Length(state_w),
+                Constraint::Fill(2),
+                Constraint::Length(quota_w),
+                Constraint::Length(RESET_COL_WIDTH),
+                Constraint::Length(AGE_COL_WIDTH),
+            ])
+            .spacing(gap)
+            .areas(body_r);
+            Self {
+                width: w,
+                prefix_w: usize::from(prefix_r.width),
+                account: span(acct),
+                agent: span(agent),
+                state: span(state),
+                window: span(win),
+                quota: span(quota),
+                meter_w: usize::from(meter_w),
+                reset: Some(span(reset)),
+                age: Some(span(age)),
+                compact_labels: false,
+            }
+        } else if show_reset {
+            let [acct, agent, state, win, quota, reset] = Layout::horizontal([
+                Constraint::Fill(3),
+                Constraint::Fill(2),
+                Constraint::Length(state_w),
+                Constraint::Fill(2),
+                Constraint::Length(quota_w),
+                Constraint::Length(RESET_COL_WIDTH),
+            ])
+            .spacing(gap)
+            .areas(body_r);
+            Self {
+                width: w,
+                prefix_w: usize::from(prefix_r.width),
+                account: span(acct),
+                agent: span(agent),
+                state: span(state),
+                window: span(win),
+                quota: span(quota),
+                meter_w: usize::from(meter_w),
+                reset: Some(span(reset)),
+                age: None,
+                compact_labels: false,
+            }
+        } else {
+            let [acct, agent, state, win, quota] = Layout::horizontal([
+                Constraint::Fill(3),
+                Constraint::Fill(2),
+                Constraint::Length(state_w),
+                Constraint::Fill(2),
+                Constraint::Length(quota_w),
+            ])
+            .spacing(gap)
+            .areas(body_r);
+            Self {
+                width: w,
+                prefix_w: usize::from(prefix_r.width),
+                account: span(acct),
+                agent: span(agent),
+                state: span(state),
+                window: span(win),
+                quota: span(quota),
+                meter_w: usize::from(meter_w),
+                reset: None,
+                age: None,
+                compact_labels: table_width < 88,
+            }
+        }
+    }
+}
+
+/// Right-aligns `text` inside `col_width` display cells, clipping if needed.
+#[allow(dead_code)]
+pub(in crate::tui) fn fit_right(text: &str, col_width: usize) -> String {
+    let fitted = fit_cells(text, col_width);
+    let pad = col_width.saturating_sub(display_width(&fitted));
+    format!("{}{fitted}", " ".repeat(pad))
 }

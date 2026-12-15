@@ -1382,11 +1382,17 @@ fn recent_sessions_and_up_reaches_all_link() {
     .collect();
     home.set_recent_sessions(sessions.clone());
 
+    let short_v = Viewport::new(120, 24);
+    let short_text = screen_at(&home, &model, short_v, ColorCapability::TrueColor).text();
+    assert!(short_text.contains("Review the routing queue"));
+    assert!(short_text.contains("Fix the probe timer"));
+    assert!(!short_text.contains("Trim stale snapshots"));
+
     let laptop = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::TrueColor).text();
     assert!(laptop.contains("Review the routing queue"));
     assert!(laptop.contains("Fix the probe timer"));
     assert!(laptop.contains("Quota window parsing"));
-    assert!(!laptop.contains("Trim stale snapshots"));
+    assert!(laptop.contains("Trim stale snapshots"));
 
     let full = screen_at(
         &home,
@@ -1417,6 +1423,151 @@ fn recent_sessions_and_up_reaches_all_link() {
     assert_eq!(home.launch_focus(), LaunchFocus::RecentSession);
     press(&mut home, &model, KeyCode::Left);
     assert!(home.account_list_focused());
+}
+
+fn assert_launch_wide_invariants(rows: &[String], text: &str, w: u16, h: u16) {
+    assert!(
+        text.contains("Recent sessions") && text.contains("All ›"),
+        "two-column split missing at {w}x{h}:\n{text}"
+    );
+    for id in 0..8 {
+        assert!(
+            text.contains(&format!("claude-{id}")),
+            "missing claude-{id} at {w}x{h}:\n{text}"
+        );
+    }
+    let heading_idx = rows
+        .iter()
+        .position(|r| r.contains("Accounts") && r.contains('─'))
+        .expect("Accounts heading");
+    let heading_row = &rows[heading_idx];
+    let trimmed_len = heading_row.trim_end().chars().count();
+    assert!(
+        trimmed_len >= usize::from(w - 2),
+        "heading right edge {trimmed_len} short of {} at {w}x{h}:\n{heading_row}",
+        w - 2
+    );
+    let top_max_x = rows[1..usize::from(h / 3)]
+        .iter()
+        .map(|r| r.trim_end().chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        top_max_x >= usize::from(w - 8),
+        "mascot not right-anchored (max_x={top_max_x}) at {w}x{h}"
+    );
+    if w >= 120 {
+        let accounts_section_right = heading_row
+            .split("Recent sessions")
+            .next()
+            .expect("left section")
+            .trim_end()
+            .chars()
+            .count();
+        let first_acct_row = rows[heading_idx + 1..]
+            .iter()
+            .find(|r| r.contains("claude-0"))
+            .expect("claude-0 table row");
+        let acct_left_part = first_acct_row
+            .char_indices()
+            .take_while(|(byte_idx, _)| {
+                first_acct_row[..*byte_idx].chars().count() < accounts_section_right
+            })
+            .map(|(_, ch)| ch)
+            .collect::<String>();
+        let acct_right_edge = acct_left_part.trim_end().chars().count();
+        assert!(
+            acct_right_edge + 2 >= accounts_section_right,
+            "table right edge {acct_right_edge} not aligned to section right edge {accounts_section_right} at {w}x{h}:\n{first_acct_row}"
+        );
+    }
+}
+
+#[test]
+fn launch_responsive_table_of_sizes_invariants() {
+    use crate::ops::sessions::ListedSession;
+    use toly_providers::{ProviderSession, SessionState};
+
+    let world = many_accounts(8);
+    let model = world.model();
+    let mut home = HomeState::default();
+    let sessions: Vec<ListedSession> = [
+        ("Review the routing queue", "claude-0", 1),
+        ("Fix the probe timer", "claude-1", 25),
+        ("Quota window parsing", "claude-2", 72),
+        ("Trim stale snapshots", "claude-3", 120),
+        ("Audit responsive layout", "claude-4", 160),
+        ("Align table right edge", "claude-5", 200),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (title, owner, hours))| ListedSession {
+        account_id: owner.parse().expect("id"),
+        provider: ProviderKind::Claude,
+        session: ProviderSession {
+            id: format!("sess-{i}").parse().expect("session id"),
+            title: Some(title.to_owned()),
+            directory: None,
+            updated_at: now() - TimeDelta::hours(hours),
+            state: SessionState::Saved,
+        },
+        account_active_pids: 0,
+    })
+    .collect();
+    home.set_recent_sessions(sessions);
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = screen_at(
+            &home,
+            &model,
+            Viewport::new(w, h),
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_footer_at(h - 1, &["Enter Run", "/ Menu", "? Help"]);
+        let rows = frame.rows();
+        let text = frame.text();
+        assert!(!text.contains('\u{00b7}'), "middle dot at {w}x{h}");
+        assert!(!text.contains("Toly /"), "title row at {w}x{h}");
+
+        if w >= 100 {
+            assert_launch_wide_invariants(&rows, &text, w, h);
+        }
+        if (w, h) == (200, 55) || (w, h) == (235, 55) {
+            let body_rows = &rows[1..usize::from(h - 1)];
+            let non_blank = body_rows.iter().filter(|r| !r.trim().is_empty()).count();
+            assert!(
+                non_blank * 10 >= body_rows.len() * 7,
+                "body utilization too low at {w}x{h}: {non_blank}/{} non-blank rows",
+                body_rows.len()
+            );
+        }
+        if w >= 200 && h >= 55 {
+            let body_rows = &rows[1..usize::from(h - 1)];
+            let last_non_blank = body_rows
+                .iter()
+                .rposition(|r| !r.trim().is_empty())
+                .unwrap_or(0);
+            assert!(
+                last_non_blank * 4 >= body_rows.len() * 3,
+                "content stops too high at {w}x{h}: last row {last_non_blank}/{}",
+                body_rows.len()
+            );
+            assert!(
+                text.contains("____"),
+                "expected large HeroWidget mascot at {w}x{h}"
+            );
+        }
+    }
 }
 
 #[test]
