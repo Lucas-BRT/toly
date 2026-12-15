@@ -7,8 +7,8 @@
 
   ▸ Back to Launch
 
-    Run again
-    View account
+    Run Claude Code again on claude-home
+    View account (claude-home)
 
   Quota windows  ─────────────────────────────────────────────────────────────
 

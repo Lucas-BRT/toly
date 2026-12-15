@@ -111,6 +111,17 @@ pub(super) enum SummaryAction {
     Accounts(Option<AccountId>),
 }
 
+/// Human-readable agent name shared across handoff and run result views.
+pub(super) const fn provider_display_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
+    }
+}
+
 /// The choices of the summary. Going home always comes first.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SummaryState {
@@ -119,21 +130,34 @@ pub(super) struct SummaryState {
 
 impl SummaryState {
     pub(super) fn actions(end: &SessionEnd) -> [(String, SummaryAction); 3] {
+        Self::actions_for(end, None)
+    }
+
+    pub(super) fn actions_for(
+        end: &SessionEnd,
+        next_run: Option<(ProviderKind, AccountId)>,
+    ) -> [(String, SummaryAction); 3] {
         let limited = end.record.limit.as_ref();
-        let accounts = if limited.is_some() {
-            "View cooldown"
-        } else if end.record.account().is_some() {
-            "View account"
+        let accounts = if let Some(limit) = limited {
+            format!("View cooldown ({})", limit.account)
+        } else if let Some(account) = end.record.account() {
+            format!("View account ({account})")
         } else {
-            "View accounts"
+            "View accounts".to_owned()
+        };
+        let run_again = match next_run {
+            Some((provider, id)) => {
+                format!("Run {} again on {id}", provider_display_name(provider))
+            }
+            None => "Run again".to_owned(),
         };
         let focus = limited
             .map(|limit| limit.account.clone())
             .or_else(|| end.record.account().cloned());
         [
             ("Back to Launch".to_owned(), SummaryAction::Home),
-            ("Run again".to_owned(), SummaryAction::RunAgain),
-            (accounts.to_owned(), SummaryAction::Accounts(focus)),
+            (run_again, SummaryAction::RunAgain),
+            (accounts, SummaryAction::Accounts(focus)),
         ]
     }
 

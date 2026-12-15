@@ -56,14 +56,42 @@ pub(in crate::tui::run) fn summary<'a>(
     elapsed: Duration,
 ) -> SummaryFrame<'a> {
     let account = ended.end.record.account();
-    let next_run = ended.end.record.limit.as_ref().and_then(|limit| {
-        shown.routes.iter().find_map(|route| {
-            route.selection.as_ref().ok().and_then(|sel| {
-                (sel.account.id != limit.account)
-                    .then(|| (sel.account.provider, sel.account.id.clone()))
+    let limited_account = ended.end.record.limit.as_ref().map(|limit| &limit.account);
+    let next_run = (!ended.request.require_quota)
+        .then(|| {
+            if let Some(explicit) = &ended.request.account {
+                if limited_account == Some(explicit) {
+                    return None;
+                }
+                return shown
+                    .data
+                    .accounts
+                    .iter()
+                    .find(|acc| &acc.id == explicit && acc.enabled)
+                    .map(|acc| (acc.provider, acc.id.clone()));
+            }
+            shown.routes.iter().find_map(|route| {
+                let target_matches =
+                    match (&route.target, ended.request.provider, &ended.request.chain) {
+                        (crate::run::agents::AgentTarget::Provider(p), Some(req_p), None) => {
+                            *p == req_p
+                        }
+                        (crate::run::agents::AgentTarget::Chain(c), None, Some(req_c)) => {
+                            c == req_c
+                        }
+                        (_, None, None) => true,
+                        _ => false,
+                    };
+                if !target_matches {
+                    return None;
+                }
+                route.selection.as_ref().ok().and_then(|sel| {
+                    (limited_account != Some(&sel.account.id))
+                        .then(|| (sel.account.provider, sel.account.id.clone()))
+                })
             })
         })
-    });
+        .flatten();
     SummaryFrame {
         state: &ended.choice,
         end: &ended.end,
@@ -106,6 +134,13 @@ pub(super) fn handle_key(
             Step::Stay
         }
         Some(SummaryAction::RunAgain) => {
+            let unresolved = ended.request.require_quota
+                || ended.end.record.limit.is_some()
+                || ended.end.record.launch.is_none();
+            if unresolved && interface.options.is_some() {
+                interface.push_visit(None, Screen::Options, None);
+                return Step::Stay;
+            }
             Step::Launch(Box::new((ended.end.asked.clone(), ended.request.clone())))
         }
         Some(SummaryAction::Accounts(account)) => {

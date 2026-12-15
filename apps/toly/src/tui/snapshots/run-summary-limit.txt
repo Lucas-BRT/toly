@@ -10,8 +10,8 @@
 
   ▸ Back to Launch
 
-    Run again
-    View cooldown
+    Run Claude Code again on claude-home
+    View cooldown (claude-work)
 
   Quota windows  ─────────────────────────────────────────────────────────────
 

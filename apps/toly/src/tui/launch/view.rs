@@ -1,109 +1,73 @@
 //! The screens of a run: handoff and summary.
 
-use super::{Outcome, SessionEnd, SummaryState};
+use super::{Outcome, SessionEnd, SummaryState, provider_display_name};
 use crate::tui::quota::span;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    BodyTracks, FRAMED_ROWS, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands,
-    TWO_TRACK_MIN_WIDTH, TrackOrder, action_line, display_width, fit_cells, fit_right, framed,
-    group_gap, render_responsive_shell, stage, thin_meter_spans, wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands,
+    TWO_TRACK_MIN_WIDTH, TrackOrder, action_line, display_width, fit_cells, fit_right, group_gap,
+    render_responsive_shell, thin_meter_spans, wrap_cells,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::time::Duration;
 use toly_core::{AccountId, AccountStatus, ModelBucket, ProviderKind, QuotaWindow};
-use toly_mascot::{
-    Armadillo, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, SPRITE_ROWS, SpriteSize,
-};
+use toly_mascot::Mascot;
 
-/// Time the ball takes to roll one column away during the handoff.
-const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
-
-/// Writes one line `row` rows below the top of `area`.
-fn put(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>, align: Alignment) {
-    let at = Rect::new(area.x, area.y.saturating_add(row), area.width, 1).intersection(area);
-    frame.render_widget(Paragraph::new(line).alignment(align), at);
-}
-
-fn centered(frame: &mut Frame<'_>, area: Rect, row: u16, text: String, style: Style) {
-    put(
-        frame,
-        area,
-        row,
-        Line::styled(text, style),
-        Alignment::Center,
-    );
-}
-
-fn provider_display_name(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Agy => "Antigravity",
-        ProviderKind::Claude => "Claude Code",
-        ProviderKind::Codex => "Codex",
-        ProviderKind::Copilot => "Copilot",
-        ProviderKind::Opencode => "OpenCode",
-    }
-}
-
-fn main_coat() -> Coat {
-    Coat::for_connected(&[toly_core::ProviderKind::Claude])[0]
-}
-
-/// The moment before an agent takes the terminal.
+/// The moment before an agent takes the terminal (single pre-release frame, zero delay).
 pub(in crate::tui) struct HandoffFrame<'a> {
     pub(in crate::tui) theme: &'a Theme,
+    #[allow(dead_code)]
     pub(in crate::tui) mascot: Mascot,
     pub(in crate::tui) asked: &'a str,
     pub(in crate::tui) account: &'a AccountId,
+    #[allow(dead_code)]
     pub(in crate::tui) elapsed: Duration,
 }
 
 impl HandoffFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = stage(framed(frame, "toly", &[], self.theme), FRAMED_ROWS);
-        let middle = body.x + body.width.saturating_sub(MAIN_COLUMNS) / 2;
-        let travelled = u16::try_from(self.elapsed.as_millis() / ROLL_AWAY_COLUMN.as_millis())
-            .unwrap_or(u16::MAX);
-        let area = Rect::new(
-            middle.saturating_sub(travelled).max(body.x),
-            body.y + 5,
-            MAIN_COLUMNS,
-            SPRITE_ROWS,
-        )
-        .intersection(frame.area());
-        let armadillo = Armadillo::new(SpriteSize::Main, Posture::Rolling);
-        frame.render_widget(
-            self.mascot
-                .widget(&armadillo, main_coat(), self.elapsed)
-                .showing(Moment::rolling_left(travelled)),
-            area,
-        );
-        let ink = self.theme.heading();
-        centered(
-            frame,
-            body,
-            11,
-            format!("Handing over to {}", self.asked),
-            ink,
-        );
-        centered(
-            frame,
-            body,
-            13,
-            format!("account {}", self.account),
-            self.theme.muted(),
-        );
-        centered(
-            frame,
-            body,
-            16,
-            "toly returns when the agent exits.".to_owned(),
-            self.theme.muted(),
-        );
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Handoff",
+            title_right: None,
+            context: "Starting",
+            selected_action: None,
+            hints: ShellHints {
+                esc_label: None,
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(&[]),
+            },
+            status: None,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 4 },
+        };
+        let Some(regions) = render_responsive_shell(frame, frame.area(), &spec, self.theme) else {
+            return;
+        };
+        let width = usize::from(regions.primary.width);
+        let lines = vec![
+            group_gap(),
+            Line::styled(
+                fit_cells(
+                    &format!("Starting {} on {}", self.asked, self.account),
+                    width,
+                ),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+            ),
+            group_gap(),
+            Line::styled(
+                fit_cells("toly returns when the agent exits.", width),
+                self.theme.role(ThemeRole::Supporting),
+            ),
+        ];
+        frame.render_widget(Paragraph::new(lines), regions.primary);
     }
 }
 
@@ -139,7 +103,7 @@ pub(in crate::tui) struct SummaryFrame<'a> {
 
 impl SummaryFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let actions = SummaryState::actions(self.end);
+        let actions = SummaryState::actions_for(self.end, self.next_run.clone());
         let selected_verb = actions
             .get(self.state.selected())
             .map_or("Back to Launch", |(label, _)| label.as_str());
@@ -334,13 +298,30 @@ impl SummaryFrame<'_> {
             return lines;
         };
         if status.windows.is_empty() {
-            lines.push(Line::styled(
-                "No quota reading yet.",
-                self.theme.role(ThemeRole::Supporting),
-            ));
+            if let Some(err) = &status.last_probe_error {
+                for chunk in wrap_cells(&format!("Quota check failed: {}", err.message), width) {
+                    lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Failure)));
+                }
+            } else {
+                lines.push(Line::styled(
+                    "No quota reading yet.",
+                    self.theme.role(ThemeRole::Supporting),
+                ));
+            }
             return lines;
         }
 
+        self.append_quota_windows(&mut lines, status, width, spaced_rows);
+        lines
+    }
+
+    fn append_quota_windows(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        status: &AccountStatus,
+        width: usize,
+        spaced_rows: bool,
+    ) {
         let width_u16 = u16::try_from(width).unwrap_or(u16::MAX);
         let meter_u16 = (width_u16 / 5).clamp(6, 24);
         let left_col_u16 = (meter_u16 + 6).max(15);
@@ -402,7 +383,11 @@ impl SummaryFrame<'_> {
             checked_txt,
             self.theme.role(ThemeRole::Supporting),
         ));
-        lines
+        if let Some(err) = &status.last_probe_error {
+            for chunk in wrap_cells(&format!("Last check failed: {}", err.message), width) {
+                lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Failure)));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

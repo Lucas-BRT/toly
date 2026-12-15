@@ -1,4 +1,4 @@
-//! Lending the terminal to a run and taking it back.
+//! Lending the terminal to a run and taking it back immediately.
 
 use super::view::HandoffFrame;
 use super::{Limit, SessionEnd, SessionRecord};
@@ -9,21 +9,15 @@ use crate::run::paid_usage::PaidQuestion;
 use crate::run::routing::RunRequest;
 use crate::run::session::INTERRUPTS;
 use crate::tui::run::Host;
-use crate::tui::terminal::TerminalGuard;
+use crate::tui::terminal::{TerminalGuard, TerminalSession};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
-use anyhow::{Context, Result};
-use crossterm::event;
+use anyhow::Result;
 use ratatui::Frame;
 use std::time::{Duration, Instant};
 use toly_core::{AccountId, CooldownEntry};
 use toly_mascot::Mascot;
 use toly_store::RuntimeState;
-
-/// How long the handoff to an agent is shown.
-pub(super) const HANDOFF: Duration = Duration::from_millis(400);
-/// Time between two frames of an animation that runs its course.
-const FRAME: Duration = Duration::from_millis(40);
 
 /// How the screens of a run look.
 #[derive(Debug, Clone, Copy)]
@@ -67,45 +61,33 @@ impl Handoff {
     }
 }
 
-fn draw(
-    guard: &mut TerminalGuard,
+fn draw<T: TerminalSession>(
+    guard: &mut T,
     theme: &Theme,
     render: impl FnOnce(&mut Frame<'_>),
 ) -> Result<()> {
-    guard
-        .terminal
-        .draw(|frame| {
-            if render_backdrop(frame, theme) {
-                render(frame);
-            }
-        })
-        .context("failed to draw TUI frame")?;
-    Ok(())
-}
-
-/// Forgets what was typed while nothing was there to read it, so that it cannot act.
-fn discard_typed_ahead() -> Result<()> {
-    while event::poll(Duration::ZERO).context("failed to poll terminal events")? {
-        event::read().context("failed to read terminal event")?;
-    }
-    Ok(())
+    guard.draw_frame(|frame| {
+        if render_backdrop(frame, theme) {
+            render(frame);
+        }
+    })
 }
 
 /// Takes the terminal back from a command that had it. `Ctrl-C` is a key again from here
 /// on, so a pending signal was meant for that command, not for the interface.
-pub(in crate::tui) fn take_back(guard: &mut TerminalGuard) -> Result<()> {
+pub(in crate::tui) fn take_back<T: TerminalSession>(guard: &mut T) -> Result<()> {
     guard.reclaim()?;
     INTERRUPTS.clear();
-    discard_typed_ahead()
+    guard.discard_typed_ahead()
 }
 
 /// Follows a run, taking the terminal back for the questions asked before it starts.
-struct Following<'a> {
-    guard: &'a mut TerminalGuard,
+struct Following<'a, T: TerminalSession> {
+    guard: &'a mut T,
     record: SessionRecord,
 }
 
-impl RunObserver for Following<'_> {
+impl<T: TerminalSession> RunObserver for Following<'_, T> {
     fn launching(&mut self, selection: &Selection) {
         self.record.launched(selection);
     }
@@ -132,27 +114,19 @@ impl RunObserver for Following<'_> {
     }
 }
 
-/// Shows the handoff for a moment. Without animation there is nothing to wait for.
-fn hand_off(guard: &mut TerminalGuard, look: Look, handoff: &Handoff) -> Result<()> {
+/// Draws at most one pre-release handoff frame for a resolved account, with zero timed delay.
+fn hand_off<T: TerminalSession>(guard: &mut T, look: Look, handoff: &Handoff) -> Result<()> {
     let Some(account) = &handoff.account else {
         return Ok(());
     };
-    if !look.mascot.motion.animates() {
-        return Ok(());
-    }
-    let started = Instant::now();
-    while started.elapsed() < HANDOFF {
-        let view = HandoffFrame {
-            theme: &look.theme,
-            mascot: look.mascot,
-            asked: &handoff.asked,
-            account,
-            elapsed: started.elapsed(),
-        };
-        draw(guard, &look.theme, |frame| view.render(frame))?;
-        std::thread::sleep(FRAME);
-    }
-    Ok(())
+    let view = HandoffFrame {
+        theme: &look.theme,
+        mascot: look.mascot,
+        asked: &handoff.asked,
+        account,
+        elapsed: Duration::ZERO,
+    };
+    draw(guard, &look.theme, |frame| view.render(frame))
 }
 
 /// Runs the agent on the shell screen and returns to the interface when it ends.
@@ -162,6 +136,16 @@ fn hand_off(guard: &mut TerminalGuard, look: Look, handoff: &Handoff) -> Result<
 /// Fails only if the terminal cannot be used; a run that fails is reported in the result.
 pub(in crate::tui) fn run_session(
     guard: &mut TerminalGuard,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+) -> Result<SessionEnd> {
+    run_session_with(guard, look, host, handoff)
+}
+
+/// Testable session handoff over [`TerminalSession`].
+pub(super) fn run_session_with<T: TerminalSession>(
+    guard: &mut T,
     look: Look,
     host: &mut impl Host,
     handoff: Handoff,

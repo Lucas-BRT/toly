@@ -41,8 +41,6 @@ pub(super) const MIN_ROWS: u16 = 24;
 const HELP_WIDTH: u16 = 66;
 /// Width of the key column in the help window.
 const HELP_KEY_WIDTH: usize = 16;
-/// Rows inside a framed screen at the minimum size, above its keys.
-pub(super) const FRAMED_ROWS: u16 = MIN_ROWS - 4;
 /// Rows taken by a panel's top and bottom borders.
 const PANEL_BORDERS: u16 = 2;
 /// Ellipsis used when trimming text to fit a column budget.
@@ -729,45 +727,6 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
     let notice = Rect::new(area.x, top, area.width, rows);
     frame.render_widget(Paragraph::new(lines).centered(), notice);
     false
-}
-
-/// Columns inside the frame of a screen at the minimum size.
-const STAGE_COLUMNS: u16 = MIN_COLUMNS - 2;
-
-/// The middle of `area` where a screen laid out in `rows` rows of the minimum size is
-/// drawn. At the minimum size it is `area` itself.
-pub(super) fn stage(area: Rect, rows: u16) -> Rect {
-    area.centered(Constraint::Length(STAGE_COLUMNS), Constraint::Length(rows))
-}
-
-/// Frames a screen, with its keys in the last row, and returns the area inside.
-pub(super) fn framed(
-    frame: &mut Frame<'_>,
-    title: &str,
-    keys: &[(&str, &str)],
-    theme: &Theme,
-) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.line())
-        .title(Span::styled(format!(" {title} "), theme.heading()));
-    let inner = block.inner(frame.area());
-    frame.render_widget(block, frame.area());
-    let body = Rect::new(
-        inner.x,
-        inner.y,
-        inner.width,
-        inner.height.saturating_sub(2),
-    );
-    let bottom = Rect::new(
-        inner.x,
-        inner.bottom().saturating_sub(2),
-        inner.width,
-        inner.height.min(2),
-    );
-    render_footer(frame, bottom, keys, theme);
-    body
 }
 
 /// Word-wraps `text` into lines of at most `max_width` characters.
