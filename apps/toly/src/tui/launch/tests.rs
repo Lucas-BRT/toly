@@ -64,13 +64,7 @@ fn a_run_is_judged_by_how_its_last_agent_ended() {
 
     let limited = ended("work", true, FAILURE);
     assert_eq!(limited.outcome(), Outcome::RateLimited);
-    assert_eq!(
-        limited.explanation(),
-        [
-            "Its cooldown is saved, so the next run goes to another account.",
-            "Nothing else was started."
-        ]
-    );
+    assert_eq!(limited.explanation(), Vec::<String>::new());
 }
 
 #[test]
@@ -111,7 +105,11 @@ fn going_home_is_what_the_summary_offers_first_and_what_escape_does() {
 fn the_third_choice_opens_the_account_worth_a_look() {
     let mut state = SummaryState::default();
     let end = ended("work", true, FAILURE);
-    state.handle_key(KeyCode::Up, &end);
+    state.handle_key(KeyCode::Down, &end);
+    state.handle_key(KeyCode::Down, &end);
+    // Left/Right do nothing on a single-column Summary action list, and Down clamps.
+    state.handle_key(KeyCode::Right, &end);
+    state.handle_key(KeyCode::Down, &end);
 
     assert_eq!(SummaryState::actions(&end)[2].0, "View cooldown");
     assert_eq!(
@@ -163,6 +161,7 @@ fn the_handoff_names_the_agent_and_the_account() {
 }
 
 fn summary(end: &SessionEnd, status: Option<&AccountStatus>, checking: bool) -> String {
+    let _tz = super::view::TestUtcOffsetGuard::set(0);
     let state = SummaryState::default();
     draw(|frame, theme, mascot| {
         SummaryFrame {
@@ -172,6 +171,7 @@ fn summary(end: &SessionEnd, status: Option<&AccountStatus>, checking: bool) -> 
             mascot,
             status,
             checking,
+            next_run: Some((ProviderKind::Claude, id("claude-home"))),
             now: now(),
             elapsed: Duration::ZERO,
         }
@@ -261,6 +261,95 @@ fn the_armadillo_is_seen_rolling_away_for_the_whole_handoff() {
 const RUN_ROWS: std::ops::Range<usize> = 1..21;
 
 #[test]
+fn summary_matches_prototype_responsive_layout_without_box_or_subtext() {
+    let mut status = AccountStatus::empty(id("viviane"));
+    status.last_probed_at = Some(now() - TimeDelta::minutes(5));
+    status.windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(100).expect("percent")),
+        resets_at: Some(now() + TimeDelta::minutes(3)),
+        remaining_hundredths: None,
+    });
+
+    let completed = SessionEnd {
+        asked: "agy".to_owned(),
+        record: SessionRecord {
+            launch: Some((id("viviane"), ProviderKind::Agy)),
+            limit: None,
+        },
+        result: Ok(AgentExit::SUCCESS),
+        took: Duration::from_secs(18 * 60 + 42),
+    };
+    let limited = ended("viviane", true, FAILURE);
+    let theme = Theme::default();
+    let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+    let state = SummaryState::default();
+
+    for (cols, rows) in [(80u16, 24u16), (120, 40), (200, 55)] {
+        let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                SummaryFrame {
+                    state: &state,
+                    end: &completed,
+                    theme: &theme,
+                    mascot,
+                    status: Some(&status),
+                    checking: false,
+                    next_run: None,
+                    now: now(),
+                    elapsed: Duration::ZERO,
+                }
+                .render(frame);
+            })
+            .expect("draw");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(cols))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !text.contains("toly > Session ended") && !text.contains('\u{256d}'),
+            "legacy bordered frame must be removed at {cols}x{rows}:\n{text}"
+        );
+        assert!(
+            text.contains("Run completed")
+                && text.contains("Antigravity on viviane")
+                && text.contains("Exit 0")
+                && text.contains("18m 42s")
+                && text.contains("Quota windows")
+                && text.contains("Back to Launch")
+                && text.contains("Run again")
+                && text.contains("View account"),
+            "missing prototype Summary elements at {cols}x{rows}:\n{text}"
+        );
+        assert!(
+            !text.contains('\u{00b7}'),
+            "middle dot forbidden at {cols}x{rows}:\n{text}"
+        );
+    }
+
+    let limit_rendered = summary(&limited, Some(&status), false);
+    assert!(
+        limit_rendered.contains("Rate limited")
+            && limit_rendered.contains("Account cooling down")
+            && limit_rendered.contains("View cooldown")
+            && !limit_rendered.contains("Nothing else was started"),
+        "rate limit summary mismatch:\n{limit_rendered}"
+    );
+}
+
+#[test]
 fn the_screens_of_a_run_stay_in_the_middle_of_a_large_terminal() {
     let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
     let account = id("claude-work");
@@ -270,20 +359,6 @@ fn the_screens_of_a_run_stay_in_the_middle_of_a_large_terminal() {
             mascot,
             asked: "claude",
             account: &account,
-            elapsed: Duration::ZERO,
-        }
-        .render(frame);
-    });
-    let end = ended("work", true, FAILURE);
-    assert_centred(RUN_ROWS, |frame, theme| {
-        SummaryFrame {
-            state: &SummaryState::default(),
-            end: &end,
-            theme,
-            mascot,
-            status: None,
-            checking: true,
-            now: now(),
             elapsed: Duration::ZERO,
         }
         .render(frame);

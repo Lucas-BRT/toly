@@ -1,9 +1,11 @@
 //! Input routing and legacy effect adapter for the Launch (`Home`) screen and `/` Menu.
 
-use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
+use crate::ops::sessions::{
+    DEFAULT_SESSION_LIMIT, ListedSession, SessionFilter, resume_request_for,
+};
 use crate::run::agents::AgentTarget;
 use crate::run::routing::RunRequest;
-use crate::tui::home::HomeEffect;
+use crate::tui::home::{HomeEffect, LaunchFocus};
 use crate::tui::run::screen::{
     ActionHint, CaptureMode, Manage, MenuOrigin, Screen, Shown, Step, SubjectId, Visit, launch_of,
     ordered_browse_hints, run_on,
@@ -65,20 +67,35 @@ pub(super) fn hints(interface: &Interface, shown: Shown<'_>) -> Vec<ActionHint> 
             ],
         };
     }
-    if interface.home.account_list_focused() {
-        return vec![
-            ActionHint::new(
-                "Enter",
-                interface
-                    .home
-                    .selected_verb(shown.model)
-                    .unwrap_or("Open account"),
-            ),
-            ActionHint::new("Up/Down", "Choose account"),
-            ActionHint::new("Tab/Esc", "Decision"),
-            ActionHint::new("/", "Menu"),
-            ActionHint::new("?", "Help"),
-        ];
+    match interface.home.launch_focus() {
+        LaunchFocus::Accounts => {
+            return vec![
+                ActionHint::new(
+                    "Enter",
+                    interface
+                        .home
+                        .selected_verb(shown.model)
+                        .unwrap_or("Open account"),
+                ),
+                ActionHint::new("Up/Down", "Choose account"),
+                ActionHint::new("Tab/Esc", "Decision"),
+                ActionHint::new("/", "Menu"),
+                ActionHint::new("?", "Help"),
+            ];
+        }
+        LaunchFocus::RecentAll | LaunchFocus::RecentSession => {
+            return vec![
+                ActionHint::new(
+                    "Enter",
+                    interface.home.selected_verb(shown.model).unwrap_or("Open"),
+                ),
+                ActionHint::new("←", "Accounts"),
+                ActionHint::new("Esc", "Decision"),
+                ActionHint::new("/", "Menu"),
+                ActionHint::new("?", "Help"),
+            ];
+        }
+        LaunchFocus::Decision => {}
     }
     let primary = ActionHint::new(
         "Enter",
@@ -150,6 +167,44 @@ pub(super) fn open_menu(interface: &mut Interface, shown: Shown<'_>) {
     interface.screen = Screen::Home;
 }
 
+/// Copies up to 4 cached sessions for `interface.cwd` into `HomeState` for Launch.
+fn sync_recent_sessions(interface: &mut Interface) {
+    const MAX_RECENT_CACHE: usize = 4;
+    let dir_filter = SessionFilter {
+        provider: None,
+        account: None,
+        directory: Some(interface.cwd.clone()),
+        limit_per_account: DEFAULT_SESSION_LIMIT,
+    };
+    let dir_key = sessions_cache_key(&dir_filter);
+    let recent: Vec<ListedSession> =
+        if let Some((report, _)) = interface.sessions_cache.get(&dir_key) {
+            report
+                .sessions
+                .iter()
+                .take(MAX_RECENT_CACHE)
+                .cloned()
+                .collect()
+        } else {
+            let all_key = sessions_cache_key(&SessionFilter::for_directory(None));
+            interface
+                .sessions_cache
+                .get(&all_key)
+                .map_or_default(|(report, _)| {
+                    report
+                        .sessions
+                        .iter()
+                        .filter(|listed| {
+                            listed.session.directory.as_deref() == Some(interface.cwd.as_path())
+                        })
+                        .take(MAX_RECENT_CACHE)
+                        .cloned()
+                        .collect()
+                })
+        };
+    interface.home.set_recent_sessions(recent);
+}
+
 /// Handles one key on Launch or inside the transient `/` Menu.
 pub(super) fn handle_key(
     interface: &mut Interface,
@@ -158,6 +213,7 @@ pub(super) fn handle_key(
     shown: Shown<'_>,
     elapsed: Duration,
 ) -> Step {
+    sync_recent_sessions(interface);
     let animate = interface.mascot.motion.animates();
     let menu_origin = interface.menu_origin.take();
     let effect = interface
@@ -287,6 +343,11 @@ pub(super) fn on_effect(interface: &mut Interface, effect: HomeEffect, shown: Sh
                 .map_or_else(|| id.to_string(), |a| format!("{} ({id})", a.provider));
             Step::Launch(Box::new((asked, request)))
         }
+        HomeEffect::ResumeSession(listed) => {
+            let asked = listed.provider.to_string();
+            let request = resume_request_for(&listed, Vec::new());
+            Step::Launch(Box::new((asked, request)))
+        }
         HomeEffect::Options(start) => {
             super::options::open(interface, start, shown);
             Step::Stay
@@ -297,6 +358,7 @@ pub(super) fn on_effect(interface: &mut Interface, effect: HomeEffect, shown: Sh
 
 /// Ensures visit stack root sync when jumping directly to Home.
 pub(super) fn enter_root(interface: &mut Interface) -> Step {
+    sync_recent_sessions(interface);
     interface
         .visits
         .jump_from_root(Visit::new(Screen::Home, None));
@@ -422,5 +484,153 @@ mod tests {
         assert_eq!(capture_mode(&interface), CaptureMode::Browse);
 
         let _ = Path::new("state.json");
+    }
+
+    fn seed_recent_session_cache(
+        interface: &mut Interface,
+        cwd: &std::path::Path,
+        account_id: &toly_core::AccountId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        use crate::ops::sessions::{ListedSession, SessionScanReport};
+        use std::time::Instant;
+        use toly_providers::{ProviderSession, SessionState};
+
+        let listed = ListedSession {
+            account_id: account_id.clone(),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "sess-recent-1".parse().expect("session id"),
+                title: Some("Review the routing queue".to_owned()),
+                directory: Some(cwd.to_path_buf()),
+                updated_at: now,
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        };
+        let key = sessions_cache_key(&SessionFilter {
+            provider: None,
+            account: None,
+            directory: Some(cwd.to_path_buf()),
+            limit_per_account: DEFAULT_SESSION_LIMIT,
+        });
+        interface.sessions_cache.insert(
+            key,
+            (
+                SessionScanReport {
+                    sessions: vec![listed],
+                    warnings: Vec::new(),
+                },
+                Instant::now(),
+            ),
+        );
+    }
+
+    #[test]
+    fn home_adapter_routes_horizontal_columns_and_recent_sessions() {
+        use toly_core::ResumeMode;
+
+        let paths = IsolatedTestPaths::new();
+        let env = paths.env_map();
+        let mut config = AppConfig::default();
+        let fixture = FakeAccounts::standard_mix();
+        config.accounts = fixture.accounts().to_vec();
+
+        let mut options = UiOptions::resolve(&config, |name| env.get(name).cloned());
+        options.first_run = false;
+        let cwd = paths.home().join("demo");
+        let mut interface = Interface::new(options, cwd.clone());
+
+        let claude = fixture.accounts()[0].clone();
+        seed_recent_session_cache(&mut interface, &cwd, &claude.id, fixture.now());
+
+        let routes = vec![AgentRoute {
+            target: AgentTarget::Provider(ProviderKind::Claude),
+            selection: Ok(Selection {
+                account: claude,
+                bucket: ModelBucket::default_bucket(),
+                reason: SelectionReason::Policy,
+            }),
+        }];
+        let model = HomeModel::new(HomeData {
+            accounts: fixture.accounts(),
+            statuses: fixture.statuses(),
+            routes: &routes,
+            probed: None,
+            update: None,
+            now: fixture.now(),
+        });
+        let profile = |_: &toly_core::AccountConfig| String::new();
+        let surroundings = Surroundings {
+            state_file: paths.xdg_config_home(),
+            project: "~/demo".to_owned(),
+            default_policy: "most-quota".to_owned(),
+            chains: Vec::new(),
+            update: None,
+        };
+        let shown = Shown {
+            model: &model,
+            routes: &routes,
+            data: AccountsData {
+                accounts: fixture.accounts(),
+                statuses: fixture.statuses(),
+                now: fixture.now(),
+            },
+            probed: None,
+            profile: &profile,
+            surroundings: &surroundings,
+            preview: None,
+        };
+
+        // Right from Decision -> Accounts; second Right -> RecentSession.
+        assert_eq!(
+            interface.on_key(KeyCode::Right, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        assert!(interface.home.account_list_focused());
+        assert_eq!(
+            interface.on_key(KeyCode::Right, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        assert_eq!(interface.home.launch_focus(), LaunchFocus::RecentSession);
+
+        // Up from first recent session -> All ›; Enter opens Sessions.
+        assert_eq!(
+            interface.on_key(KeyCode::Up, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        assert_eq!(interface.home.launch_focus(), LaunchFocus::RecentAll);
+        assert_eq!(
+            interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::LoadSessions
+        );
+        assert_eq!(interface.screen, Screen::Sessions);
+
+        // Esc returns to Home; Down returns to RecentSession; Enter launches that session.
+        assert_eq!(
+            interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        assert_eq!(interface.screen, Screen::Home);
+        assert_eq!(
+            interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        match interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO) {
+            Step::Launch(launch) => {
+                assert_eq!(
+                    launch.1.resume,
+                    Some(ResumeMode::Id("sess-recent-1".parse().expect("id")))
+                );
+            }
+            other => panic!("expected session resume Launch, got {other:?}"),
+        }
+
+        // Left returns to Accounts column.
+        assert_eq!(
+            interface.on_key(KeyCode::Left, KeyModifiers::NONE, shown, Duration::ZERO),
+            Step::Stay
+        );
+        assert!(interface.home.account_list_focused());
     }
 }

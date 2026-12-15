@@ -29,15 +29,26 @@ pub(super) const fn capture_mode(_: &Interface) -> CaptureMode {
 
 /// Returns ordered contextual action hints for Launch Result.
 pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
+    let limited = interface
+        .ended
+        .as_ref()
+        .is_some_and(|e| e.end.record.limit.is_some());
     let primary = match interface.ended.as_ref().map(|e| e.choice.selected()) {
         Some(1) => ActionHint::new("Enter", "Run again"),
-        Some(2) => ActionHint::new("Enter", "View account"),
+        Some(2) => ActionHint::new(
+            "Enter",
+            if limited {
+                "View cooldown"
+            } else {
+                "View account"
+            },
+        ),
         _ => ActionHint::new("Enter", "Back to Launch"),
     };
-    ordered_browse_hints(primary, &[], !interface.visits.is_at_root(), true)
+    ordered_browse_hints(primary, &[], true, true)
 }
 
-/// Builds the legacy [`SummaryFrame`] for `ended`.
+/// Builds the [`SummaryFrame`] for `ended`.
 pub(in crate::tui::run) fn summary<'a>(
     interface: &'a Interface,
     ended: &'a Ended,
@@ -45,6 +56,14 @@ pub(in crate::tui::run) fn summary<'a>(
     elapsed: Duration,
 ) -> SummaryFrame<'a> {
     let account = ended.end.record.account();
+    let next_run = ended.end.record.limit.as_ref().and_then(|limit| {
+        shown.routes.iter().find_map(|route| {
+            route.selection.as_ref().ok().and_then(|sel| {
+                (sel.account.id != limit.account)
+                    .then(|| (sel.account.provider, sel.account.id.clone()))
+            })
+        })
+    });
     SummaryFrame {
         state: &ended.choice,
         end: &ended.end,
@@ -55,6 +74,7 @@ pub(in crate::tui::run) fn summary<'a>(
             .probed
             .zip(account)
             .is_some_and(|(done, id)| !done.contains(id)),
+        next_run,
         now: shown.data.now,
         elapsed,
     }

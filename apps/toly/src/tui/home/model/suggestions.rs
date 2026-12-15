@@ -29,6 +29,7 @@ pub(in crate::tui::home) const fn provider_display_name(provider: ProviderKind) 
 }
 
 /// Short provider noun used inside selection-reason sentences.
+#[allow(dead_code)]
 pub(in crate::tui::home) const fn provider_short_name(provider: ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Agy => "Antigravity",
@@ -160,7 +161,7 @@ impl HomeData<'_> {
                 AgentTarget::Provider(_) => format!("{provider_name} on {}", selection.account.id),
                 AgentTarget::Chain(chain) => {
                     format!(
-                        "{provider_name} on {} · chain {chain}",
+                        "{provider_name} on {} (chain {chain})",
                         selection.account.id
                     )
                 }
@@ -388,19 +389,14 @@ impl HomeData<'_> {
                 .and_then(|s| s.last_probed_at)
                 .map(|at| self.now.signed_duration_since(at).max(TimeDelta::zero()));
             let text = age.map_or_else(
-                || "Paid usage · asks before launch".to_owned(),
-                |age| {
-                    format!(
-                        "Paid usage · asks before launch · Checked {} ago",
-                        span(age)
-                    )
-                },
+                || "Paid usage, asks before launch".to_owned(),
+                |age| format!("Paid usage, asks before launch, Checked {} ago", span(age)),
             );
             return (text, ThemeRole::Attention);
         }
         let Some(status) = status else {
             return (
-                "Quota unknown · not yet checked".to_owned(),
+                "Quota unknown, not yet checked".to_owned(),
                 ThemeRole::Supporting,
             );
         };
@@ -438,13 +434,13 @@ impl HomeData<'_> {
             return self.unmeasured_summary(status, bucket, probed_at, probe_failed);
         }
 
-        let mut summary = parts.join(" · ");
+        let mut summary = parts.join(", ");
         if probe_failed {
-            summary.push_str(" · Probe failed");
+            summary.push_str(", Probe failed");
             role = worse_role(role, ThemeRole::Failure);
         } else if let Some(at) = probed_at {
             let age = self.now.signed_duration_since(at).max(TimeDelta::zero());
-            let _ = write!(summary, " · Checked {} ago", span(age));
+            let _ = write!(summary, ", Checked {} ago", span(age));
         }
         (summary, role)
     }
@@ -493,20 +489,17 @@ impl HomeData<'_> {
             return ("Unlimited".to_owned(), ThemeRole::Healthy);
         }
         if probe_failed {
-            return (
-                "Quota unknown · probe failed".to_owned(),
-                ThemeRole::Failure,
-            );
+            return ("Quota unknown, probe failed".to_owned(), ThemeRole::Failure);
         }
         if let Some(at) = probed_at {
             let age = self.now.signed_duration_since(at).max(TimeDelta::zero());
             return (
-                format!("Quota unknown · checked {} ago", span(age)),
+                format!("Quota unknown, checked {} ago", span(age)),
                 ThemeRole::Supporting,
             );
         }
         (
-            "Quota unknown · not yet checked".to_owned(),
+            "Quota unknown, not yet checked".to_owned(),
             ThemeRole::Supporting,
         )
     }
@@ -620,7 +613,7 @@ fn format_window_piece(label: &str, reading: QuotaReading) -> String {
             freshness: QuotaFreshness::ProbeFailed,
             ..
         } => format!("{label} {remaining} left (stale)"),
-        QuotaReading::ResetExpected => format!("{label} reset expected · unverified"),
+        QuotaReading::ResetExpected => format!("{label} reset expected (unverified)"),
         QuotaReading::Unlimited => format!("{label} unlimited"),
         QuotaReading::Unknown { .. } => format!("{label} unknown"),
     }

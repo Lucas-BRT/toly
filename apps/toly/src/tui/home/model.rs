@@ -46,6 +46,7 @@ pub(in crate::tui::home) struct PrimaryLaunch {
     pub(in crate::tui::home) quota_role: ThemeRole,
 }
 
+#[allow(dead_code)]
 impl PrimaryLaunch {
     /// Plain-language sentence explaining why this route was selected.
     pub(in crate::tui::home) fn reason_sentence(&self, folder: &str) -> String {
@@ -159,6 +160,7 @@ pub(in crate::tui::home) struct AccountPanelRow {
     pub(in crate::tui::home) health: AccountHealth,
     pub(in crate::tui::home) status: Option<AccountStatus>,
     pub(in crate::tui::home) checked: String,
+    pub(in crate::tui::home) age_short: String,
     pub(in crate::tui::home) repair: Option<String>,
 }
 
@@ -215,6 +217,22 @@ impl HomeModel {
                         )
                     },
                 ),
+                age_short: reading.status.map_or_else(
+                    || "Never".to_owned(),
+                    |status| {
+                        status.last_probed_at.map_or_else(
+                            || "Never".to_owned(),
+                            |at| {
+                                let delta = (data.now - at).max(TimeDelta::zero());
+                                if delta < TimeDelta::minutes(1) {
+                                    "Now".to_owned()
+                                } else {
+                                    crate::tui::quota::span(delta)
+                                }
+                            },
+                        )
+                    },
+                ),
                 repair: account_repair(reading.health),
             })
             .collect();
@@ -244,7 +262,7 @@ impl HomeModel {
             };
             if !logins.is_empty() {
                 let verb = if logins.len() == 1 { "needs" } else { "need" };
-                summary = format!("{summary} · {} {verb} login", logins.len());
+                summary = format!("{summary}, {} {verb} login", logins.len());
             }
             summary
         };

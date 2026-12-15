@@ -1,24 +1,24 @@
-╭ toly > Session ended ────────────────────────────────────────────────────────╮
-│                                                                              │
-│    claude stopped at a usage limit                           ▄▟█▄█▟▄         │
-│    42m 10s                                                  ▟██▜█████        │
-│                                                             █▀▄██████        │
-│                                                             ▝▀▀█▀█▀▀▘        │
-│                                                                              │
-│    QUOTA NOW       claude-work  checking...                                  │
-│    COOLDOWN        claude-work  resets in 4h59m                              │
-│                                                                              │
-│    Its cooldown is saved, so the next run goes to another account.           │
-│    Nothing else was started.                                                 │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│    > Back to home                                                            │
-│      Run claude again                                                        │
-│      View cooldown                                                           │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ choose  enter confirm  esc home                                           │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+  ◐  Rate limited
+
+  Claude Code on claude-work    Exit 7   42m 10s
+
+  Account cooling down until 16:59.
+  Next automatic run: Claude Code on claude-home
+
+
+  > Back to Launch
+
+    Run again
+    View cooldown
+
+  Quota windows  ─────────────────────────────────────────────────────────────
+
+  Checking...
+
+
+
+
+
+  Enter Back to Launch  Esc Back  / Menu  ? Help
