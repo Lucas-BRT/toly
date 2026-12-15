@@ -1,0 +1,55 @@
+  Toly / Launch
+  ~/Projects/demo · main · policy most-quota (project)
+
+  Claude Code on claude-0                                         ▄▄█▜▛█▜█▄       Accounts (8)  Tab choose account
+  Highest-ranked available account.                             █▄█▌█▐▌█▐███▄     claude-0 Claude Code Ready 12m ago
+                                                              ▄▀███▙█▟▙█▟████▄    5h [###..] 72% left Reset unknown 12m ago
+  5h 72% left · week 72% left · Checked 12m ago              ▀▀▀ ▄█▀     ██▄ ▀    week [###..] 72% left Reset unknown 12m ago
+                                                                                  claude-1 Claude Code Ready 12m ago
+  > Run Claude Code                                                               5h [###..] 72% left Reset unknown 12m ago
+    Continue last on claude-0 in demo                                             week [###..] 72% left Reset unknown 12m ago
+    Run with options                                                              claude-2 Claude Code Ready 12m ago
+                                                                                  5h [###..] 72% left Reset unknown 12m ago
+    Accounts (8)                                                                  week [###..] 72% left Reset unknown 12m ago
+    Sessions in demo                                                              claude-3 Claude Code Ready 12m ago
+  Recommended account quota                                                       5h [###..] 72% left Reset unknown 12m ago
+  5h  [###..] 72% left  Reset unknown                                             week [###..] 72% left Reset unknown 12m ago
+  week  [###..] 72% left  Reset unknown                                           claude-4 Claude Code Ready 12m ago
+                                                                                  5h [###..] 72% left Reset unknown 12m ago
+                                                                                  week [###..] 72% left Reset unknown 12m ago
+                                                                                  claude-5 Claude Code Ready 12m ago
+                                                                                  5h [###..] 72% left Reset unknown 12m ago
+                                                                                  week [###..] 72% left Reset unknown 12m ago
+                                                                                  claude-6 Claude Code Ready 12m ago
+                                                                                  5h [###..] 72% left Reset unknown 12m ago
+                                                                                  week [###..] 72% left Reset unknown 12m ago
+                                                                                  claude-7 Claude Code Ready 12m ago
+                                                                                  5h [###..] 72% left Reset unknown 12m ago
+                                                                                  week [###..] 72% left Reset unknown 12m ago
+
+  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
