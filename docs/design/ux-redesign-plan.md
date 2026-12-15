@@ -1484,3 +1484,53 @@ Verify the assembled product through its normal launch and CLI entry points. Upd
 3. **Options submission.** Is Ctrl-G discoverable enough to shorten a second run with options? Ask for one model override, then observe whether the user reads the footer or searches for Run. Bring the named Run row nearer to the edited field if needed.
 
 **Dispatch summary.** 23 packages in five waves (3 / 10 / 6 / 3 / 1). A dependency-critical path is **F2 → B → Q0 → Q → V**: input ownership, nonblocking reads, request-specific measurement, checked handoff, whole-product verification. **F1 → A → M → W → V** is an equally long onboarding path. Calendar duration depends on review and agent availability. The proposed flow counts and the three usability decisions above still need validation on the implemented interface.
+
+## 11. Prototype wave (binding, supersedes earlier screen mocks)
+
+The owner approved the HTML prototype in `docs/design/prototype/`. Where it differs from sections 5 and 6 or from earlier packages, the prototype wins. Every screen is exported as exact character grids at 80x24, 120x40 and 200x55 (8 accounts) and 120x40 (2 accounts) in `docs/design/prototype/screens.txt`; regenerate snapshots to match those grids as closely as ratatui allows. Behaviour (keys, what Enter does, which shortcuts exist) is in `docs/design/prototype/pages.js`, `settings.js` and `interaction.js`; read only the functions for your screens.
+
+Rules every X package applies to its own screens:
+
+1. No title row and no heading that only repeats the screen name. Content starts on the first body row.
+2. No in-body action row that duplicates a footer shortcut (Add, Import, Filters, Recheck, New chain, Cancel, Period and grouping). The shortcut stays.
+3. The footer's right side shows only the project and branch, `~/Projects/toly (main)`, and is dropped when the hints need the width.
+4. No `·` (U+00B7) anywhere in TUI text. Use spacing between columns, `Label: value`, `a, b` lists, or parentheses (`Reset (local)`, `Project (.toly.toml)`, `(built-in)`, `(current)`). Quota window labels read `Gemini 5h`, `Claude+GPT week`.
+5. ↑↓ move within a column; ←→ move to the nearest focusable item in the column to the left or right (every tier, 80x24 included); Tab cycles a screen's sections where it has any (Account detail tabs), otherwise moves linearly.
+6. Remove explanatory subtexts that restate the obvious (`Most quota among…`, `Selected by…`, `Agent returned control to Toly.`).
+
+### X1 · Apply the prototype shell rules
+
+- Wave: X-a (alone). Depends on: all merged waves. Difficulty: judgement.
+- Goal: shared shell and navigation behaviour from rules 1, 3, 4 and 5, so screen packages only change their own screens.
+- Owns: `apps/toly/src/tui/view.rs`, `view/*`, `theme.rs`, `run.rs`, `run/*.rs` except `run/keys/<screen>.rs`, `run/keys.rs`, `testing.rs`, `testing/*`, `quota.rs`, `snapshots.rs`, all `snapshots/*.txt` (regenerate every snapshot the shell change touches).
+- Do: remove the shell title row; footer right shows `<project dir> (<branch>)` only, dropped when it does not fit; give the key router a generic spatial ←→ between columns and a per-screen optional Tab-cycles-sections hook, default linear Tab; replace `·` in shared helpers (`quota.rs`, `view.rs`, meters, footer) per rule 4.
+- Tests first: footer shows `(main)` context and drops it at 80x24 when hints overflow; no row of any snapshot contains `·` from shared helpers; ←→ picks the nearest item in the other column on a two-column fixture.
+- Prompt: implement the shell part of section 11 exactly; do not redesign individual screens.
+
+### X2 · Match the Launch screen and run results to the prototype
+
+- Wave: X-b. Depends on: X1. Difficulty: judgement.
+- Owns: `launch.rs`, `launch/*`, `home.rs`, `home/*`, `run/keys/launch.rs`, `run/keys/home.rs`, their snapshots.
+- Do: match `=== Launch` grids in `screens.txt` (prototype `launch()`/`recent()`): no RECOMMENDED RUN label, no subtexts, `Sessions` not `Sessions in toly`, accounts list shows every account (no `Accounts N ── All accounts ›` link), Recent sessions header keeps a keyboard-reachable `All ›`; ←→ move between accounts and sessions columns at every size; rules 4 and 6.
+- Tests first: Launch snapshots at 80x24, 120x40, 200x55 match the prototype layout; ← / → between columns; `All ›` reachable by ↑ from the first recent session.
+
+### X3 · Match Accounts, Account detail and Sessions to the prototype
+
+- Wave: X-b. Depends on: X1. Difficulty: judgement.
+- Owns: `accounts.rs`, `accounts/*`, `sessions/*`, `run/keys/accounts.rs`, `run/keys/sessions.rs`, their snapshots.
+- Do: Accounts: table starts on the first row, no heading, no Add/Import/Filters row (keep `a`, `i`, `f`). Account detail: one header line `viviane   Antigravity   ◐ Partial`, tab row under it, Tab cycles tabs, ←→ move between the quota table and the actions column, Enter on a tab says `Open`. Sessions: no `Conversations` heading; the list grows with the height; other folders shown collapsed below as `▸ ~/Projects/<name>   <count>` (Enter expands to all folders); a muted `<n> more` row instead of Load more; filters become shortcuts `f` Find, `a` All folders, `p` Provider, `u` Account (keep `c`, `m`, `r` hidden). Rules 4 and 6.
+- Tests first: snapshots per `screens.txt`; Tab cycles detail tabs; `p` and `u` open the filters.
+
+### X4 · Match Usage, Run options and Doctor to the prototype
+
+- Wave: X-b. Depends on: X1. Difficulty: mechanical.
+- Owns: `telemetry/*`, `options.rs`, `options/*`, `doctor.rs`, `doctor/*`, `run/keys/telemetry.rs`, `run/keys/options.rs`, `run/keys/doctor.rs`, their snapshots.
+- Do: Usage: daily tokens as a 4-row bar chart spanning the full width (eighth blocks, empty days a dim `▁`), no `Peak … ending` line, hide deltas when the previous period has no data, no Period and grouping row (keep `f`). Options: title line `<Agent> on <account>`, no `Selected by…` line, no `Why and command` row (keep it on `w`, hidden from the footer), a single accent `Run <Agent>` item after the fields, no Cancel row (Esc). Doctor: no heading, problems first, then one expandable `▸ ✓ N checks passed` row (Enter toggles to list them), no Recheck row (keep `r`); the right pane shows the selected finding. Rules 4 and 6.
+- Tests first: snapshots per `screens.txt`; Doctor collapse/expand; Usage chart width equals the content width.
+
+### X5 · Match Settings and Routing to the prototype
+
+- Wave: X-b. Depends on: X1. Difficulty: mechanical.
+- Owns: `settings.rs`, `settings/*`, `routing.rs`, `routing/*`, `welcome.rs`, `welcome/*`, `maintenance.rs`, `run/keys/settings.rs`, `run/keys/routing.rs`, `run/keys/welcome.rs`, their snapshots.
+- Do: Settings index: no `Preferences` heading, categories in a 20-column list from the first row, the selected category's settings and values beside it (no repeated title or description); → opens a category, ← in a category returns. Category pages: no title heading, fields from the first row. Routing: keep the scope headings as `Project (.toly.toml)` and `Global (config.toml)`; list only providers that have a preference plus a muted `+ Add preference` row; chains list with `(built-in)` marks and no `New chain` row (keep `n`); Selection queue shows state mark, account, a 10-cell quota meter and percentage like Launch (state word when there is no reading). Welcome/Import: rule 4. Rules 4 and 6.
+- Tests first: snapshots per `screens.txt`; → / ← between index and category.
