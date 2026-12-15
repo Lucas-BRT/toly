@@ -145,7 +145,7 @@ fn enlarge(source: &Buffer, scale: u16, area: Rect, buffer: &mut Buffer) {
             for quadrant in 0..4u16 {
                 let lit = bits >> quadrant & 1 == 1;
                 let color = if lit { cell.fg } else { cell.bg };
-                if color == Color::Reset {
+                if color == Color::Reset && !lit {
                     continue;
                 }
                 let x0 = (cx * 2 + quadrant % 2) * scale;
@@ -154,7 +154,11 @@ fn enlarge(source: &Buffer, scale: u16, area: Rect, buffer: &mut Buffer) {
                     for dx in 0..scale {
                         let (x, y) = (area.x + x0 + dx, area.y + y0 + dy);
                         if x < area.right() && y < area.bottom() {
-                            buffer[(x, y)].set_symbol(" ").set_bg(color);
+                            if color == Color::Reset {
+                                buffer[(x, y)].set_symbol("█");
+                            } else {
+                                buffer[(x, y)].set_symbol(" ").set_bg(color);
+                            }
                         }
                     }
                 }
