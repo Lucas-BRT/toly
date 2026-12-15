@@ -52,4 +52,4 @@
     acct-08-prod    Claude    Disabled       --          Excluded          --                   Never checked · off
     acct-13-prod    Codex     Disabled       --          Excluded          --                   Never checked · off
     acct-18-prod    Agy       Disabled       --          Excluded          --                   Never checked · off
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help                                                                       ~/Projects/toly-ux-X1/apps/toly (ux/X1)
+  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help                                                                                 ~/Projects/toly-ux-X1 (ux/X1)

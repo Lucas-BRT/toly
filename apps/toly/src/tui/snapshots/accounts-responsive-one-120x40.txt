@@ -22,7 +22,7 @@
                                                                           l / r  Log in or probe accounts
                                                                           Space  Enable or disable routing
 
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help  ~/Projects/tol…/toly (ux/X1)
+  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help
 
 
 

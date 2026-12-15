@@ -37,4 +37,4 @@
     acct-49-prod   Codex    Ready           5h [###..] 63% left (12m)
     acct-54-prod   Agy      Ready           5h [#....] 23% left (12m)
   > claude-work    Claude   Ready           5h [###..] 72% left (2m)
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help  ~/Projects/tol…/toly (ux/X1)
+  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help
