@@ -1,11 +1,13 @@
 //! Top-level render dispatch, Help view, and shared column helpers for Accounts screens.
 
 use super::{AccountState, AccountsData, AccountsState};
+use crate::tui::quota::span;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    ShellHints, ShellSpec, ShellSplit, UNSELECTED_PREFIX, display_width, fit_cells, group_gap,
-    render_shell, wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands, UNSELECTED_PREFIX,
+    display_width, fit_cells, group_gap, render_responsive_shell, wrap_cells,
 };
+use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -135,31 +137,7 @@ impl AccountsFrame<'_> {
             )
         };
 
-        let spec = ShellSpec {
-            title: &title,
-            title_right: None,
-            context,
-            selected_action: None,
-            hints: ShellHints {
-                esc_label: Some("Close"),
-                menu: false,
-                help: false,
-                secondary: &[],
-                override_mode: Some(&[
-                    ("Up/Down", "Scroll"),
-                    ("Esc", "Close"),
-                    ("?", "Close"),
-                    ("q", "Close"),
-                ]),
-            },
-            status: None,
-            split: ShellSplit::SingleColumn,
-        };
-        let Some(regions) = render_shell(frame, area, &spec, self.theme) else {
-            return;
-        };
-
-        let width = usize::from(regions.primary.width);
+        let width = usize::from(area.width.saturating_sub(4));
         let desc_w = width.saturating_sub(2 + HELP_KEY_COL_WIDTH + 1).max(8);
         let indent = format!("{UNSELECTED_PREFIX}{}", " ".repeat(HELP_KEY_COL_WIDTH + 1));
 
@@ -197,12 +175,120 @@ impl AccountsFrame<'_> {
             }
         }
 
+        let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: &title,
+            title_right: None,
+            context,
+            selected_action: None,
+            hints: ShellHints {
+                esc_label: Some("Close"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(&[
+                    ("Up/Down", "Scroll"),
+                    ("Esc", "Close"),
+                    ("?", "Close"),
+                    ("q", "Close"),
+                ]),
+            },
+            status: None,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
         let height = usize::from(regions.primary.height);
         let max_scroll = lines.len().saturating_sub(height);
         let scroll = self.state.help_scroll.min(max_scroll);
         let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
         frame.render_widget(Paragraph::new(visible), regions.primary);
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_UTC_OFFSET_SECS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins local-time formatting in `accounts::view` to a fixed UTC offset for deterministic tests.
+#[cfg(test)]
+pub(in crate::tui::accounts) struct TestUtcOffsetGuard {
+    prev: Option<i32>,
+}
+
+#[cfg(test)]
+impl TestUtcOffsetGuard {
+    pub(in crate::tui::accounts) fn new(offset_secs: i32) -> Self {
+        let prev = TEST_UTC_OFFSET_SECS.with(|cell| {
+            let old = cell.get();
+            cell.set(Some(offset_secs));
+            old
+        });
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestUtcOffsetGuard {
+    fn drop(&mut self) {
+        TEST_UTC_OFFSET_SECS.with(|cell| cell.set(self.prev));
+    }
+}
+
+/// Formats `resets_at` as a local wall-clock time (`Today HH:MM`, `Fri 12:00`, or `Jan 25 12:00`).
+pub(super) fn format_local_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    if resets_at <= now {
+        return "Reset expected".to_owned();
+    }
+    #[cfg(test)]
+    if let Some(secs) = TEST_UTC_OFFSET_SECS.with(std::cell::Cell::get)
+        && let Some(tz) = FixedOffset::east_opt(secs)
+    {
+        return format_reset_in_tz(resets_at, now, &tz);
+    }
+    let _ = FixedOffset::east_opt(0);
+    format_reset_in_tz(resets_at, now, &Local)
+}
+
+fn format_reset_in_tz<Tz: chrono::TimeZone>(
+    resets_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let local_reset = resets_at.with_timezone(tz);
+    let local_now = now.with_timezone(tz);
+    let days_away = (local_reset.date_naive() - local_now.date_naive()).num_days();
+    if days_away == 0 {
+        format!("Today {}", local_reset.format("%H:%M"))
+    } else if days_away < 7 {
+        local_reset.format("%a %H:%M").to_string()
+    } else {
+        local_reset.format("%b %d %H:%M").to_string()
+    }
+}
+
+/// Formats elapsed probe age concisely (`12m ago` or `Never checked`).
+pub(super) fn format_age_short(
+    last_probed_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> String {
+    last_probed_at.map_or_else(
+        || "Never checked".to_owned(),
+        |at| {
+            format!(
+                "{} ago",
+                span(now.signed_duration_since(at).max(TimeDelta::zero()))
+            )
+        },
+    )
 }
 
 /// Fits `text` to at most `width` display cells and right-pads with ASCII spaces to `width`.

@@ -1,0 +1,40 @@
+  Toly / Accounts / claude-work
+  Claude Code  ·  Work  ·  Login ok  ·  Ready
+
+  > Quota         5h 72% left · week 38% left     Account summary
+    Sessions      Current folder                  Quota (Checked 2m ago)
+    Profile       Priority 50                     Window       Quota left             Resets (local)
+    Stats         Local session metrics           5h           [###..] 72% left       Today 16:40 (4h40m)
+                                                  Week         [#....] 38% left       Sun 17:00 (3d)
+    Run on claude-work
+    Continue last in this folder                  Profile
+    Run with options                              priority 50  ·  enabled  ·  login ok
+                                                  profile  ~/profiles/claude-work
+    Log in                                        sharing isolated login: provider login is separate; other tools
+    Edit account                                  shared
+    Disable account
+    Remove account
+
+  Enter Quota  o Options  e Edit  l Log in  r Probe  Esc Back  / Menu  ? Help
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
