@@ -109,15 +109,6 @@ fn render_capability(
     })
 }
 
-fn last_non_blank_row(frame: &RenderedFrame) -> u16 {
-    let rows = frame.rows();
-    let idx = rows
-        .iter()
-        .rposition(|row| !row.trim().is_empty())
-        .unwrap_or(0);
-    u16::try_from(idx).unwrap_or(0)
-}
-
 #[track_caller]
 fn assert_responsive_invariants(
     frame: &RenderedFrame,
@@ -128,11 +119,7 @@ fn assert_responsive_invariants(
 ) -> String {
     frame.assert_bounds();
     frame.assert_color_capability(capability);
-    let footer_y = if frame.viewport() == Viewport::COMPACT {
-        frame.viewport().footer_row()
-    } else {
-        last_non_blank_row(frame)
-    };
+    let footer_y = frame.viewport().footer_row();
     frame.assert_footer_at(footer_y, footer_hints);
     frame.assert_unique_marker(marker);
     let text = frame.single_spaced_text();
@@ -608,11 +595,7 @@ proptest::proptest! {
         let captured = render_mono(&state, viewport);
         captured.assert_bounds();
         captured.assert_monochrome();
-        let footer_y = if viewport == Viewport::COMPACT {
-            viewport.footer_row()
-        } else {
-            last_non_blank_row(&captured)
-        };
+        let footer_y = viewport.footer_row();
         if state.is_help() {
             captured.assert_footer_at(footer_y, &["Esc Close"]);
         } else {
@@ -1080,4 +1063,60 @@ fn p_and_u_open_provider_and_account_filters() {
         SessionsEffect::Reload
     );
     assert!(state.filter().account.is_some());
+}
+
+#[test]
+fn sessions_table_of_sizes_invariants() {
+    let now = fixed_now();
+    let cwd = PathBuf::from("/repo/folder-00");
+    let mut state = SessionsState::new(cwd, SessionFilter::for_directory(None), vec![]);
+    state.set_test_clock(now, Some(5));
+    state.set_report(populated_report(now, 32));
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let viewport = Viewport::new(w, h);
+        let frame = render_mono(&state, viewport);
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_footer_at(h - 1, &["Enter Resume", "Esc Back", "/ Menu", "? Help"]);
+
+        let rows = frame.rows();
+        assert!(
+            !frame.text().contains('\u{00b7}'),
+            "middot forbidden at {w}x{h}"
+        );
+        if w >= 120 {
+            let session_row = rows
+                .iter()
+                .find(|r| r.contains("Cached conversation 000"))
+                .expect("first session row");
+            let right_edge = session_row.trim_end().chars().count();
+            assert!(
+                right_edge + 2 >= usize::from(w - 2),
+                "session row right edge {right_edge} short of {} at {w}x{h}:\n{session_row}",
+                w - 2
+            );
+        }
+        if (w, h) == (200, 55) || (w, h) == (235, 55) {
+            let body_rows = &rows[1..usize::from(h - 1)];
+            let last_non_blank = body_rows
+                .iter()
+                .rposition(|r| !r.trim().is_empty())
+                .unwrap_or(0);
+            assert!(
+                last_non_blank * 10 >= body_rows.len() * 7,
+                "sessions list stops too high at {w}x{h}: {last_non_blank}/{}",
+                body_rows.len()
+            );
+        }
+    }
 }

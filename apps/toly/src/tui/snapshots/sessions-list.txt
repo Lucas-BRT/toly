@@ -1,9 +1,9 @@
 
     ▾ /repo/demo
 
-  >   Fix reset display                           claude-work  Yesterday 16:40
+  >   Fix reset display                         claude-work  Yesterday 16:40
 
-      Review defaults                             codex-home   Mon 09:10
+      Review defaults                           codex-home         Mon 09:10
 
 
 

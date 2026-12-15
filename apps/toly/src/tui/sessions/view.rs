@@ -5,8 +5,8 @@ use crate::ops::sessions::ListedSession;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
-    SpanningBands, action_line, action_prefix, display_width, fit_cells, fit_path_cells, group_gap,
-    render_backdrop, render_responsive_shell, scroll_offset, wrap_cells,
+    SpanningBands, action_line, action_prefix, display_width, fit_cells, fit_path_cells, fit_right,
+    group_gap, render_backdrop, render_responsive_shell, scroll_offset, wrap_cells,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -135,7 +135,14 @@ impl SessionsFrame<'_> {
 
         let show_find = self.state.searching || !self.state.query.is_empty();
         let list_w = usize::from(probe_regions.primary.width);
-        let visual_rows = self.build_visual_rows(list_w);
+        let list_h =
+            usize::from(
+                probe_regions
+                    .primary
+                    .height
+                    .saturating_sub(if show_find { 2 } else { 0 }),
+            );
+        let visual_rows = self.build_visual_rows(list_w, list_h);
         let content_rows =
             u16::try_from(visual_rows.len() + if show_find { 2 } else { 0 }).unwrap_or(u16::MAX);
 
@@ -370,7 +377,11 @@ impl SessionsFrame<'_> {
         frame.render_widget(Paragraph::new(line), area);
     }
 
-    fn build_visual_rows(&self, width: usize) -> Vec<(Line<'static>, Option<usize>)> {
+    fn build_visual_rows(
+        &self,
+        width: usize,
+        list_avail: usize,
+    ) -> Vec<(Line<'static>, Option<usize>)> {
         let visible = if self.state.is_loading() {
             Vec::new()
         } else {
@@ -378,6 +389,23 @@ impl SessionsFrame<'_> {
         };
         let display_rows = self.state.display_rows();
 
+        let gapped = self.build_visual_rows_with_gap(&visible, &display_rows, width, true);
+        if gapped.len() > list_avail {
+            let dense = self.build_visual_rows_with_gap(&visible, &display_rows, width, false);
+            if dense.len() <= list_avail {
+                return dense;
+            }
+        }
+        gapped
+    }
+
+    fn build_visual_rows_with_gap(
+        &self,
+        visible: &[&ListedSession],
+        display_rows: &[DisplayRow<'_>],
+        width: usize,
+        include_session_gaps: bool,
+    ) -> Vec<(Line<'static>, Option<usize>)> {
         let mut visual_rows: Vec<(Line<'static>, Option<usize>)> = Vec::new();
         if self.state.is_loading() {
             for wrapped in wrap_cells(
@@ -402,7 +430,7 @@ impl SessionsFrame<'_> {
         }
 
         let now = self.state.current_utc_now();
-        let (owner_width, time_width) = column_widths(&visible, now);
+        let (owner_width, time_width) = column_widths(visible, now);
         let dir_scoped = self.state.filter.directory.is_some();
         let mut saw_other_folder_gap = false;
 
@@ -419,7 +447,7 @@ impl SessionsFrame<'_> {
                         self.folder_line(key.as_deref(), *count, *expanded, selected, width),
                         Some(idx),
                     ));
-                    if has_next {
+                    if has_next && include_session_gaps {
                         visual_rows.push((group_gap(), None));
                     }
                 }
@@ -428,7 +456,7 @@ impl SessionsFrame<'_> {
                         self.row_line(item, selected, now, owner_width, time_width, width),
                         Some(idx),
                     ));
-                    if has_next {
+                    if has_next && include_session_gaps {
                         visual_rows.push((group_gap(), None));
                     }
                 }
@@ -447,7 +475,7 @@ impl SessionsFrame<'_> {
                         )
                     };
                     visual_rows.push((line, Some(idx)));
-                    if has_next {
+                    if has_next && include_session_gaps {
                         visual_rows.push((group_gap(), None));
                     }
                 }
@@ -581,22 +609,35 @@ impl SessionsFrame<'_> {
         let owner_raw = item.account_id.as_str();
         let time_raw = format_session_time(now, item.session.updated_at, item.state());
 
-        let column_gaps = 2;
-        let actual_owner_w = owner_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + COLUMN_GAP * column_gaps + TIME_MIN_WIDTH,
-        ));
-        let actual_time_w = time_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + actual_owner_w + COLUMN_GAP * column_gaps,
-        ));
-        let actual_title_w = width.saturating_sub(
-            SESSION_PREFIX_WIDTH + actual_owner_w + actual_time_w + COLUMN_GAP * column_gaps,
-        );
+        let width_u16 = u16::try_from(width).unwrap_or(u16::MAX);
+        let owner_u16 = u16::try_from(owner_width).unwrap_or(u16::MAX);
+        let time_u16 = u16::try_from(time_width).unwrap_or(u16::MAX);
+        let prefix_u16 = u16::try_from(SESSION_PREFIX_WIDTH).unwrap_or(4);
+        let gap_u16 = u16::try_from(COLUMN_GAP).unwrap_or(2);
+        let [_, title_r, owner_r, time_r] = Layout::horizontal([
+            Constraint::Length(prefix_u16),
+            Constraint::Fill(1),
+            Constraint::Length(owner_u16.min(width_u16.saturating_sub(
+                prefix_u16
+                    + u16::try_from(MIN_TITLE_WIDTH).unwrap_or(12)
+                    + gap_u16 * 2
+                    + u16::try_from(TIME_MIN_WIDTH).unwrap_or(6),
+            ))),
+            Constraint::Length(time_u16.min(width_u16.saturating_sub(
+                prefix_u16 + u16::try_from(MIN_TITLE_WIDTH).unwrap_or(12) + gap_u16 * 2,
+            ))),
+        ])
+        .spacing(gap_u16)
+        .areas(Rect::new(0, 0, width_u16, 1));
+        let actual_title_w = usize::from(title_r.width);
+        let actual_owner_w = usize::from(owner_r.width);
+        let actual_time_w = usize::from(time_r.width);
 
         let title_fit = fit_cells(title_raw, actual_title_w);
         let title_pad = " ".repeat(actual_title_w.saturating_sub(display_width(&title_fit)));
         let owner_fit = fit_cells(owner_raw, actual_owner_w);
         let owner_pad = " ".repeat(actual_owner_w.saturating_sub(display_width(&owner_fit)));
-        let time_fit = fit_cells(&time_raw, actual_time_w);
+        let time_fit = fit_right(&time_raw, actual_time_w);
         let gap = " ".repeat(COLUMN_GAP);
 
         if selected {
