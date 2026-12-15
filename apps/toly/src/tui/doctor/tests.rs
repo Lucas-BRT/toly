@@ -340,3 +340,143 @@ fn doctor_table_of_sizes_invariants() {
         }
     }
 }
+
+#[test]
+fn errors_sort_before_warnings() {
+    let mut err_item = finding(
+        CheckLevel::Error,
+        "config",
+        "config.toml could not be parsed",
+    );
+    err_item.advice = Some("Fix syntax in config.toml.");
+    let mut warn_item = finding(CheckLevel::Warn, "mcp", "settings differ across profiles");
+    warn_item.advice = Some("Sync MCP settings.");
+    let state = checked(vec![
+        finding(CheckLevel::Ok, "binary", "binary found"),
+        warn_item,
+        finding(CheckLevel::Ok, "permissions", "owner-only"),
+        err_item,
+    ]);
+
+    let frame = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        DoctorFrame {
+            state: &state,
+            theme: &Theme::default(),
+        }
+        .render(frame, frame.area());
+    });
+    frame.assert_bounds();
+    let text = frame.text();
+    let err_pos = text.find("▸ error config").expect("error row");
+    let warn_pos = text.find("warn  mcp").expect("warn row");
+    let ok_pos = text.find("▸ ✓ 2 checks passed").expect("passed summary");
+    assert!(
+        err_pos < warn_pos,
+        "errors must sort before warnings:\n{text}"
+    );
+    assert!(
+        warn_pos < ok_pos,
+        "warnings must precede passed summary:\n{text}"
+    );
+    assert_snapshot("doctor-findings", &text);
+}
+
+#[test]
+fn cold_check_never_claims_healthy() {
+    let mut state = DoctorState::default();
+    state.open();
+    let theme = Theme::default();
+
+    for viewport in [Viewport::COMPACT, Viewport::LAPTOP, Viewport::FULL_SCREEN] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_footer_at(
+            viewport.rows - 1,
+            &["r Recheck", "Esc Back", "/ Menu", "? Help"],
+        );
+        let text = frame.text();
+        assert!(
+            text.contains("Checking..."),
+            "missing Checking at {viewport}:\n{text}"
+        );
+        assert!(
+            !text.contains("No problems found")
+                && !text.contains("checks passed")
+                && !text.contains("healthy"),
+            "cold check must not claim healthy at {viewport}:\n{text}"
+        );
+        if viewport == Viewport::LAPTOP {
+            assert_snapshot("doctor-checking", &text);
+        }
+    }
+}
+
+#[test]
+fn recheck_preserves_finding_and_age() {
+    let mut state = checked(vec![
+        finding(CheckLevel::Error, "config", "broken config"),
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.line, 1);
+
+    assert_eq!(press(&mut state, KeyCode::Char('r')), DoctorEffect::Check);
+    assert!(state.refreshing);
+    assert_eq!(state.line, 1);
+
+    let during = wide_screen(&state);
+    assert!(during.contains("▸ warn mcp"), "{during}");
+    assert!(during.contains("Checked refreshing..."), "{during}");
+
+    // Refreshed result keeps selection on the same finding and updates age.
+    state.show(vec![
+        finding(CheckLevel::Error, "config", "broken config"),
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    assert!(!state.refreshing);
+    assert_eq!(state.line, 1);
+    let after = wide_screen(&state);
+    assert!(after.contains("▸ warn mcp"), "{after}");
+    assert!(after.contains("Checked updated"), "{after}");
+}
+
+#[test]
+fn long_advice_wraps_at_minimum() {
+    let mut item = finding(
+        CheckLevel::Warn,
+        "permissions",
+        "credential file has group or world permissions",
+    );
+    item.advice = Some(
+        "Run chmod 600 on ~/.local/share/toly/profiles/claude/work/.credentials.json and verify no shared group owns the parent profile directory.",
+    );
+    let mut state = checked(vec![item]);
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.focus, DoctorFocus::Detail);
+
+    let frame = RenderedFrame::draw(Viewport::COMPACT, |frame| {
+        DoctorFrame {
+            state: &state,
+            theme: &Theme::default(),
+        }
+        .render(frame, frame.area());
+    });
+    frame.assert_bounds();
+    let joined = frame.single_spaced_text().replace('\n', " ");
+    for needle in [
+        "Run chmod 600",
+        ".credentials.json",
+        "verify no shared group",
+        "parent profile directory.",
+    ] {
+        assert!(joined.contains(needle), "missing `{needle}`:\n{joined}");
+    }
+}
