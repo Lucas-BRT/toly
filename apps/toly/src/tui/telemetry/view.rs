@@ -7,9 +7,10 @@ use crate::tui::testing::RecordedExtents;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellRegions, ShellSpec,
-    ShellSplit, ShellStatus, ShellTier, SpanningBands, TrackOrder, action_line, action_prefix,
-    display_width, fit_cells, group_gap, render_clipped_lines, render_keys, render_passive_track,
-    render_responsive_shell, render_shell, scroll_offset, wrap_cells,
+    ShellSplit, ShellStatus, SpanningBands, TWO_TRACK_MIN_WIDTH, TrackOrder, action_line,
+    action_prefix, display_width, fit_cells, fits_minimum, group_gap, render_clipped_lines,
+    render_keys, render_passive_track, render_responsive_shell, render_shell, scroll_offset,
+    wrap_cells,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ratatui::Frame;
@@ -67,6 +68,10 @@ const GROUP_KEY_MAX_WIDTH: usize = 28;
 const GROUP_FIXED_COLS_WIDTH: usize = 34;
 /// Minimum width of the group key column in wide overview tables.
 const TABLE_KEY_MIN_WIDTH: usize = 12;
+/// Minimum width of the left track to switch from 2×2 summary/3-col table to 4-col totals/5-col table.
+const WIDE_PRIMARY_FULL_MIN_WIDTH: usize = 90;
+/// Minimum width of the right track to show expanded full-screen detail columns/tables.
+const WIDE_RIGHT_FULL_MIN_WIDTH: usize = 56;
 /// Gap between columns in Laptop overview tables.
 const TABLE_COL_GAP: usize = 3;
 /// Gap between columns in full-screen overview tables.
@@ -418,7 +423,7 @@ impl TelemetryFrame<'_> {
             .as_ref()
             .map(|(text, role)| ShellStatus { text, role: *role });
 
-        let Some(tier) = ShellTier::for_area(area) else {
+        if !fits_minimum(area) {
             // Let the common shell render the below-minimum notice consistently.
             let spec = ShellSpec {
                 title: "Toly / Usage",
@@ -431,15 +436,16 @@ impl TelemetryFrame<'_> {
             };
             let _ = render_shell(frame, area, &spec, self.theme);
             return None;
-        };
+        }
 
-        let chrome = self.build_chrome(&overview, tier);
-        let tracks = if matches!(tier, ShellTier::Compact) {
-            BodyTracks::SingleColumn
-        } else {
+        let wide = area.width >= TWO_TRACK_MIN_WIDTH;
+        let chrome = self.build_chrome(&overview, wide);
+        let tracks = if wide {
             chrome.tracks
+        } else {
+            BodyTracks::SingleColumn
         };
-        let content_rows = self.compute_responsive_content_rows(&overview, tier);
+        let content_rows = self.compute_responsive_content_rows(&overview, area.width);
         let spec = ResponsiveShellSpec {
             title: &chrome.title,
             title_right: chrome.title_right,
@@ -453,7 +459,7 @@ impl TelemetryFrame<'_> {
         };
         let regions = render_responsive_shell(frame, area, &spec, self.theme)?;
 
-        if matches!(tier, ShellTier::Compact) {
+        if regions.tracks.is_none() {
             self.render_compact_body(
                 frame,
                 regions.primary,
@@ -510,20 +516,17 @@ impl TelemetryFrame<'_> {
         let pair = regions.tracks;
         let primary = pair.map_or(regions.primary, |t| t.left);
         let supporting = pair.map(|t| t.right);
-        let tier = regions.tier;
 
         let (left_lines, right_heading, right_lines) = match &self.state.view {
             UsageView::Overview => {
                 let left = self.build_wide_overview_left_lines(
                     overview,
-                    tier,
                     usize::from(primary.width),
                     usize::from(primary.height),
                 );
                 let (heading, right) = supporting.map_or((None, Vec::new()), |rect| {
                     self.build_wide_overview_right_lines(
                         overview,
-                        tier,
                         usize::from(rect.width),
                         usize::from(rect.height),
                     )
@@ -542,8 +545,8 @@ impl TelemetryFrame<'_> {
                 (left, Some("Period and grouping".to_owned()), right)
             }
             UsageView::Detail { key, scroll } => {
-                let (left, right) = self
-                    .build_wide_detail_tracks(key, *scroll, tier, primary, supporting, overview);
+                let (left, right) =
+                    self.build_wide_detail_tracks(key, *scroll, primary, supporting, overview);
                 (
                     left,
                     (!right.is_empty()).then(|| "Recent sessions".to_owned()),
@@ -579,7 +582,7 @@ impl TelemetryFrame<'_> {
         }
     }
 
-    fn build_chrome(&self, overview: &PreparedOverview, tier: ShellTier) -> FrameChrome<'_> {
+    fn build_chrome(&self, overview: &PreparedOverview, wide: bool) -> FrameChrome<'_> {
         match &self.state.view {
             UsageView::Overview => {
                 let (selected_action, secondary) = if overview.report.groups.is_empty() {
@@ -590,7 +593,7 @@ impl TelemetryFrame<'_> {
                 FrameChrome {
                     title: "Toly / Usage".to_owned(),
                     title_right: self.state.refreshing.then_some("Refreshing…"),
-                    context: self.build_context(tier),
+                    context: self.build_context(wide),
                     selected_action,
                     hints: ShellHints {
                         esc_label: Some("Back"),
@@ -634,7 +637,7 @@ impl TelemetryFrame<'_> {
             UsageView::Detail { key, .. } => FrameChrome {
                 title: format!("Toly / Usage / {key}"),
                 title_right: self.state.refreshing.then_some("Refreshing…"),
-                context: self.build_context(tier),
+                context: self.build_context(wide),
                 selected_action: None,
                 hints: ShellHints {
                     esc_label: Some("Back"),
@@ -648,14 +651,14 @@ impl TelemetryFrame<'_> {
         }
     }
 
-    fn build_context(&self, tier: ShellTier) -> String {
+    fn build_context(&self, wide: bool) -> String {
         let mut parts = vec![
             self.state.period.context_label().to_owned(),
             format_group_label(self.state.group_by),
         ];
         if let Some(account) = &self.state.scoped_account {
             parts.push(format!("Account {account}"));
-        } else if !matches!(tier, ShellTier::Compact) {
+        } else if wide {
             parts.push("All accounts".to_owned());
         }
         let freshness = if let Some(secs) = self.state.freshness_age_secs(self.now) {
@@ -723,10 +726,11 @@ impl TelemetryFrame<'_> {
         None
     }
 
-    fn compute_responsive_content_rows(&self, overview: &PreparedOverview, tier: ShellTier) -> u16 {
+    fn compute_responsive_content_rows(&self, overview: &PreparedOverview, area_width: u16) -> u16 {
+        let wide = area_width >= TWO_TRACK_MIN_WIDTH;
         let rows = match &self.state.view {
             UsageView::Overview => {
-                if matches!(tier, ShellTier::Compact) {
+                if !wide {
                     let daily_rows = 5usize;
                     let groups_rows = overview.report.groups.len().max(1);
                     return u16::try_from(1 + 2 + 1 + daily_rows + 1 + groups_rows)
@@ -749,22 +753,17 @@ impl TelemetryFrame<'_> {
                                 || row.brt_advised_count > 0
                                 || row.brt_defer_count > 0,
                         );
-                        match tier {
-                            ShellTier::Compact => 0,
-                            ShellTier::Laptop => {
-                                let quota_row =
-                                    usize::from(self.state.group_by == TelemetryGroupBy::Account);
-                                9 + extra_reasoning + extra_autocompact + quota_row
-                            }
-                            ShellTier::FullScreen => {
-                                let sessions_block = if detail.recent_sessions.is_empty() {
-                                    2
-                                } else {
-                                    2 + detail.recent_sessions.len()
-                                };
-                                // 1 heading + 3 token/ctx + 1 gap + 2 turns/saved + 1 gap + sessions
-                                8 + extra_reasoning + extra_autocompact + sessions_block
-                            }
+                        if area_width >= 160 {
+                            let sessions_block = if detail.recent_sessions.is_empty() {
+                                2
+                            } else {
+                                2 + detail.recent_sessions.len()
+                            };
+                            8 + extra_reasoning + extra_autocompact + sessions_block
+                        } else {
+                            let quota_row =
+                                usize::from(self.state.group_by == TelemetryGroupBy::Account);
+                            9 + extra_reasoning + extra_autocompact + quota_row
                         }
                     } else {
                         8
@@ -773,7 +772,7 @@ impl TelemetryFrame<'_> {
             }
             UsageView::Controls { .. } => self.control_entries_count(),
             UsageView::Detail { key, .. } => {
-                if matches!(tier, ShellTier::Compact) {
+                if !wide {
                     return 1;
                 }
                 if let Some(row) = overview.report.groups.iter().find(|g| g.key == *key) {
@@ -843,12 +842,12 @@ impl TelemetryFrame<'_> {
         }
         let mut lines: Vec<Line<'static>> = Vec::with_capacity(height);
         lines.push(Line::styled(
-            fit_cells(&self.build_context(ShellTier::Compact), width),
+            fit_cells(&self.build_context(false), width),
             self.theme.role(ThemeRole::Supporting),
         ));
         lines.extend(self.summary_metric_lines(overview, width));
         lines.push(group_gap());
-        lines.extend(self.labelled_daily_trend_lines(overview, ShellTier::Compact, width));
+        lines.extend(self.labelled_daily_trend_lines(overview, width));
         lines.push(group_gap());
 
         let list_room = height.saturating_sub(lines.len());
@@ -998,7 +997,6 @@ impl TelemetryFrame<'_> {
     fn build_wide_overview_left_lines(
         &self,
         overview: &PreparedOverview,
-        tier: ShellTier,
         width: usize,
         height: usize,
     ) -> Vec<Line<'static>> {
@@ -1007,12 +1005,12 @@ impl TelemetryFrame<'_> {
         }
         let mut lines: Vec<Line<'static>> = Vec::with_capacity(height);
         lines.push(Line::styled(
-            fit_cells(&self.build_context(tier), width),
+            fit_cells(&self.build_context(true), width),
             self.theme.role(ThemeRole::Supporting),
         ));
 
         // 1. Four totals with deltas.
-        if matches!(tier, ShellTier::FullScreen) {
+        if width >= WIDE_PRIMARY_FULL_MIN_WIDTH {
             lines.extend(self.full_screen_totals_lines(overview, width));
         } else {
             lines.extend(self.summary_metric_lines(overview, width));
@@ -1020,13 +1018,13 @@ impl TelemetryFrame<'_> {
         lines.push(group_gap());
 
         // 2. Labelled daily values.
-        lines.extend(self.labelled_daily_trend_lines(overview, tier, width));
+        lines.extend(self.labelled_daily_trend_lines(overview, width));
         lines.push(group_gap());
 
-        // 3. Aligned comparison groups + `Period and grouping` row.
+        // 3. Aligned comparison groups.
         let list_room = height.saturating_sub(lines.len());
         if list_room > 0 {
-            lines.extend(self.wide_overview_table_lines(overview, tier, width, list_room));
+            lines.extend(self.wide_overview_table_lines(overview, width, list_room));
         }
         lines
     }
@@ -1116,7 +1114,6 @@ impl TelemetryFrame<'_> {
     fn labelled_daily_trend_lines(
         &self,
         overview: &PreparedOverview,
-        _tier: ShellTier,
         width: usize,
     ) -> Vec<Line<'static>> {
         let heading_line = Line::styled(
@@ -1202,7 +1199,6 @@ impl TelemetryFrame<'_> {
     fn wide_overview_table_lines(
         &self,
         overview: &PreparedOverview,
-        tier: ShellTier,
         width: usize,
         room: usize,
     ) -> Vec<Line<'static>> {
@@ -1227,7 +1223,7 @@ impl TelemetryFrame<'_> {
         let group_room = room.saturating_sub(usize::from(has_header)).max(1);
 
         if has_header {
-            lines.push(self.wide_group_header_line(tier, spend_mode, width));
+            lines.push(self.wide_group_header_line(spend_mode, width));
         }
 
         let focus_idx = self.state.selected_row.min(groups.len() - 1);
@@ -1235,56 +1231,48 @@ impl TelemetryFrame<'_> {
 
         for (idx, row) in groups.iter().enumerate().skip(offset).take(group_room) {
             let selected = idx == self.state.selected_row;
-            lines.push(self.wide_group_row_line(row, selected, tier, spend_mode, width));
+            lines.push(self.wide_group_row_line(row, selected, spend_mode, width));
         }
 
         lines
     }
 
-    fn wide_group_header_line(
-        &self,
-        tier: ShellTier,
-        spend_mode: TableSpendMode,
-        width: usize,
-    ) -> Line<'static> {
+    fn wide_group_header_line(&self, spend_mode: TableSpendMode, width: usize) -> Line<'static> {
         let prefix = action_prefix(false);
         let body_budget = width.saturating_sub(display_width(prefix));
         let col_name = group_column_heading(self.state.group_by);
-        let text = match tier {
-            ShellTier::FullScreen => {
-                let fixed = FULL_TABLE_COL_GAP * 5
-                    + FULL_TOK_COL_W
-                    + FULL_SPEND_COL_W
-                    + FULL_HIT_COL_W
-                    + FULL_SESSIONS_COL_W
-                    + FULL_TAIL_COL_W;
-                let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
-                let tail_hdr = if self.state.group_by == TelemetryGroupBy::Account {
-                    "Quota left"
-                } else {
-                    "Turns"
-                };
-                let gap = " ".repeat(FULL_TABLE_COL_GAP);
-                format!(
-                    "{col_name:<key_w$}{gap}{tok:>FULL_TOK_COL_W$}{gap}{spend:>FULL_SPEND_COL_W$}{gap}{hit:>FULL_HIT_COL_W$}{gap}{sess:>FULL_SESSIONS_COL_W$}{gap}{tail_hdr:>FULL_TAIL_COL_W$}",
-                    tok = "Tokens",
-                    spend = spend_mode.header(),
-                    hit = "Cache hit",
-                    sess = "Sessions",
-                )
-            }
-            ShellTier::Laptop | ShellTier::Compact => {
-                let fixed =
-                    TABLE_COL_GAP * 3 + LAPTOP_TOK_COL_W + LAPTOP_SPEND_COL_W + LAPTOP_HIT_COL_W;
-                let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
-                let gap = " ".repeat(TABLE_COL_GAP);
-                format!(
-                    "{col_name:<key_w$}{gap}{tok:>LAPTOP_TOK_COL_W$}{gap}{spend:>LAPTOP_SPEND_COL_W$}{gap}{hit:>LAPTOP_HIT_COL_W$}",
-                    tok = "Tokens",
-                    spend = spend_mode.header(),
-                    hit = "Cache hit",
-                )
-            }
+        let text = if width >= WIDE_PRIMARY_FULL_MIN_WIDTH {
+            let fixed = FULL_TABLE_COL_GAP * 5
+                + FULL_TOK_COL_W
+                + FULL_SPEND_COL_W
+                + FULL_HIT_COL_W
+                + FULL_SESSIONS_COL_W
+                + FULL_TAIL_COL_W;
+            let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
+            let tail_hdr = if self.state.group_by == TelemetryGroupBy::Account {
+                "Quota left"
+            } else {
+                "Turns"
+            };
+            let gap = " ".repeat(FULL_TABLE_COL_GAP);
+            format!(
+                "{col_name:<key_w$}{gap}{tok:>FULL_TOK_COL_W$}{gap}{spend:>FULL_SPEND_COL_W$}{gap}{hit:>FULL_HIT_COL_W$}{gap}{sess:>FULL_SESSIONS_COL_W$}{gap}{tail_hdr:>FULL_TAIL_COL_W$}",
+                tok = "Tokens",
+                spend = spend_mode.header(),
+                hit = "Cache hit",
+                sess = "Sessions",
+            )
+        } else {
+            let fixed =
+                TABLE_COL_GAP * 3 + LAPTOP_TOK_COL_W + LAPTOP_SPEND_COL_W + LAPTOP_HIT_COL_W;
+            let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
+            let gap = " ".repeat(TABLE_COL_GAP);
+            format!(
+                "{col_name:<key_w$}{gap}{tok:>LAPTOP_TOK_COL_W$}{gap}{spend:>LAPTOP_SPEND_COL_W$}{gap}{hit:>LAPTOP_HIT_COL_W$}",
+                tok = "Tokens",
+                spend = spend_mode.header(),
+                hit = "Cache hit",
+            )
         };
         let fitted = fit_cells(&text, body_budget);
         Line::styled(
@@ -1297,7 +1285,6 @@ impl TelemetryFrame<'_> {
         &self,
         row: &TelemetryGroupStats,
         selected: bool,
-        tier: ShellTier,
         spend_mode: TableSpendMode,
         width: usize,
     ) -> Line<'static> {
@@ -1307,39 +1294,36 @@ impl TelemetryFrame<'_> {
         let spend = spend_mode.format_cell(row);
         let hit = format_hit(&row.usage);
 
-        let text = match tier {
-            ShellTier::FullScreen => {
-                let fixed = FULL_TABLE_COL_GAP * 5
-                    + FULL_TOK_COL_W
-                    + FULL_SPEND_COL_W
-                    + FULL_HIT_COL_W
-                    + FULL_SESSIONS_COL_W
-                    + FULL_TAIL_COL_W;
-                let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
-                let key = fit_cells(&row.key, key_w);
-                let key_pad = " ".repeat(key_w.saturating_sub(display_width(&key)));
-                let tail = if self.state.group_by == TelemetryGroupBy::Account {
-                    self.account_quota_table_cell(&row.key)
-                } else {
-                    row.turns.to_string()
-                };
-                let gap = " ".repeat(FULL_TABLE_COL_GAP);
-                format!(
-                    "{key}{key_pad}{gap}{tokens:>FULL_TOK_COL_W$}{gap}{spend:>FULL_SPEND_COL_W$}{gap}{hit:>FULL_HIT_COL_W$}{gap}{sess:>FULL_SESSIONS_COL_W$}{gap}{tail:>FULL_TAIL_COL_W$}",
-                    sess = row.sessions,
-                )
-            }
-            ShellTier::Laptop | ShellTier::Compact => {
-                let fixed =
-                    TABLE_COL_GAP * 3 + LAPTOP_TOK_COL_W + LAPTOP_SPEND_COL_W + LAPTOP_HIT_COL_W;
-                let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
-                let key = fit_cells(&row.key, key_w);
-                let key_pad = " ".repeat(key_w.saturating_sub(display_width(&key)));
-                let gap = " ".repeat(TABLE_COL_GAP);
-                format!(
-                    "{key}{key_pad}{gap}{tokens:>LAPTOP_TOK_COL_W$}{gap}{spend:>LAPTOP_SPEND_COL_W$}{gap}{hit:>LAPTOP_HIT_COL_W$}"
-                )
-            }
+        let text = if width >= WIDE_PRIMARY_FULL_MIN_WIDTH {
+            let fixed = FULL_TABLE_COL_GAP * 5
+                + FULL_TOK_COL_W
+                + FULL_SPEND_COL_W
+                + FULL_HIT_COL_W
+                + FULL_SESSIONS_COL_W
+                + FULL_TAIL_COL_W;
+            let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
+            let key = fit_cells(&row.key, key_w);
+            let key_pad = " ".repeat(key_w.saturating_sub(display_width(&key)));
+            let tail = if self.state.group_by == TelemetryGroupBy::Account {
+                self.account_quota_table_cell(&row.key)
+            } else {
+                row.turns.to_string()
+            };
+            let gap = " ".repeat(FULL_TABLE_COL_GAP);
+            format!(
+                "{key}{key_pad}{gap}{tokens:>FULL_TOK_COL_W$}{gap}{spend:>FULL_SPEND_COL_W$}{gap}{hit:>FULL_HIT_COL_W$}{gap}{sess:>FULL_SESSIONS_COL_W$}{gap}{tail:>FULL_TAIL_COL_W$}",
+                sess = row.sessions,
+            )
+        } else {
+            let fixed =
+                TABLE_COL_GAP * 3 + LAPTOP_TOK_COL_W + LAPTOP_SPEND_COL_W + LAPTOP_HIT_COL_W;
+            let key_w = body_budget.saturating_sub(fixed).max(TABLE_KEY_MIN_WIDTH);
+            let key = fit_cells(&row.key, key_w);
+            let key_pad = " ".repeat(key_w.saturating_sub(display_width(&key)));
+            let gap = " ".repeat(TABLE_COL_GAP);
+            format!(
+                "{key}{key_pad}{gap}{tokens:>LAPTOP_TOK_COL_W$}{gap}{spend:>LAPTOP_SPEND_COL_W$}{gap}{hit:>LAPTOP_HIT_COL_W$}"
+            )
         };
 
         let clipped = fit_cells(&text, body_budget);
@@ -1388,7 +1372,6 @@ impl TelemetryFrame<'_> {
     fn build_wide_overview_right_lines(
         &self,
         overview: &PreparedOverview,
-        tier: ShellTier,
         width: usize,
         height: usize,
     ) -> (Option<String>, Vec<Line<'static>>) {
@@ -1401,13 +1384,10 @@ impl TelemetryFrame<'_> {
         let detail = self.state.prepared_detail(&row.key, self.now);
         let heading = Some(row.key.clone());
         let body_budget = height.saturating_sub(1);
-        let lines = match tier {
-            ShellTier::FullScreen => {
-                self.build_full_screen_selected_lines(row, &detail, width, body_budget)
-            }
-            ShellTier::Laptop | ShellTier::Compact => {
-                self.build_laptop_selected_lines(row, &detail, width, body_budget)
-            }
+        let lines = if width >= WIDE_RIGHT_FULL_MIN_WIDTH {
+            self.build_full_screen_selected_lines(row, &detail, width, body_budget)
+        } else {
+            self.build_laptop_selected_lines(row, &detail, width, body_budget)
         };
         (heading, lines)
     }
@@ -1964,7 +1944,6 @@ impl TelemetryFrame<'_> {
         &self,
         key: &str,
         scroll: usize,
-        tier: ShellTier,
         primary: Rect,
         supporting: Option<Rect>,
         overview: &PreparedOverview,
@@ -2026,7 +2005,7 @@ impl TelemetryFrame<'_> {
             .collect();
 
         let right_lines = supporting.map_or_else(Vec::new, |right_rect| {
-            self.build_wide_detail_sessions(&detail, scroll, tier, right_rect)
+            self.build_wide_detail_sessions(&detail, scroll, right_rect)
         });
 
         (left_visible, right_lines)
@@ -2036,7 +2015,6 @@ impl TelemetryFrame<'_> {
         &self,
         detail: &PreparedDetail,
         scroll: usize,
-        tier: ShellTier,
         right_rect: Rect,
     ) -> Vec<Line<'static>> {
         let right_w = usize::from(right_rect.width).max(1);
@@ -2047,7 +2025,7 @@ impl TelemetryFrame<'_> {
                 self.theme.role(ThemeRole::Supporting),
             )];
         }
-        if matches!(tier, ShellTier::FullScreen) {
+        if right_w >= WIDE_RIGHT_FULL_MIN_WIDTH {
             return self.build_full_screen_session_table_lines(
                 detail,
                 right_w,

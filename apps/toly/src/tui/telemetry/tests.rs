@@ -1276,8 +1276,8 @@ fn resize_preserves_period_and_group() {
         (80u16, 24u16, true, false, false),
         (120, 40, true, true, false),
         (200, 55, true, true, true),
-        (160, 49, true, true, false), // wide but below 50 rows -> Laptop
-        (200, 24, true, false, false), // wide but 24 rows -> Compact
+        (160, 49, true, true, true), // continuous width: two tracks + full detail columns
+        (200, 24, true, true, true), // wide short terminal keeps two tracks
         (79, 23, false, false, false), // below minimum
         (120, 30, true, true, false),
         (200, 55, true, true, true),
@@ -1553,9 +1553,10 @@ fn usage_responsive_finite_goldens_and_colors() {
         mono_frame.assert_monochrome();
         mono_frame.assert_unique_marker("> ");
         assert!(
-            regions.footer_attached,
-            "finite layout should attach at {viewport}"
+            !regions.footer_attached,
+            "footer must always be pinned at {viewport}"
         );
+        assert_eq!(regions.footer.y, viewport.footer_row());
         assert!(!regions.overflow);
         mono_frame.assert_footer_at(
             regions.footer.y,
@@ -1834,6 +1835,73 @@ fn usage_detail_controls_and_cache_first_input_across_tiers() {
                 regions.tracks.map(|t| t.gutter),
                 Some(&extents),
                 false,
+            );
+        }
+    }
+}
+
+#[test]
+fn usage_table_of_sizes_invariants() {
+    let now = fixed_now();
+    let (finite_state, finite_statuses) = multi_day_fixture(now);
+    let (scroll_state, scroll_statuses) = scrollable_fixture(now);
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let viewport = Viewport::new(w, h);
+        let (frame, regions, _) = render_with_extents(
+            &finite_state,
+            &finite_statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_unique_marker("> ");
+        frame.assert_footer_at(h - 1, &["Enter Details", "Esc Back", "/ Menu", "? Help"]);
+        assert!(!frame.text().contains('\u{00b7}'), "middot at {w}x{h}");
+
+        if w >= 100 {
+            assert!(regions.tracks.is_some(), "expected two tracks at {w}x{h}");
+            let (_, heading_y) = frame.find_text("Daily tokens").expect("chart heading");
+            let row = &frame.rows()[usize::from(heading_y + 4)];
+            let last_bar = row
+                .char_indices()
+                .filter(|(_, ch)| matches!(ch, '▁'..='█'))
+                .map(|(col, _)| col)
+                .max()
+                .expect("chart bars");
+            let edge = usize::from(regions.primary.right().saturating_sub(1));
+            assert!(
+                edge.saturating_sub(last_bar) <= 2,
+                "chart stops early at {w}x{h}: {last_bar} vs {edge}"
+            );
+        }
+
+        if (w, h) == (200, 55) || (w, h) == (235, 55) {
+            let (scroll_frame, _, _) = render_with_extents(
+                &scroll_state,
+                &scroll_statuses,
+                now,
+                viewport,
+                ColorCapability::Monochrome,
+            );
+            scroll_frame.assert_bounds();
+            let rows = scroll_frame.rows();
+            let body_rows = &rows[1..usize::from(h - 1)];
+            let non_blank = body_rows.iter().filter(|r| !r.trim().is_empty()).count();
+            assert!(
+                non_blank * 10 >= body_rows.len() * 7,
+                "Usage scrollable density too low at {w}x{h}: {non_blank}/{}",
+                body_rows.len()
             );
         }
     }

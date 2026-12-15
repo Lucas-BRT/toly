@@ -12,29 +12,29 @@
     Account                        Tokens     Est. spend     Cache hit
   > claude-work                    132.0k          $0.14           81%    Recent sessions
     codex-home                      80.0k          $0.14           79%    claude-sonnet-5-5  8t  80%  60.0k/200.0k
+                                                                          claude-sonnet-5-5  6t  82%  unknown
+
+                                                                          Daily spend (USD)
+                                                                          2026-01-13  $0.05 (est.)
+                                                                          2026-01-15  $0.09 (est.)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
   Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                            ~/Projects/toly (main)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
