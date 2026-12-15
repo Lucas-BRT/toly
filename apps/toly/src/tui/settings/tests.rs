@@ -1725,3 +1725,129 @@ fn settings_table_of_sizes_invariants() {
         cat_frame.assert_footer_at(h - 1, &["Esc Back", "? Help"]);
     }
 }
+
+#[test]
+fn settings_back_restores_category_row() {
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    // Move to Quota checks (index 2) and open it.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.tab, Tab::Quota);
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.pane, SettingsPane::Items);
+
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
+    assert_eq!(state.tab, Tab::Quota);
+    assert!(screen(&state).contains("▸ Quota checks"));
+}
+
+#[test]
+fn all_eleven_categories_remain_reachable() {
+    assert_eq!(Tab::ALL.len(), 11);
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    let mut seen = Vec::new();
+    for _ in 0..Tab::ALL.len() {
+        seen.push(state.tab);
+        if state.tab != Tab::Routing {
+            press(&mut state, KeyCode::Enter);
+            assert_eq!(state.pane, SettingsPane::Items, "{:?}", state.tab);
+            assert!(!state.visible_settings().is_empty(), "{:?}", state.tab);
+            press(&mut state, KeyCode::Esc);
+            assert_eq!(state.pane, SettingsPane::Categories);
+        }
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(seen, Tab::ALL);
+    assert!(state.doctor_selected);
+}
+
+#[test]
+fn doctor_and_routing_open_from_settings() {
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    while state.tab != Tab::Routing {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::OpenRouting
+    );
+
+    press(&mut state, KeyCode::End);
+    assert!(state.doctor_selected);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::OpenDoctor
+    );
+}
+
+#[test]
+fn selector_escape_restores_value() {
+    let mut state = opened();
+    shows(&state, &["▸ Theme ‹ auto ›"]);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    shows(&state, &["◀ [ dark ] ▶"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+    shows(&state, &["▸ Theme ‹ auto ›"]);
+}
+
+#[test]
+fn movement_never_toggles_checkbox() {
+    let mut state = opened();
+    // Row 3 on Interface is Mouse (boolean checkbox, initially off).
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["▸ Mouse ○ off"]);
+
+    for key in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Char('h'),
+        KeyCode::Char('l'),
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Tab,
+        KeyCode::BackTab,
+    ] {
+        // Restore focus to Mouse before each horizontal/vertical probe.
+        while state.line != 3 {
+            let step = if state.line < 3 {
+                KeyCode::Down
+            } else {
+                KeyCode::Up
+            };
+            assert_eq!(press(&mut state, step), SettingsEffect::None);
+        }
+        assert_eq!(press(&mut state, key), SettingsEffect::None);
+        if state.pane == SettingsPane::Categories {
+            press(&mut state, KeyCode::Enter);
+        }
+    }
+    while state.line != 3 {
+        let step = if state.line < 3 {
+            KeyCode::Down
+        } else {
+            KeyCode::Up
+        };
+        press(&mut state, step);
+    }
+    shows(&state, &["▸ Mouse ○ off"]);
+
+    assert_eq!(
+        press(&mut state, KeyCode::Char(' ')),
+        SettingsEffect::Save(PreferenceChange::Mouse(true))
+    );
+}
