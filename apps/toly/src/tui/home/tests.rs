@@ -618,7 +618,7 @@ fn eligible_unknown_never_claims_measured_quota() {
             assert!(text.contains("Unknown"));
         }
         assert!(
-            !text.contains('%') && !text.contains("[#") && !text.contains("[."),
+            !text.contains('%') && !text.contains('━') && !text.contains('╸'),
             "unknown quota must not claim measured percentage or bar at {viewport}:\n{text}"
         );
         assert!(

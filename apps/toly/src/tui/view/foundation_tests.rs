@@ -1,12 +1,11 @@
-//! Foundation shell, cell-width, passive-split, and golden `foundation-shell` tests.
+//! Foundation shell, cell-width, passive-split, and `NO_COLOR` tests.
 
 use super::{
-    ShellHints, ShellSpec, ShellSplit, ShellStatus, action_line, budget_footer_hints,
-    display_width, fit_cells, fit_path_cells, group_gap, render_passive_preview, render_shell,
-    wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellRegions, ShellStatus,
+    SpanningBands, TrackOrder, action_line, budget_footer_hints, display_width, fit_cells,
+    fit_path_cells, group_gap, render_passive_track, render_responsive_shell, wrap_cells,
 };
 use crate::tui::quota::{QuotaReading, health_label};
-use crate::tui::testing::assert_local_snapshot;
 use crate::tui::theme::{ColorCapability, Theme, ThemeRole};
 use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::Terminal;
@@ -23,14 +22,15 @@ fn render_rows_with_theme(
     width: u16,
     height: u16,
     theme: &Theme,
-    spec: &ShellSpec<'_>,
-    draw_body: impl FnOnce(&mut ratatui::Frame<'_>, super::ShellRegions),
-) -> (Vec<String>, super::ShellRegions) {
+    spec: &ResponsiveShellSpec<'_>,
+    draw_body: impl FnOnce(&mut ratatui::Frame<'_>, ShellRegions),
+) -> (Vec<String>, ShellRegions) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     let mut captured = None;
     terminal
         .draw(|frame| {
-            let regions = render_shell(frame, frame.area(), spec, theme).expect("shell fits");
+            let regions =
+                render_responsive_shell(frame, frame.area(), spec, theme).expect("shell fits");
             draw_body(frame, regions);
             captured = Some(regions);
         })
@@ -48,7 +48,7 @@ fn render_rows_with_theme(
 #[test]
 fn shell_reserves_footer_at_minimum() {
     let theme = Theme::default();
-    let spec = ShellSpec {
+    let spec = ResponsiveShellSpec {
         title: "Launch",
         title_right: Some("2 ready"),
         context: "~/Projects/toly, most-quota",
@@ -67,17 +67,20 @@ fn shell_reserves_footer_at_minimum() {
             override_mode: None,
         },
         status: Some(ShellStatus {
-            text: "Ready, claude-work [###..] 62% left",
+            text: "Ready, claude-work 62% left",
             role: ThemeRole::Healthy,
         }),
-        split: ShellSplit::SingleColumn,
+        tracks: BodyTracks::SingleColumn,
+        bands: SpanningBands::default(),
+        footer: FooterBehavior::Responsive { content_rows: 30 },
     };
     let overflow_body: Vec<String> = (1..=30).map(|i| format!("  Row {i}")).collect();
     let (rows, regions) = render_rows_with_theme(80, 24, &theme, &spec, |frame, regions| {
         frame.render_widget(Paragraph::new(overflow_body.join("\n")), regions.primary);
     });
 
-    assert_eq!(regions.body.height, 20);
+    assert_eq!(regions.body.height, 21);
+    assert_eq!(regions.status.y, 22);
     assert_eq!(regions.footer.y, 23);
 
     for (idx, row) in rows.iter().enumerate() {
@@ -90,13 +93,8 @@ fn shell_reserves_footer_at_minimum() {
         rows[0]
     );
     assert!(
-        rows[21].contains("Ready, claude-work"),
-        "row 21 status: {}",
-        rows[21]
-    );
-    assert!(
-        rows[22].trim().is_empty(),
-        "row 22 gap must be blank: {}",
+        rows[22].contains("Ready, claude-work"),
+        "row 22 status: {}",
         rows[22]
     );
     let footer = &rows[23];
@@ -131,7 +129,7 @@ fn shell_reserves_footer_at_minimum() {
 #[test]
 fn footer_shows_project_branch_until_hints_need_the_width() {
     let theme = Theme::default();
-    let spec = ShellSpec {
+    let spec = ResponsiveShellSpec {
         title: "Launch",
         title_right: None,
         context: "~/Projects/toly (main)",
@@ -144,13 +142,15 @@ fn footer_shows_project_branch_until_hints_need_the_width() {
             override_mode: None,
         },
         status: None,
-        split: ShellSplit::SingleColumn,
+        tracks: BodyTracks::SingleColumn,
+        bands: SpanningBands::default(),
+        footer: FooterBehavior::Responsive { content_rows: 1 },
     };
     let (rows, _) = render_rows_with_theme(80, 24, &theme, &spec, |_, _| {});
     assert!(rows[23].contains('('), "footer context: {}", rows[23]);
     assert!(!rows[0].contains("Launch"), "title row: {}", rows[0]);
 
-    let crowded = ShellSpec {
+    let crowded = ResponsiveShellSpec {
         hints: ShellHints {
             esc_label: Some("Back"),
             menu: true,
@@ -171,7 +171,7 @@ fn footer_shows_project_branch_until_hints_need_the_width() {
 #[test]
 fn wide_preview_has_no_focus() {
     let theme = Theme::default();
-    let spec = ShellSpec {
+    let spec = ResponsiveShellSpec {
         title: "Accounts",
         title_right: Some("2 accounts"),
         context: "Sorted by state",
@@ -184,13 +184,15 @@ fn wide_preview_has_no_focus() {
             override_mode: None,
         },
         status: None,
-        split: ShellSplit::PassivePreview,
+        tracks: BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+        bands: SpanningBands::default(),
+        footer: FooterBehavior::Responsive { content_rows: 2 },
     };
 
     for (w, h, expect_split) in [
         (80, 24, false),
-        (119, 30, false),
-        (120, 29, false),
+        (99, 30, false),
+        (100, 30, true),
         (120, 30, true),
         (128, 38, true),
     ] {
@@ -198,15 +200,16 @@ fn wide_preview_has_no_focus() {
         let mut captured = None;
         terminal
             .draw(|frame| {
-                let regions = render_shell(frame, frame.area(), &spec, &theme).expect("fits");
+                let regions =
+                    render_responsive_shell(frame, frame.area(), &spec, &theme).expect("fits");
                 if let Some(preview) = regions.preview {
-                    render_passive_preview(
+                    render_passive_track(
                         frame,
                         preview,
                         Some("Account summary"),
                         &[
                             Line::raw("Provider: Claude"),
-                            Line::raw("Quota: [###..] 62% left"),
+                            Line::raw("Quota: 62% left"),
                         ],
                         &theme,
                     );
@@ -216,7 +219,6 @@ fn wide_preview_has_no_focus() {
             .expect("draw");
         let regions = captured.expect("shell fits");
         assert_eq!(regions.preview.is_some(), expect_split, "size {w}x{h}");
-        assert!(!regions.preview_has_focus());
         if let Some(preview) = regions.preview {
             assert_eq!(regions.surface.width, w);
             let inner_w = w - 4;
@@ -285,7 +287,7 @@ fn long_ids_fit_display_cells() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn foundation_shell_golden_and_no_color_accept() {
+fn responsive_shell_split_and_no_color_accept() {
     let now: DateTime<Utc> = FIXED_NOW.parse().expect("instant");
     let bucket = ModelBucket::default_bucket();
     let mut ready_status = AccountStatus::empty("claude-work".parse().expect("id"));
@@ -300,7 +302,7 @@ fn foundation_shell_golden_and_no_color_accept() {
     let ready_reading = QuotaReading::from_status(Some(&ready_status), &bucket, now);
     let unknown_reading = QuotaReading::from_status(None, &bucket, now);
 
-    let spec = ShellSpec {
+    let spec = ResponsiveShellSpec {
         title: "Launch",
         title_right: Some("2 accounts"),
         context: "~/Projects/toly, policy most-quota",
@@ -313,14 +315,16 @@ fn foundation_shell_golden_and_no_color_accept() {
             override_mode: None,
         },
         status: Some(ShellStatus {
-            text: "claude-work Ready, 5h [###..] 62% left",
+            text: "claude-work Ready, 5h 62% left",
             role: ThemeRole::Healthy,
         }),
-        split: ShellSplit::PassivePreview,
+        tracks: BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+        bands: SpanningBands::default(),
+        footer: FooterBehavior::Responsive { content_rows: 5 },
     };
 
     let render_body =
-        |frame: &mut ratatui::Frame<'_>, regions: super::ShellRegions, theme: &Theme| {
+        |frame: &mut ratatui::Frame<'_>, regions: ShellRegions, theme: &Theme| {
             let width = usize::from(regions.primary.width);
             let lines = vec![
                 action_line(
@@ -329,7 +333,7 @@ fn foundation_shell_golden_and_no_color_accept() {
                     &format!(
                         "Run claude-work, {}  {}",
                         health_label(AccountHealth::Ready),
-                        ready_reading.format_with_track()
+                        ready_reading.text()
                     ),
                     width,
                 ),
@@ -339,7 +343,7 @@ fn foundation_shell_golden_and_no_color_accept() {
                     &format!(
                         "Run codex-new, {}  {}",
                         health_label(AccountHealth::Unknown),
-                        unknown_reading.format_with_track()
+                        unknown_reading.text()
                     ),
                     width,
                 ),
@@ -349,14 +353,14 @@ fn foundation_shell_golden_and_no_color_accept() {
             ];
             frame.render_widget(Paragraph::new(lines), regions.primary);
             if let Some(preview) = regions.preview {
-                render_passive_preview(
+                render_passive_track(
                     frame,
                     preview,
                     Some("Selected candidate"),
                     &[
                         Line::raw("Account: claude-work (Claude)"),
-                        Line::raw(format!("5h window: {}", ready_reading.format_with_track())),
-                        Line::raw(format!("Fallback: {}", unknown_reading.format_with_track())),
+                        Line::raw(format!("5h window: {}", ready_reading.text())),
+                        Line::raw(format!("Fallback: {}", unknown_reading.text())),
                     ],
                     theme,
                 );
@@ -364,35 +368,19 @@ fn foundation_shell_golden_and_no_color_accept() {
         };
 
     let mono_theme = Theme::with_capability(ThemeSetting::Dark, ColorCapability::Monochrome, false);
-    let (rows_80, _) = render_rows_with_theme(80, 24, &mono_theme, &spec, |frame, regions| {
-        render_body(frame, regions, &mono_theme);
-    });
-    let snapshot_text = format!(
-        "{}\n",
-        rows_80
-            .iter()
-            .map(|row| row.trim_end())
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    assert!(
-        !snapshot_text.contains('·'),
-        "shared shell snapshot contains a middle dot"
-    );
-    assert_local_snapshot("foundation-shell", &snapshot_text);
-
-    // Also verify 128x38 under NO_COLOR renders both split panes cleanly with zero colours.
-    let mut terminal = Terminal::new(TestBackend::new(128, 38)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            let regions = render_shell(frame, frame.area(), &spec, &mono_theme).expect("fits");
-            assert!(regions.has_split());
-            assert!(!regions.preview_has_focus());
-            render_body(frame, regions, &mono_theme);
-        })
-        .expect("draw 128x38");
-    for cell in terminal.backend().buffer().content() {
-        assert_eq!(cell.fg, ratatui::style::Color::Reset);
-        assert_eq!(cell.bg, ratatui::style::Color::Reset);
+    for (w, h, expect_split) in [(80u16, 24u16, false), (128, 38, true)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                let regions =
+                    render_responsive_shell(frame, frame.area(), &spec, &mono_theme).expect("fits");
+                assert_eq!(regions.preview.is_some(), expect_split);
+                render_body(frame, regions, &mono_theme);
+            })
+            .expect("draw");
+        for cell in terminal.backend().buffer().content() {
+            assert_eq!(cell.fg, ratatui::style::Color::Reset);
+            assert_eq!(cell.bg, ratatui::style::Color::Reset);
+        }
     }
 }

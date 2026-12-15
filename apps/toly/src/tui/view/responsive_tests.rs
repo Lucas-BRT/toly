@@ -3,9 +3,9 @@
 
 use super::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, SIDE_INSET, ShellHints, ShellLayout,
-    ShellStatus, ShellTier, SpanningBands, TRACK_GUTTER_WIDTH, TrackOrder, action_line,
+    ShellStatus, SpanningBands, TRACK_GUTTER_WIDTH, TWO_TRACK_MIN_WIDTH, TrackOrder, action_line,
     clip_line_cells, display_width, fit_cells, render_clipped_lines, render_passive_track,
-    render_responsive_shell, scroll_offset, wrap_prose,
+    render_responsive_shell, scroll_offset, thin_meter_segments, wrap_prose,
 };
 use crate::tui::quota::{QuotaReading, health_label, health_style};
 use crate::tui::testing::fixtures::{FakeAccounts, SAMPLE_LONG_PATH, SAMPLE_WIDE_TEXT};
@@ -64,7 +64,6 @@ fn full_screen_uses_both_outer_tracks() {
         )
         .expect("full screen fits");
 
-        assert_eq!(wider_first.tier, ShellTier::FullScreen, "{width}x{height}");
         assert_eq!(
             wider_first.surface, area,
             "surface must be uncapped at {width}x{height}"
@@ -264,37 +263,26 @@ fn overflow_pins_hints_and_keeps_last_row_reachable() {
 }
 
 #[test]
-fn mixed_dimensions_choose_largest_fitting_tier() {
+fn mixed_dimensions_activate_two_tracks_continuously() {
     let cases = [
         // Below minimum
-        (79, 24, None),
-        (80, 23, None),
-        (79, 55, None),
-        (200, 23, None),
-        // Compact: 80x24 and just below Laptop width or height
-        (80, 24, Some(ShellTier::Compact)),
-        (119, 30, Some(ShellTier::Compact)),
-        (119, 55, Some(ShellTier::Compact)),
-        (120, 29, Some(ShellTier::Compact)),
-        (160, 29, Some(ShellTier::Compact)),
-        (220, 24, Some(ShellTier::Compact)),
-        // Laptop: 120x30 and just below FullScreen width or height
-        (120, 30, Some(ShellTier::Laptop)),
-        (120, 40, Some(ShellTier::Laptop)),
-        (159, 50, Some(ShellTier::Laptop)),
-        (159, 60, Some(ShellTier::Laptop)),
-        (160, 49, Some(ShellTier::Laptop)),
-        (200, 49, Some(ShellTier::Laptop)),
-        (220, 49, Some(ShellTier::Laptop)),
-        // FullScreen: >= 160x50
-        (160, 50, Some(ShellTier::FullScreen)),
-        (200, 55, Some(ShellTier::FullScreen)),
-        (220, 60, Some(ShellTier::FullScreen)),
+        (79, 24, false),
+        (80, 23, false),
+        (79, 55, false),
+        (200, 23, false),
+        // Minimum and above
+        (80, 24, true),
+        (99, 30, true),
+        (100, 30, true),
+        (120, 29, true),
+        (120, 40, true),
+        (160, 50, true),
+        (200, 55, true),
+        (220, 60, true),
     ];
 
-    for (w, h, expected) in cases {
+    for (w, h, expect_fits) in cases {
         let area = Rect::new(0, 0, w, h);
-        assert_eq!(ShellTier::for_area(area), expected, "tier for {w}x{h}");
         let regions = ShellLayout::compute_responsive(
             area,
             BodyTracks::TwoTracks(TrackOrder::WiderFirst),
@@ -302,12 +290,12 @@ fn mixed_dimensions_choose_largest_fitting_tier() {
             FooterBehavior::Responsive { content_rows: 10 },
             false,
         );
-        assert_eq!(regions.map(|r| r.tier), expected, "layout tier for {w}x{h}");
+        assert_eq!(regions.is_some(), expect_fits, "fit for {w}x{h}");
         if let Some(r) = regions {
             assert_eq!(r.surface, area, "uncapped surface at {w}x{h}");
             assert_eq!(
                 r.tracks.is_some(),
-                w >= super::TWO_TRACK_MIN_WIDTH,
+                w >= TWO_TRACK_MIN_WIDTH,
                 "tracks presence at {w}x{h}"
             );
         }
@@ -315,16 +303,16 @@ fn mixed_dimensions_choose_largest_fitting_tier() {
 
     // Wide/short resize sequence: two tracks activate continuously at width >= 100.
     let sequence = [
-        (200, 55, ShellTier::FullScreen, true, 53),
-        (200, 49, ShellTier::Laptop, true, 47),
-        (200, 24, ShellTier::Compact, true, 22),
-        (100, 30, ShellTier::Compact, true, 28),
-        (99, 30, ShellTier::Compact, false, 28),
-        (160, 50, ShellTier::FullScreen, true, 48),
-        (235, 55, ShellTier::FullScreen, true, 53),
-        (300, 60, ShellTier::FullScreen, true, 58),
+        (200, 55, true, 53),
+        (200, 49, true, 47),
+        (200, 24, true, 22),
+        (100, 30, true, 28),
+        (99, 30, false, 28),
+        (160, 50, true, 48),
+        (235, 55, true, 53),
+        (300, 60, true, 58),
     ];
-    for (w, h, expected_tier, expect_tracks, expected_overflow_body_h) in sequence {
+    for (w, h, expect_tracks, expected_overflow_body_h) in sequence {
         let regions = ShellLayout::compute_responsive(
             Rect::new(0, 0, w, h),
             BodyTracks::TwoTracks(TrackOrder::WiderFirst),
@@ -333,7 +321,6 @@ fn mixed_dimensions_choose_largest_fitting_tier() {
             false,
         )
         .expect("fits");
-        assert_eq!(regions.tier, expected_tier, "resize {w}x{h}");
         assert_eq!(regions.tracks.is_some(), expect_tracks, "resize {w}x{h}");
         assert_eq!(
             regions.body.height, expected_overflow_body_h,
@@ -460,10 +447,23 @@ fn seeded_accounts(count: usize) -> FakeAccounts {
     fixture
 }
 
+fn showcase_quota_text(reading: &QuotaReading) -> String {
+    const SHOWCASE_METER_WIDTH: usize = 5;
+    match reading {
+        QuotaReading::Measured { remaining, .. } => {
+            let (filled, empty) = thin_meter_segments(remaining.value(), SHOWCASE_METER_WIDTH);
+            format!("{filled}{empty} {}", reading.text())
+        }
+        QuotaReading::ResetExpected | QuotaReading::Unlimited | QuotaReading::Unknown { .. } => {
+            reading.text()
+        }
+    }
+}
+
 fn render_showcase_top_band(
     frame: &mut ratatui::Frame<'_>,
     top: Rect,
-    tier: ShellTier,
+    viewport: Viewport,
     account: &toly_core::AccountConfig,
     theme: &Theme,
     extents: &mut RecordedExtents,
@@ -479,14 +479,12 @@ fn render_showcase_top_band(
             theme.role(ThemeRole::Supporting),
         ),
     ]);
-    let col_hdr = match tier {
-        ShellTier::Compact => "  Account        Provider  State       Quota / Next window",
-        ShellTier::Laptop => {
-            "  Account        Provider  State           5h window                     Supporting detail"
-        }
-        ShellTier::FullScreen => {
-            "  Account        Provider  State           5h window             Reset       Age        Selected detail & policy context"
-        }
+    let col_hdr = if viewport.columns >= 160 {
+        "  Account        Provider  State           5h window             Reset       Age        Selected detail & policy context"
+    } else if viewport.columns >= TWO_TRACK_MIN_WIDTH {
+        "  Account        Provider  State           5h window                     Supporting detail"
+    } else {
+        "  Account        Provider  State       Quota / Next window"
     };
     render_clipped_lines(
         frame,
@@ -505,7 +503,7 @@ fn render_showcase_top_band(
 fn render_showcase_primary(
     frame: &mut ratatui::Frame<'_>,
     primary: Rect,
-    tier: ShellTier,
+    viewport: Viewport,
     fixture: &FakeAccounts,
     selected_idx: usize,
     theme: &Theme,
@@ -536,7 +534,7 @@ fn render_showcase_primary(
         let id_col = fit_cells(account.id.as_str(), 14);
         let prov_col = fit_cells(&account.provider.to_string(), 8);
         let state_col = fit_cells(&health_label(health), 14);
-        let quota_col = reading.format_with_track();
+        let quota_col = showcase_quota_text(&reading);
         let detail_note = match health {
             AccountHealth::Cooling(_) => "resets in 1h30m, checked 12m ago".to_owned(),
             AccountHealth::AuthRequired => "login expired, run login to check".to_owned(),
@@ -544,14 +542,13 @@ fn render_showcase_primary(
             AccountHealth::Unknown => "no saved reading, probe to measure".to_owned(),
             _ => format!("resets 16:40, checked 12m ago, {}", account.label),
         };
-        let row_text = match tier {
-            ShellTier::Compact | ShellTier::Laptop => {
-                format!("{id_col:<14} {prov_col:<8} {state_col:<14} {quota_col:<20} {detail_note}")
-            }
-            ShellTier::FullScreen => format!(
+        let row_text = if viewport.columns >= 160 {
+            format!(
                 "{id_col:<14} {prov_col:<8} {state_col:<14} {quota_col:<22} {detail_note:<38} {}",
                 account.label
-            ),
+            )
+        } else {
+            format!("{id_col:<14} {prov_col:<8} {state_col:<14} {quota_col:<20} {detail_note}")
         };
         let fitted_row = fit_cells(&row_text, primary_w.saturating_sub(2));
         let row_style = if idx == selected_idx {
@@ -599,7 +596,7 @@ fn render_showcase_supporting(
             format!(
                 "Label: {}  Quota: {}",
                 sel_acc.label,
-                reading.format_with_track()
+                showcase_quota_text(&reading)
             ),
             theme.role(ThemeRole::Supporting),
         ),
@@ -685,7 +682,7 @@ fn render_responsive_showcase(
             render_showcase_top_band(
                 frame,
                 top,
-                regions.tier,
+                viewport,
                 &fixture.accounts()[selected_idx],
                 theme,
                 &mut extents,
@@ -694,7 +691,7 @@ fn render_responsive_showcase(
         render_showcase_primary(
             frame,
             regions.primary,
-            regions.tier,
+            viewport,
             fixture,
             selected_idx,
             theme,
@@ -779,28 +776,28 @@ fn responsive_shell_snapshots_density_no_color_and_truecolor_at_all_three_target
 }
 
 #[test]
-fn stable_identity_survives_resize_across_all_tiers() {
+fn stable_identity_survives_resize() {
     let fixture = seeded_accounts(50);
     let selected_id = fixture.accounts()[27].id.clone();
     let theme = ColorCapability::Monochrome.native_theme();
     let sequence = [
-        (80u16, 24u16, Some(ShellTier::Compact)),
-        (120, 40, Some(ShellTier::Laptop)),
-        (200, 55, Some(ShellTier::FullScreen)),
-        (160, 49, Some(ShellTier::Laptop)),
-        (200, 24, Some(ShellTier::Compact)),
-        (79, 23, None),
-        (220, 60, Some(ShellTier::FullScreen)),
+        (80u16, 24u16, true),
+        (120, 40, true),
+        (200, 55, true),
+        (160, 49, true),
+        (200, 24, true),
+        (79, 23, false),
+        (220, 60, true),
     ];
 
-    for (cols, rows, expected_tier) in sequence {
+    for (cols, rows, expect_fits) in sequence {
         let viewport = Viewport::new(cols, rows);
         let selected_idx = fixture
             .accounts()
             .iter()
             .position(|a| a.id == selected_id)
             .expect("selected account remains present");
-        let Some(regions) = ShellLayout::compute_responsive(
+        let Some(_regions) = ShellLayout::compute_responsive(
             viewport.area(),
             BodyTracks::TwoTracks(TrackOrder::WiderFirst),
             SpanningBands {
@@ -812,13 +809,10 @@ fn stable_identity_survives_resize_across_all_tiers() {
             },
             true,
         ) else {
-            assert!(
-                expected_tier.is_none(),
-                "expected {expected_tier:?} at {viewport}"
-            );
+            assert!(!expect_fits, "expected viewport {viewport} to fit");
             continue;
         };
-        assert_eq!(Some(regions.tier), expected_tier);
+        assert!(expect_fits, "expected viewport {viewport} not to fit");
         let (frame, _, _) =
             render_responsive_showcase(viewport, &theme, &fixture, selected_idx, false);
         frame.assert_bounds();

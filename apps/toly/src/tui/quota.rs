@@ -360,28 +360,6 @@ fn bar_spans(
     }
 }
 
-/// Compact 5-cell ASCII track width for quota meters (`[###..]`).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) const QUOTA_TRACK_WIDTH: usize = 5;
-/// Filled cell symbol in the compact ASCII quota track.
-#[cfg_attr(not(test), allow(dead_code))]
-const QUOTA_TRACK_FILLED: &str = "#";
-/// Empty cell symbol in the compact ASCII quota track.
-#[cfg_attr(not(test), allow(dead_code))]
-const QUOTA_TRACK_EMPTY: &str = ".";
-
-/// Formats a 5-cell ASCII quota track (`[###..]`), flooring filled cells.
-#[allow(dead_code)]
-pub(super) fn quota_track(pct: u8) -> String {
-    let clamped = usize::from(pct.min(toly_core::MAX_REMAINING_PERCENT));
-    let filled = clamped * QUOTA_TRACK_WIDTH / usize::from(toly_core::MAX_REMAINING_PERCENT);
-    format!(
-        "[{}{}]",
-        QUOTA_TRACK_FILLED.repeat(filled),
-        QUOTA_TRACK_EMPTY.repeat(QUOTA_TRACK_WIDTH - filled)
-    )
-}
-
 /// Trustworthiness of a measured quota reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -479,15 +457,6 @@ impl QuotaReading {
         }
     }
 
-    /// Returns the 5-cell ASCII track only when a measured percentage exists.
-    #[allow(dead_code)]
-    pub(super) fn meter(&self) -> Option<String> {
-        match self {
-            Self::Measured { remaining, .. } => Some(quota_track(remaining.value())),
-            Self::ResetExpected | Self::Unlimited | Self::Unknown { .. } => None,
-        }
-    }
-
     /// Plain-language quota reading suitable for monochrome terminals.
     #[allow(dead_code)]
     pub(super) fn text(&self) -> String {
@@ -517,13 +486,6 @@ impl QuotaReading {
             } => "unknown".to_owned(),
             Self::Unknown { probe_failed: true } => "unknown, probe failed".to_owned(),
         }
-    }
-
-    /// Formats the 5-cell track plus text when measured, or pure text fallback when unmeasured.
-    #[allow(dead_code)]
-    pub(super) fn format_with_track(&self) -> String {
-        self.meter()
-            .map_or_else(|| self.text(), |track| format!("{track} {}", self.text()))
     }
 
     /// Semantic theme role for this reading.
@@ -561,27 +523,6 @@ impl QuotaReading {
     #[allow(dead_code)]
     pub(super) fn style(&self, blocked: bool, theme: &Theme) -> Style {
         theme.role(self.role(blocked))
-    }
-
-    /// Renders a labelled quota line using the 5-cell track or unmeasured text fallback.
-    #[allow(dead_code)]
-    pub(super) fn line(
-        &self,
-        label: &str,
-        blocked: bool,
-        label_width: usize,
-        theme: &Theme,
-    ) -> Line<'static> {
-        let style = self.style(blocked, theme);
-        let value = Span::styled(self.format_with_track(), style);
-        if label.is_empty() {
-            Line::from(value)
-        } else {
-            Line::from(vec![
-                Span::styled(format!("{label:<label_width$} "), theme.ink()),
-                value,
-            ])
-        }
     }
 }
 
@@ -631,22 +572,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_has_no_meter() {
+    fn quota_reading_text_describes_all_states() {
         let now = Utc::now();
         let default_bucket = ModelBucket::default_bucket();
         let unknown = QuotaReading::from_status(None, &default_bucket, now);
-        assert_eq!(unknown.meter(), None);
         assert_eq!(unknown.text(), "unknown");
-        assert_eq!(unknown.format_with_track(), "unknown");
-        assert!(!unknown.format_with_track().contains('['));
-        assert!(!unknown.format_with_track().contains('░'));
 
         let mut failed_status = AccountStatus::empty("test-acc".parse().expect("id"));
         failed_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
         let failed = QuotaReading::from_status(Some(&failed_status), &default_bucket, now);
-        assert_eq!(failed.meter(), None);
         assert_eq!(failed.text(), "unknown, probe failed");
-        assert!(!failed.format_with_track().contains('['));
 
         let mut reset_status = AccountStatus::empty("test-acc".parse().expect("id"));
         reset_status.windows.push(QuotaWindow {
@@ -657,7 +592,6 @@ mod tests {
             remaining_hundredths: None,
         });
         let reset = QuotaReading::from_status(Some(&reset_status), &default_bucket, now);
-        assert_eq!(reset.meter(), None);
         assert_eq!(reset.text(), "reset expected (unverified)");
 
         let mut measured_status = AccountStatus::empty("test-acc".parse().expect("id"));
@@ -670,34 +604,19 @@ mod tests {
             remaining_hundredths: None,
         });
         let measured = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
-        assert_eq!(measured.meter().as_deref(), Some("[###..]"));
-        assert_eq!(measured.format_with_track(), "[###..] 62% left");
+        assert_eq!(measured.text(), "62% left");
 
         measured_status.last_probed_at = Some(now - TimeDelta::minutes(18));
         let stale = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
-        assert_eq!(stale.meter().as_deref(), Some("[###..]"));
-        assert_eq!(
-            stale.format_with_track(),
-            "[###..] ~62% left, checked 18m ago"
-        );
+        assert_eq!(stale.text(), "~62% left, checked 18m ago");
 
         measured_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
         let failed_cached = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
-        assert_eq!(failed_cached.meter().as_deref(), Some("[###..]"));
-        assert_eq!(
-            failed_cached.format_with_track(),
-            "[###..] 62% left (stale), probe failed"
-        );
+        assert_eq!(failed_cached.text(), "62% left (stale), probe failed");
     }
 
     #[test]
-    fn quota_track_floors_filled_cells_and_health_labels_cover_all_states() {
-        assert_eq!(quota_track(0), "[.....]");
-        assert_eq!(quota_track(19), "[.....]");
-        assert_eq!(quota_track(20), "[#....]");
-        assert_eq!(quota_track(62), "[###..]");
-        assert_eq!(quota_track(99), "[####.]");
-        assert_eq!(quota_track(100), "[#####]");
+    fn health_labels_cover_all_states() {
 
         assert_eq!(health_label(AccountHealth::Ready), "Ready");
         assert_eq!(health_label(AccountHealth::Partial), "Partial");

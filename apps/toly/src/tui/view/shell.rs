@@ -14,18 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// Minimum terminal width (`80`) for the Compact tier.
-pub(in crate::tui) const COMPACT_MIN_WIDTH: u16 = 80;
-/// Minimum terminal height (`24`) for the Compact tier.
-pub(in crate::tui) const COMPACT_MIN_HEIGHT: u16 = 24;
-/// Minimum terminal width (`120`) for the Laptop tier.
-pub(in crate::tui) const LAPTOP_MIN_WIDTH: u16 = 120;
-/// Minimum terminal height (`30`) for the Laptop tier.
-pub(in crate::tui) const LAPTOP_MIN_HEIGHT: u16 = 30;
-/// Minimum terminal width (`160`) for the `FullScreen` tier.
-pub(in crate::tui) const FULL_SCREEN_MIN_WIDTH: u16 = 160;
-/// Minimum terminal height (`50`) for the `FullScreen` tier.
-pub(in crate::tui) const FULL_SCREEN_MIN_HEIGHT: u16 = 50;
 /// Minimum terminal width (`100`) for continuous two-column body tracks.
 pub(in crate::tui) const TWO_TRACK_MIN_WIDTH: u16 = 100;
 /// Empty columns kept on both left and right edges of the surface.
@@ -40,38 +28,6 @@ const HEADER_ROWS: u16 = 1;
 const HINT_SEPARATOR: &str = "  ";
 /// Spacing width between adjacent footer hints.
 const HINT_SEPARATOR_WIDTH: usize = 2;
-
-/// Responsive layout tier selected from terminal dimensions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::tui) enum ShellTier {
-    /// Minimum and narrow/short terminals (`>= 80x24`). Single scrolling column.
-    Compact,
-    /// Mid-size terminals (`>= 120x30`). Two unequal tracks (`floor(40%)` / rest) + 4-cell gutter.
-    Laptop,
-    /// Large terminals (`>= 160x50`). Uncapped proportional tracks + full comparison/detail.
-    FullScreen,
-}
-
-impl ShellTier {
-    /// Returns the largest tier for which both width and height qualify, or `None` below `80x24`.
-    pub(in crate::tui) const fn for_area(area: Rect) -> Option<Self> {
-        if area.width < COMPACT_MIN_WIDTH || area.height < COMPACT_MIN_HEIGHT {
-            return None;
-        }
-        if area.width >= FULL_SCREEN_MIN_WIDTH && area.height >= FULL_SCREEN_MIN_HEIGHT {
-            return Some(Self::FullScreen);
-        }
-        if area.width >= LAPTOP_MIN_WIDTH && area.height >= LAPTOP_MIN_HEIGHT {
-            return Some(Self::Laptop);
-        }
-        Some(Self::Compact)
-    }
-
-    /// Whether side-by-side tracks are supported in this tier.
-    pub(in crate::tui) const fn supports_tracks(self) -> bool {
-        !matches!(self, Self::Compact)
-    }
-}
 
 /// Relative ordering of the two unequal body tracks on `Laptop` and `FullScreen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,14 +95,10 @@ pub(in crate::tui) struct SpanningBands {
     pub(in crate::tui) bottom_rows: u16,
 }
 
-/// Controls whether hints attach after short content or pin to the bottom row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Controls footer pinning and overflow tracking for a responsive shell frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) enum FooterBehavior {
-    /// Legacy/unmigrated screens: pin footer at bottom (`height - 1`) with 3-row band.
-    #[default]
-    PinnedLegacyBand,
-    /// Section 5 vertical rhythm: attaches hints below short content on wider tiers,
-    /// or pins hints to the last row on overflow / compact.
+    /// Pins hints to the last row and reports whether `content_rows` overflows the body height.
     Responsive { content_rows: u16 },
 }
 
@@ -163,16 +115,6 @@ pub(in crate::tui) struct ResponsiveShellSpec<'a> {
     pub(in crate::tui) tracks: BodyTracks,
     pub(in crate::tui) bands: SpanningBands,
     pub(in crate::tui) footer: FooterBehavior,
-}
-
-/// Whether a screen allows a passive read-only preview beside its list at `>= 120x30`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::tui) enum ShellSplit {
-    /// Always use one reading column (e.g., Launch).
-    #[default]
-    SingleColumn,
-    /// Split into `64` list + `4` gutter + remaining preview when `area >= 120x30`.
-    PassivePreview,
 }
 
 /// Single status or issue line drawn on row `height - 2`.
@@ -208,23 +150,9 @@ impl Default for ShellHints<'_> {
     }
 }
 
-/// Inputs to draw one frame of the common shell.
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub(in crate::tui) struct ShellSpec<'a> {
-    pub(in crate::tui) title: &'a str,
-    pub(in crate::tui) title_right: Option<&'a str>,
-    pub(in crate::tui) context: &'a str,
-    pub(in crate::tui) selected_action: Option<&'a str>,
-    pub(in crate::tui) hints: ShellHints<'a>,
-    pub(in crate::tui) status: Option<ShellStatus<'a>>,
-    pub(in crate::tui) split: ShellSplit,
-}
-
-/// Layout regions returned by [`render_shell`] or [`ShellLayout::compute`].
+/// Layout regions returned by [`render_responsive_shell`] or [`ShellLayout::compute_responsive`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) struct ShellRegions {
-    pub(in crate::tui) tier: ShellTier,
     pub(in crate::tui) surface: Rect,
     pub(in crate::tui) title: Rect,
     pub(in crate::tui) context: Rect,
@@ -240,20 +168,6 @@ pub(in crate::tui) struct ShellRegions {
     pub(in crate::tui) overflow: bool,
 }
 
-impl ShellRegions {
-    /// Whether the wide passive split (`>= 120x30`) is active.
-    #[allow(dead_code)]
-    pub(in crate::tui) const fn has_split(&self) -> bool {
-        self.preview.is_some()
-    }
-
-    /// Passive preview never owns keyboard focus or a selection stop.
-    #[allow(clippy::unused_self)]
-    pub(in crate::tui) const fn preview_has_focus(&self) -> bool {
-        false
-    }
-}
-
 struct VerticalBand {
     body: Rect,
     status: Rect,
@@ -266,46 +180,24 @@ fn compute_vertical_band(
     surface: Rect,
     inner_x: u16,
     inner_w: u16,
-    _tier: ShellTier,
     footer_behavior: FooterBehavior,
     has_status: bool,
 ) -> VerticalBand {
     let inner_rect = Rect::new(inner_x, surface.y, inner_w, surface.height);
-
-    match footer_behavior {
-        FooterBehavior::PinnedLegacyBand => {
-            let [_, body, status, _, footer] = Layout::vertical([
-                Constraint::Length(HEADER_ROWS),
-                Constraint::Fill(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(inner_rect);
-            VerticalBand {
-                body,
-                status,
-                footer,
-                footer_attached: false,
-                overflow: false,
-            }
-        }
-        FooterBehavior::Responsive { content_rows } => {
-            let [_, body, status, footer] = Layout::vertical([
-                Constraint::Length(HEADER_ROWS),
-                Constraint::Fill(1),
-                Constraint::Length(u16::from(has_status)),
-                Constraint::Length(1),
-            ])
-            .areas(inner_rect);
-            VerticalBand {
-                body,
-                status,
-                footer,
-                footer_attached: false,
-                overflow: content_rows > body.height,
-            }
-        }
+    let FooterBehavior::Responsive { content_rows } = footer_behavior;
+    let [_, body, status, footer] = Layout::vertical([
+        Constraint::Length(HEADER_ROWS),
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(has_status)),
+        Constraint::Length(1),
+    ])
+    .areas(inner_rect);
+    VerticalBand {
+        body,
+        status,
+        footer,
+        footer_attached: false,
+        overflow: content_rows > body.height,
     }
 }
 
@@ -393,27 +285,6 @@ fn compute_body_regions(
 pub(in crate::tui) struct ShellLayout;
 
 impl ShellLayout {
-    /// Computes shell regions for `area` using legacy compatibility inputs, returning `None` below `80x24`.
-    pub(in crate::tui) fn compute(area: Rect, split: ShellSplit) -> Option<ShellRegions> {
-        let tracks = match split {
-            ShellSplit::SingleColumn => BodyTracks::SingleColumn,
-            ShellSplit::PassivePreview => BodyTracks::TwoTracks(TrackOrder::WiderFirst),
-        };
-        if !fits_minimum(area) {
-            return None;
-        }
-        let tier = ShellTier::for_area(area)?;
-        Some(Self::compute_with_track_rule(
-            area,
-            tier,
-            tier.supports_tracks(),
-            tracks,
-            SpanningBands::default(),
-            FooterBehavior::PinnedLegacyBand,
-            false,
-        ))
-    }
-
     /// Computes responsive shell regions with continuous two-track activation (`width >= 100`),
     /// spanning bands, and always-pinned footer behavior, returning `None` below `80x24`.
     pub(in crate::tui) fn compute_responsive(
@@ -426,28 +297,7 @@ impl ShellLayout {
         if !fits_minimum(area) {
             return None;
         }
-        let tier = ShellTier::for_area(area)?;
         let allow_two_tracks = area.width >= TWO_TRACK_MIN_WIDTH;
-        Some(Self::compute_with_track_rule(
-            area,
-            tier,
-            allow_two_tracks,
-            body_tracks,
-            bands,
-            footer_behavior,
-            has_status,
-        ))
-    }
-
-    fn compute_with_track_rule(
-        area: Rect,
-        tier: ShellTier,
-        allow_two_tracks: bool,
-        body_tracks: BodyTracks,
-        bands: SpanningBands,
-        footer_behavior: FooterBehavior,
-        has_status: bool,
-    ) -> ShellRegions {
         let surface = area;
         let [_, inner_h, _] = Layout::horizontal([
             Constraint::Length(SIDE_INSET),
@@ -462,14 +312,12 @@ impl ShellLayout {
             surface,
             inner_h.x,
             inner_h.width,
-            tier,
             footer_behavior,
             has_status,
         );
         let partitioned = compute_body_regions(vertical.body, allow_two_tracks, body_tracks, bands);
 
-        ShellRegions {
-            tier,
+        Some(ShellRegions {
             surface,
             title,
             context,
@@ -483,7 +331,7 @@ impl ShellLayout {
             footer: vertical.footer,
             footer_attached: vertical.footer_attached,
             overflow: vertical.overflow,
-        }
+        })
     }
 }
 
@@ -655,37 +503,6 @@ pub(in crate::tui) fn render_responsive_shell(
     Some(regions)
 }
 
-/// Paints the terminal shell chrome (optional status row and footer hints)
-/// and returns the resulting layout regions, or `None` when the viewport is below `80x24`.
-pub(in crate::tui) fn render_shell(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    spec: &ShellSpec<'_>,
-    theme: &Theme,
-) -> Option<ShellRegions> {
-    if !render_backdrop(frame, theme) {
-        return None;
-    }
-    let regions = ShellLayout::compute(area, spec.split)?;
-
-    if let Some(status) = spec.status {
-        let text = fit_cells(status.text, usize::from(regions.status.width));
-        frame.render_widget(
-            Paragraph::new(Line::styled(text, theme.role(status.role))),
-            regions.status,
-        );
-    }
-    render_shell_footer_line(
-        frame,
-        regions.footer,
-        spec.selected_action,
-        &spec.hints,
-        project_context(),
-        theme,
-    );
-    Some(regions)
-}
-
 /// Project directory and current branch, cached for the dashboard lifetime.
 fn project_context() -> Option<&'static str> {
     static CONTEXT: OnceLock<Option<String>> = OnceLock::new();
@@ -790,42 +607,6 @@ fn render_shell_footer_line(
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-/// Renders read-only passive preview lines into `preview` without any focus marker.
-#[allow(dead_code)]
-pub(in crate::tui) fn render_passive_preview(
-    frame: &mut Frame<'_>,
-    preview: Rect,
-    heading: Option<&str>,
-    lines: &[Line<'static>],
-    theme: &Theme,
-) {
-    let max_w = usize::from(preview.width);
-    let max_h = usize::from(preview.height);
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(max_h);
-    if let Some(title) = heading
-        && out.len() < max_h
-    {
-        out.push(Line::styled(
-            fit_cells(title, max_w),
-            theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
-        ));
-    }
-    for line in lines {
-        if out.len() >= max_h {
-            break;
-        }
-        let plain: String = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
-        let sanitized = plain.strip_prefix("> ").map_or(plain.as_str(), |rest| rest);
-        let trimmed = fit_cells(sanitized, max_w);
-        out.push(Line::styled(trimmed, theme.role(ThemeRole::Supporting)));
-    }
-    frame.render_widget(Paragraph::new(out), preview);
 }
 
 /// Renders styled lines into `area`, clipping each line to `area.width` display cells

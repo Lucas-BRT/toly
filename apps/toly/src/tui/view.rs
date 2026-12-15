@@ -9,12 +9,10 @@ mod text;
 
 #[allow(unused_imports)]
 pub(super) use shell::{
-    BodyTracks, BudgetedHint, COMPACT_MIN_HEIGHT, COMPACT_MIN_WIDTH, FULL_SCREEN_MIN_HEIGHT,
-    FULL_SCREEN_MIN_WIDTH, FooterBehavior, LAPTOP_MIN_HEIGHT, LAPTOP_MIN_WIDTH,
-    ResponsiveShellSpec, SIDE_INSET, ShellHints, ShellLayout, ShellRegions, ShellSpec, ShellSplit,
-    ShellStatus, ShellTier, SpanningBands, TRACK_GUTTER_WIDTH, TWO_TRACK_MIN_WIDTH, TrackOrder,
-    TrackPair, budget_footer_hints, render_clipped_lines, render_passive_preview,
-    render_passive_track, render_responsive_shell, render_shell,
+    BodyTracks, BudgetedHint, FooterBehavior, ResponsiveShellSpec, SIDE_INSET, ShellHints,
+    ShellLayout, ShellRegions, ShellStatus, SpanningBands, TRACK_GUTTER_WIDTH, TWO_TRACK_MIN_WIDTH,
+    TrackOrder, TrackPair, budget_footer_hints, render_clipped_lines, render_passive_track,
+    render_responsive_shell,
 };
 #[allow(unused_imports)]
 pub(super) use text::{

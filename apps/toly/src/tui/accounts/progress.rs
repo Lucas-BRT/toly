@@ -3,12 +3,12 @@
 use super::modes::provider_short_name;
 use super::view::{AccountsFrame, fit_with_pad, format_age_short, render_scrollable_lines};
 use super::{AccountsData, AccountsEffect, AccountsState};
-use crate::tui::quota::{quota_track, span, summarize_buckets};
+use crate::tui::quota::{span, summarize_buckets};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
     TWO_TRACK_MIN_WIDTH, UNSELECTED_PREFIX, action_line, fit_cells, fits_minimum, group_gap,
-    plain_account_error, render_responsive_shell,
+    plain_account_error, render_responsive_shell, thin_meter_segments,
 };
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
@@ -29,6 +29,8 @@ const STATUS_WIDTH: usize = 10;
 const AGE_WIDTH: usize = 14;
 /// Lines scrolled per PageUp/PageDown in progress view.
 const PROGRESS_PAGE_STEP: usize = 6;
+/// Compact 5-cell meter width shown beside retained readings on wide progress rows.
+const PROGRESS_METER_WIDTH: usize = 5;
 
 fn has_probe_failures(data: AccountsData<'_>) -> bool {
     data.accounts.iter().any(|account| {
@@ -54,7 +56,8 @@ fn last_readable_reading(
             None => win.window_name.as_str(),
         };
         return Some(if with_track {
-            format!("{label} {} {pct} left", quota_track(pct.value()))
+            let (filled, empty) = thin_meter_segments(pct.value(), PROGRESS_METER_WIDTH);
+            format!("{label} {filled}{empty} {pct} left")
         } else {
             format!("{label} {pct} left")
         });
