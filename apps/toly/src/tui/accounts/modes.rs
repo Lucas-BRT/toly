@@ -43,13 +43,31 @@ impl AccountState {
         match self {
             Self::Disabled => "Disabled",
             Self::AuthRequired => "Login required",
-            Self::ProbeError => "Error",
+            Self::ProbeError => "Probe error",
             Self::Cooling(_) => "Cooldown",
             Self::Exhausted => "Exhausted",
             Self::Partial => "Partial",
             Self::Unknown => "Unknown",
             Self::Ready => "Ready",
         }
+    }
+
+    /// Single-glyph state indicator matching the prototype (`●`, `◐`, `◷`, `○`, `!`, `×`, `–`).
+    pub(in crate::tui::accounts) const fn mark(self) -> &'static str {
+        match self {
+            Self::Ready => "●",
+            Self::Partial => "◐",
+            Self::Cooling(_) => "◷",
+            Self::Exhausted | Self::Unknown => "○",
+            Self::AuthRequired => "!",
+            Self::ProbeError => "×",
+            Self::Disabled => "–",
+        }
+    }
+
+    /// Marked state text (`● Ready`, `◐ Partial`, `◷ Cooldown`, etc.).
+    pub(in crate::tui::accounts) fn marked_label(self) -> String {
+        format!("{} {}", self.mark(), self.label())
     }
 }
 
@@ -64,7 +82,7 @@ pub(in crate::tui::accounts) const fn provider_short_name(provider: ProviderKind
     }
 }
 
-/// Human-readable agent name for detail headers and descriptions.
+/// Human-readable agent name for table columns and detail headers.
 pub(in crate::tui::accounts) const fn provider_display_name(
     provider: ProviderKind,
 ) -> &'static str {
@@ -72,7 +90,7 @@ pub(in crate::tui::accounts) const fn provider_display_name(
         ProviderKind::Agy => "Antigravity",
         ProviderKind::Claude => "Claude Code",
         ProviderKind::Codex => "Codex",
-        ProviderKind::Copilot => "GitHub Copilot",
+        ProviderKind::Copilot => "Copilot",
         ProviderKind::Opencode => "OpenCode",
     }
 }

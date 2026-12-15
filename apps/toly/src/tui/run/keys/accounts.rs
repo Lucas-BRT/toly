@@ -1,7 +1,6 @@
 //! Input routing and effect adapter for the Accounts screens.
 
 use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
-use crate::run::routing::RunRequest;
 use crate::tui::accounts::{AccountsData, AccountsEffect};
 use crate::tui::home::OptionsStart;
 use crate::tui::run::screen::{
@@ -10,7 +9,7 @@ use crate::tui::run::screen::{
 };
 use crate::tui::run::{Interface, sessions_cache_key};
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::{AccountConfig, AccountId, ResumeMode};
+use toly_core::{AccountConfig, AccountId};
 
 /// Local key binding descriptions owned by Accounts.
 const BINDINGS: &[ActionHint] = &[
@@ -58,6 +57,14 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
             ActionHint::new("Esc", "Cancel"),
         ];
     }
+    if interface.accounts.in_detail() {
+        return ordered_browse_hints(
+            ActionHint::new("Enter", interface.accounts.detail_selected_verb_hint()),
+            &[ActionHint::new("Tab", "Section")],
+            !interface.visits.is_at_root(),
+            true,
+        );
+    }
     ordered_browse_hints(
         ActionHint::new("Enter", "Details"),
         &[ActionHint::new("f", "Filters"), ActionHint::new("a", "Add")],
@@ -97,7 +104,6 @@ pub(super) fn handle_key(
         | AccountsEffect::Run(id)
         | AccountsEffect::OpenTelemetry(id)
         | AccountsEffect::Options(id)
-        | AccountsEffect::ResumeLast(id)
         | AccountsEffect::OpenSessions(id) => {
             interface.accounts_selected = Some(id.clone());
         }
@@ -133,18 +139,6 @@ pub(super) fn on_effect(
         }
         AccountsEffect::Login(account) => Step::Login(account),
         AccountsEffect::Run(id) => run_on(id, accounts),
-        AccountsEffect::ResumeLast(id) => {
-            let mut request = RunRequest::on_account(id.clone());
-            request.resume = Some(ResumeMode::Last);
-            let asked = accounts
-                .iter()
-                .find(|account| account.id == id)
-                .map_or_else(
-                    || id.to_string(),
-                    |account| format!("{} ({id})", account.provider),
-                );
-            Step::Launch(Box::new((asked, request)))
-        }
         AccountsEffect::OpenSessions(id) => {
             let provider = accounts
                 .iter()

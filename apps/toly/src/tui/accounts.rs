@@ -22,7 +22,7 @@ use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKi
 
 pub(crate) use add::AddPreview;
 pub(in crate::tui) use add::Addition;
-pub(in crate::tui) use detail::{DetailSubview, DetailTab};
+pub(in crate::tui) use detail::{DetailColumn, DetailTab};
 pub(in crate::tui) use edit::AccountChange;
 pub(in crate::tui) use list::{FiltersDraft, ListAction};
 pub(in crate::tui) use modes::{AccountState, FilterMode, SortMode};
@@ -65,8 +65,6 @@ pub(in crate::tui) enum AccountsEffect {
     OpenTelemetry(AccountId),
     /// Open run options pre-selected to `AccountId`.
     Options(AccountId),
-    /// Continue the most recent session on `AccountId` in the current folder.
-    ResumeLast(AccountId),
     /// Open the sessions browser scoped to `AccountId`.
     OpenSessions(AccountId),
 }
@@ -115,15 +113,15 @@ pub(in crate::tui) struct AccountsState {
     filters: Option<FiltersDraft>,
     /// The account whose detail is open.
     detail: Option<AccountId>,
-    /// Focused row inside Account Detail.
-    detail_cursor: usize,
-    /// Active read-only subview inside Account Detail (`Quota`, `Models`, `Profile`, `Stats`).
-    detail_subview: Option<DetailSubview>,
-    /// Focused row inside a detail subview (e.g. `Open in Usage` inside `Stats`).
-    subview_cursor: usize,
-    /// Vertical scroll offset inside a detail subview.
+    /// Active column inside Account Detail (`Left` tab/pane vs `Actions`).
+    detail_column: DetailColumn,
+    /// Focused item inside the left column of Account Detail (`0` = tab bar, `1+` = pane action).
+    detail_left_cursor: usize,
+    /// Focused action index inside `Account actions` (`0..7`).
+    detail_actions_cursor: usize,
+    /// Vertical scroll offset inside a detail tab pane (e.g., long Models catalog).
     subview_scroll: usize,
-    /// Maximum scroll offset observed in the last rendered detail subview.
+    /// Maximum scroll offset observed in the last rendered detail pane.
     last_subview_max_scroll: Cell<usize>,
     /// The progress of a probe covers the screen.
     progress: bool,
@@ -164,6 +162,16 @@ impl AccountsState {
         self.show_telemetry
     }
 
+    /// Whether Account detail is currently open.
+    pub(in crate::tui) const fn in_detail(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    /// Currently active tab in Account detail.
+    pub(in crate::tui) const fn active_detail_tab(&self) -> DetailTab {
+        self.detail_tab
+    }
+
     /// Opens the list, or the detail of `account` when one is named.
     pub(in crate::tui) fn open(&mut self, account: Option<AccountId>) {
         self.progress = false;
@@ -182,9 +190,9 @@ impl AccountsState {
             self.open_detail(account);
         } else {
             self.detail = None;
-            self.detail_cursor = 0;
-            self.detail_subview = None;
-            self.subview_cursor = 0;
+            self.detail_column = DetailColumn::Left;
+            self.detail_left_cursor = 0;
+            self.detail_actions_cursor = 0;
             self.subview_scroll = 0;
             self.last_account = None;
             *self.pinned_selected.borrow_mut() = None;
@@ -198,9 +206,9 @@ impl AccountsState {
         self.list_action = None;
         self.detail = Some(account);
         self.detail_tab = DetailTab::Quota;
-        self.detail_cursor = 0;
-        self.detail_subview = None;
-        self.subview_cursor = 0;
+        self.detail_column = DetailColumn::Left;
+        self.detail_left_cursor = 0;
+        self.detail_actions_cursor = 0;
         self.subview_scroll = 0;
         self.quota_page = 0;
         self.show_models = false;
@@ -280,7 +288,7 @@ impl AccountsState {
             return AccountsEffect::Quit;
         }
         if self.detail.is_some() {
-            return self.handle_open_detail_key(code, data);
+            return self.handle_open_detail_key(code, modifiers, data);
         }
         self.handle_list_key(code, data)
     }

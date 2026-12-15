@@ -1,6 +1,6 @@
 //! Top-level render dispatch, Help view, and shared column helpers for Accounts screens.
 
-use super::{AccountState, AccountsData, AccountsState};
+use super::{AccountsData, AccountsState};
 use crate::tui::quota::span;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
@@ -31,16 +31,15 @@ const LIST_HERE_KEYS: &[(&str, &str)] = &[
     ("s / p", "Cycle sort order / provider filter"),
 ];
 
-/// Local shortcuts shown under "Here" when viewing Account Detail or a subview.
+/// Local shortcuts shown under "Here" when viewing Account Detail.
 const DETAIL_HERE_KEYS: &[(&str, &str)] = &[
-    (
-        "Enter",
-        "Open selected row (Quota, Sessions, Profile, Stats, Models)",
-    ),
+    ("Tab / Shift-Tab", "Cycle detail tabs (Quota, Sessions, Profile, Stats, Models)"),
+    ("Left / Right", "Move between quota/tabs and Account actions"),
+    ("Enter", "Open tab or run selected action"),
     ("o", "Run with options for this account"),
     ("e", "Edit account ID, label, and priority"),
     ("l", "Log in to this account"),
-    ("d / Space", "Enable or disable account in routing"),
+    ("d / Space", "Pause or enable account in routing"),
     ("x", "Remove or purge account"),
     ("r", "Probe accounts"),
     ("T", "Open Usage focused on this account"),
@@ -120,12 +119,8 @@ impl AccountsFrame<'_> {
                 PROGRESS_HERE_KEYS,
             )
         } else if let Some(account) = detail {
-            let sub = self
-                .state
-                .detail_subview_title()
-                .map_or_else(String::new, |name| format!(" / {name}"));
             (
-                format!("Toly / Accounts / {}{sub} / Help", account.id),
+                format!("Toly / Accounts / {} / Help", account.id),
                 "Account shortcuts",
                 DETAIL_HERE_KEYS,
             )
@@ -240,7 +235,79 @@ impl Drop for TestUtcOffsetGuard {
     }
 }
 
+/// Formats `resets_at` concisely for prototype table columns (`12:03`, `Tue 00:12`, or `Jan 25`).
+pub(super) fn format_prototype_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    if resets_at <= now {
+        return "Reset expected".to_owned();
+    }
+    #[cfg(test)]
+    if let Some(secs) = TEST_UTC_OFFSET_SECS.with(std::cell::Cell::get)
+        && let Some(tz) = FixedOffset::east_opt(secs)
+    {
+        return format_prototype_reset_in_tz(resets_at, now, &tz);
+    }
+    let _ = FixedOffset::east_opt(0);
+    format_prototype_reset_in_tz(resets_at, now, &Local)
+}
+
+fn format_prototype_reset_in_tz<Tz: chrono::TimeZone>(
+    resets_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let local_reset = resets_at.with_timezone(tz);
+    let local_now = now.with_timezone(tz);
+    let days_away = (local_reset.date_naive() - local_now.date_naive()).num_days();
+    if days_away == 0 {
+        local_reset.format("%H:%M").to_string()
+    } else if days_away < 7 {
+        local_reset.format("%a %H:%M").to_string()
+    } else {
+        local_reset.format("%b %-d").to_string()
+    }
+}
+
+/// Renders an eighth-block horizontal meter (`█████▊────`) matching the prototype's `drawMeter`.
+pub(super) fn meter_spans(
+    width: usize,
+    pct: u8,
+    fill_role: ThemeRole,
+    selected: bool,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    const EIGHTHS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    let clamped = usize::from(pct.min(100));
+    let total_eighths = (clamped * width * 8 + 50) / 100;
+    let full = (total_eighths / 8).min(width);
+    let rem = total_eighths % 8;
+    let mut filled = "█".repeat(full);
+    let mut filled_cells = full;
+    if rem > 0 && filled_cells < width {
+        filled.push_str(EIGHTHS[rem]);
+        filled_cells += 1;
+    }
+    let empty = "─".repeat(width.saturating_sub(filled_cells));
+    if selected {
+        return vec![Span::styled(
+            format!("{filled}{empty}"),
+            theme.role(ThemeRole::Selection),
+        )];
+    }
+    let mut spans = Vec::new();
+    if !filled.is_empty() {
+        spans.push(Span::styled(filled, theme.role(fill_role)));
+    }
+    if !empty.is_empty() {
+        spans.push(Span::styled(empty, theme.role(ThemeRole::Supporting)));
+    }
+    spans
+}
+
 /// Formats `resets_at` as a local wall-clock time (`Today HH:MM`, `Fri 12:00`, or `Jan 25 12:00`).
+#[allow(dead_code)]
 pub(super) fn format_local_reset(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     if resets_at <= now {
         return "Reset expected".to_owned();
@@ -300,45 +367,6 @@ pub(super) fn fit_with_pad(text: &str, width: usize) -> String {
     } else {
         format!("{fitted}{}", " ".repeat(pad))
     }
-}
-
-/// Formats exact per-state account counts without rounding or hiding any category.
-pub(super) fn account_counts_summary(data: AccountsData<'_>) -> String {
-    if data.accounts.is_empty() {
-        return String::new();
-    }
-    let (mut ready, mut partial, mut unknown) = (0usize, 0usize, 0usize);
-    let (mut unavailable, mut failed, mut disabled) = (0usize, 0usize, 0usize);
-    for account in data.accounts {
-        match data.state_of(account) {
-            AccountState::Ready => ready += 1,
-            AccountState::Unknown => unknown += 1,
-            AccountState::Partial => partial += 1,
-            AccountState::Cooling(_) | AccountState::Exhausted => unavailable += 1,
-            AccountState::AuthRequired | AccountState::ProbeError => failed += 1,
-            AccountState::Disabled => disabled += 1,
-        }
-    }
-    let mut parts = Vec::new();
-    if ready > 0 {
-        parts.push(format!("{ready} ready"));
-    }
-    if partial > 0 {
-        parts.push(format!("{partial} partial"));
-    }
-    if unknown > 0 {
-        parts.push(format!("{unknown} unknown"));
-    }
-    if unavailable > 0 {
-        parts.push(format!("{unavailable} unavailable"));
-    }
-    if failed > 0 {
-        parts.push(format!("{failed} failed"));
-    }
-    if disabled > 0 {
-        parts.push(format!("{disabled} off"));
-    }
-    parts.join(", ")
 }
 
 /// Windows `lines` to `height` keeping `focus_line` inside the viewport.

@@ -329,12 +329,7 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
         role: toly_core::MetricRole::Cap { reached: false },
     });
     let screen = world.screen(&AccountsState::default(), None);
-    for text in [
-        "47% left",
-        "claude:unknown(1h30m)",
-        "budget:$12.50",
-        "cap:18.50/25.00",
-    ] {
+    for text in ["47%", "Claude+GPT", "$12.50", "cap:18.50"] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
     assert_eq!(
@@ -434,10 +429,8 @@ fn keys_enable_disable_log_in_and_probe() {
     world.accounts[1].enabled = false;
     state.open(Some(alpha.clone()));
     assert!(world.screen(&state, None).contains("Enable account"));
-    // Move down to "Run on alpha" (Quota, Sessions, Profile, Stats, Run).
-    for _ in 0..4 {
-        world.press(&mut state, KeyCode::Down);
-    }
+    // Move right to "Account actions" row 0 ("Run on alpha").
+    world.press(&mut state, KeyCode::Right);
     // A disabled account cannot be run on.
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
@@ -457,9 +450,7 @@ fn keys_enable_disable_log_in_and_probe() {
     );
     world.accounts[1].enabled = true;
     state.open(Some(alpha.clone()));
-    for _ in 0..4 {
-        world.press(&mut state, KeyCode::Down);
-    }
+    world.press(&mut state, KeyCode::Right);
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
         AccountsEffect::Run(alpha)
@@ -551,7 +542,7 @@ fn paging_a_crowded_detail_skips_no_line() {
     let mut pages = Vec::new();
     for _ in 0..WINDOWS {
         let screen = world.screen(&state, None);
-        seen.extend((0..WINDOWS).filter(|i| screen.contains(&format!("week bucket-{i:02}"))));
+        seen.extend((0..WINDOWS).filter(|i| screen.contains(&format!("Bucket-{i:02} week"))));
         pages.push(screen);
         world.press(&mut state, KeyCode::PageDown);
     }
@@ -1518,27 +1509,30 @@ fn account_actions_preserve_scope() {
 
     for viewport in Viewport::TARGETS {
         let frame = render_accounts_frame(&state, &accounts, &statuses, now, None, viewport);
+        let mut expected = vec![
+            "claude-work Claude Code",
+            "Quota",
+            "Sessions",
+            "Profile",
+            "Stats",
+            "Quota windows",
+            "Account actions",
+            "Run on claude-work",
+            "Run with options",
+            "Probe quota",
+            "Log in",
+            "Edit account",
+            "Pause account",
+        ];
+        if viewport != Viewport::MINIMUM {
+            expected.push("Remove account");
+        }
         assert_responsive_invariants(
             &frame,
             ColorCapability::Monochrome,
             &["Enter Open", "Esc Back", "Tab Section", "/ Menu", "? Help"],
             SELECTION_MARKER,
-            &[
-                "claude-work Claude Code",
-                "Quota",
-                "Sessions",
-                "Profile",
-                "Stats",
-                "Quota windows",
-                "Account actions",
-                "Run on claude-work",
-                "Run with options",
-                "Probe quota",
-                "Log in",
-                "Edit account",
-                "Pause account",
-                "Remove account",
-            ],
+            &expected,
         );
     }
 
@@ -1556,7 +1550,7 @@ fn account_actions_preserve_scope() {
     );
     assert_eq!(
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data),
-        AccountsEffect::None
+        AccountsEffect::MeasureProfile("claude-work".parse().expect("id"))
     );
     let profile_frame =
         render_accounts_frame(&state, &accounts, &statuses, now, None, Viewport::LAPTOP);
@@ -1780,7 +1774,30 @@ fn wide_passive_preview_has_no_focus_and_missing_detail_returns_to_list() {
     wide.assert_monochrome();
     wide.assert_unique_marker(SELECTION_MARKER);
     let wide_text = wide.single_spaced_text();
-    assert!(wide_text.contains("turns 14"), "{wide_text}");
+    assert!(wide_text.contains("Quota left"), "{wide_text}");
+
+    // Account detail's Stats tab renders telemetry (turns 14) for claude-backup.
+    state.open(Some(fixture.accounts()[2].id.clone()));
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, data);
+    }
+    let stats_detail = crate::tui::testing::RenderedFrame::draw(Viewport::WIDE, |frame| {
+        AccountsFrame {
+            state: &state,
+            data,
+            theme: &theme,
+            probed: None,
+            profile: &profile,
+            status: None,
+            telemetry: Some(&telemetry),
+        }
+        .render(frame, frame.area());
+    });
+    assert!(
+        stats_detail.single_spaced_text().contains("turns 14"),
+        "{}",
+        stats_detail.text()
+    );
 
     // Missing account in Detail explains and returns to the list on Esc/Enter.
     state.open(Some("missing-id".parse().expect("id")));

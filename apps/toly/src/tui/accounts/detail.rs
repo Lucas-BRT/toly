@@ -1,23 +1,23 @@
-//! Account inspection detail, subviews (Quota, Models, Profile, Stats), and legacy form renderers.
+//! Account detail: single header line, section tabs, quota/tab pane, and actions column.
 
 use super::edit::{EditForm, Field};
+use super::list::prototype_window_label;
 use super::modes::provider_display_name;
 use super::remove::{Choice, FolderSize, RemoveForm};
-use super::view::{AccountsFrame, format_local_reset, render_scrollable_lines};
+use super::view::{AccountsFrame, format_prototype_reset, meter_spans, render_scrollable_lines};
 use super::{AccountsData, AccountsEffect, AccountsState};
-use crate::tui::quota::{
-    QuotaReading, model_scopes, model_visible, quota_track, quota_view_lines, span, window_label,
-};
+use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, model_scopes, model_visible, span, state_style};
 use crate::tui::telemetry::side_panel_lines;
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
-    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
-    ShellTier, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line, display_width, fit_cells,
-    fit_path_cells, group_gap, plain_account_error, render_backdrop, render_passive_track,
-    render_responsive_shell, stepped, wrap_cells,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellLayout,
+    ShellStatus, ShellTier, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line,
+    clip_line_cells, display_width, fit_cells, group_gap, plain_account_error,
+    render_backdrop, render_responsive_shell, wrap_cells,
 };
+use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use chrono::{DateTime, TimeDelta, Utc};
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -25,81 +25,96 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use toly_core::{AccountConfig, AccountStatus, ModelBucket, ProviderKind, WindowPeriod};
 
-/// Legacy inner tabs kept for compatibility with external references.
+/// Which column has keyboard focus on Account detail.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(dead_code)]
+pub(in crate::tui) enum DetailColumn {
+    #[default]
+    Left,
+    Actions,
+}
+
+/// Section tabs under the Account detail header.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::tui) enum DetailTab {
     #[default]
     Quota,
     Sessions,
     Profile,
     Stats,
+    Models,
 }
 
 impl DetailTab {
-    #[allow(dead_code)]
-    pub(super) const ALL: [Self; 4] = [Self::Quota, Self::Sessions, Self::Profile, Self::Stats];
-
-    #[allow(dead_code)]
-    pub(super) fn step(self, forward: bool) -> Self {
-        let at = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
-        Self::ALL[stepped(at, Self::ALL.len(), forward)]
-    }
-}
-
-/// Read-only or linked subview opened from Account Detail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::tui) enum DetailSubview {
-    Quota,
-    Models,
-    Profile,
-    Stats,
-}
-
-impl DetailSubview {
-    const fn title(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Quota => "Quota",
-            Self::Models => "Models",
-            Self::Profile => "Profile",
-            Self::Stats => "Stats",
-        }
-    }
-}
-
-/// Selectable rows on the Account Detail screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DetailRow {
-    Quota,
-    Models,
-    Sessions,
-    Profile,
-    Stats,
-    Run,
-    ContinueLast,
-    Options,
-    Login,
-    Edit,
-    ToggleEnabled,
-    Remove,
-}
-
-impl DetailRow {
-    const fn verb(self, enabled: bool) -> &'static str {
-        match self {
-            Self::Quota => "Quota",
-            Self::Models => "Models",
             Self::Sessions => "Sessions",
             Self::Profile => "Profile",
             Self::Stats => "Stats",
+            Self::Models => "Models",
+        }
+    }
+
+    fn tabs_for(account: &AccountConfig, status: Option<&AccountStatus>) -> Vec<Self> {
+        let mut tabs = vec![Self::Quota, Self::Sessions, Self::Profile, Self::Stats];
+        if has_models_catalog(account, status) {
+            tabs.push(Self::Models);
+        }
+        tabs
+    }
+}
+
+/// Action items in the Account actions column (`screens.txt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetailAction {
+    Run,
+    Options,
+    Probe,
+    Login,
+    Edit,
+    TogglePause,
+    Remove,
+}
+
+impl DetailAction {
+    const ALL: [Self; 7] = [
+        Self::Run,
+        Self::Options,
+        Self::Probe,
+        Self::Login,
+        Self::Edit,
+        Self::TogglePause,
+        Self::Remove,
+    ];
+
+    fn label(self, account: &AccountConfig) -> String {
+        match self {
+            Self::Run => format!("Run on {}", account.id),
+            Self::Options => "Run with options".to_owned(),
+            Self::Probe => "Probe quota".to_owned(),
+            Self::Login => "Log in".to_owned(),
+            Self::Edit => "Edit account".to_owned(),
+            Self::TogglePause => {
+                if account.enabled {
+                    "Pause account".to_owned()
+                } else {
+                    "Enable account".to_owned()
+                }
+            }
+            Self::Remove => "Remove account".to_owned(),
+        }
+    }
+
+    const fn verb(self, enabled: bool) -> &'static str {
+        match self {
             Self::Run => "Run",
-            Self::ContinueLast => "Continue",
             Self::Options => "Options",
+            Self::Probe => "Probe",
             Self::Login => "Log in",
             Self::Edit => "Edit",
-            Self::ToggleEnabled => {
+            Self::TogglePause => {
                 if enabled {
-                    "Disable"
+                    "Pause"
                 } else {
                     "Enable"
                 }
@@ -113,10 +128,10 @@ impl DetailRow {
 const FIELD_MARGIN: usize = 16;
 /// Bytes of one size unit in the next one.
 const BYTES_PER_STEP: u64 = 1024;
-/// Lines scrolled per PageUp/PageDown in detail subviews.
+/// Lines scrolled per PageUp/PageDown in long tab lists (e.g. Models).
 const SUBVIEW_PAGE_STEP: usize = 6;
-/// Label column width in detail rows.
-const DETAIL_LABEL_WIDTH: usize = 13;
+/// Width threshold for the wider Quota table columns.
+const WIDE_QUOTA_THRESHOLD: usize = 62;
 
 /// A folder size in the largest unit that keeps it at least 1.
 fn size_text(size: FolderSize) -> String {
@@ -172,98 +187,37 @@ fn has_models_catalog(account: &AccountConfig, status: Option<&AccountStatus>) -
         || status.is_some_and(|s| !s.model_buckets.is_empty())
 }
 
-fn detail_rows(account: &AccountConfig, status: Option<&AccountStatus>) -> Vec<DetailRow> {
-    let mut rows = vec![DetailRow::Quota];
-    if has_models_catalog(account, status) {
-        rows.push(DetailRow::Models);
+fn checked_age_line(status: Option<&AccountStatus>, now: DateTime<Utc>) -> String {
+    match status.and_then(|s| s.last_probed_at) {
+        Some(at) => {
+            let secs = now.signed_duration_since(at).max(TimeDelta::zero());
+            if secs.num_seconds() == 0 {
+                "Checked just now".to_owned()
+            } else {
+                format!("Checked {} ago", span(secs))
+            }
+        }
+        None => "No quota reading yet.".to_owned(),
     }
-    rows.extend([
-        DetailRow::Sessions,
-        DetailRow::Profile,
-        DetailRow::Stats,
-        DetailRow::Run,
-        DetailRow::ContinueLast,
-        DetailRow::Options,
-        DetailRow::Login,
-        DetailRow::Edit,
-        DetailRow::ToggleEnabled,
-        DetailRow::Remove,
-    ]);
-    rows
 }
 
-fn quota_row_summary(status: Option<&AccountStatus>, now: DateTime<Utc>) -> String {
-    let Some(st) = status else {
-        return "Quota unknown".to_owned();
-    };
-    let mut parts: Vec<String> = st
-        .windows
-        .iter()
-        .filter(|w| w.remaining.is_some() && !w.has_reset_at(now))
-        .take(2)
-        .map(|w| {
-            let pct = w.remaining.expect("checked some");
-            let label = match w.period() {
-                Some(period) => period.label(),
-                None => w.window_name.as_str(),
-            };
-            let tilde = if st.last_probe_error.is_some()
-                || w.state(st.last_probed_at, now) != toly_core::WindowState::Fresh
-            {
-                "~"
-            } else {
-                ""
-            };
-            format!("{label} {tilde}{pct} left")
-        })
-        .collect();
-    if parts.is_empty() {
-        if let Some(cd) = st.active_cooldown(&ModelBucket::default_bucket(), now) {
-            let rem = cd.remaining(now).map_or_else(String::new, span);
-            return if rem.is_empty() {
-                "Cooldown active".to_owned()
-            } else {
-                format!("Cooldown · Resets in {rem}")
-            };
-        }
-        if st.windows.iter().any(toly_core::QuotaWindow::is_unlimited) {
-            return "Unlimited".to_owned();
-        }
-        if let Some(budget) = &st.key_budget {
-            return format!("Budget ${}", budget.remaining_usd);
-        }
-        if let Some(metric) = st.metrics.first() {
-            return metric.compact_label(st.last_probe_error.is_some());
-        }
-        if st.windows.iter().any(|w| w.has_reset_at(now)) {
-            return "Reset expected · unverified".to_owned();
-        }
-        if st.last_probe_error.is_some() {
-            return "Probe failed".to_owned();
-        }
-        return "Quota unknown".to_owned();
-    }
-    if parts.len() == 1
-        && let Some(reset) = st.soonest_reset(&ModelBucket::default_bucket(), now)
-    {
-        parts.push(format!(
-            "Resets in {}",
-            span(reset.signed_duration_since(now))
-        ));
-    }
-    parts.join(" · ")
+fn rule_heading(title: &str, width: usize, theme: &crate::tui::theme::Theme) -> Line<'static> {
+    let prefix = format!("{title}  ");
+    let rule_len = width.saturating_sub(display_width(&prefix));
+    Line::from(vec![
+        Span::styled(
+            prefix,
+            theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("─".repeat(rule_len), theme.role(ThemeRole::Supporting)),
+    ])
 }
 
-fn checked_label(status: Option<&AccountStatus>, now: DateTime<Utc>) -> String {
-    status.and_then(|s| s.last_probed_at).map_or_else(
-        || "Never checked".to_owned(),
-        |at| {
-            format!(
-                "Checked {} ago",
-                span(now.signed_duration_since(at).max(TimeDelta::zero()))
-            )
-        },
-    )
+fn left_pane_action_count(tab: DetailTab) -> usize {
+    match tab {
+        DetailTab::Sessions | DetailTab::Stats => 1,
+        DetailTab::Quota | DetailTab::Profile | DetailTab::Models => 0,
+    }
 }
 
 impl AccountsFrame<'_> {
@@ -324,25 +278,19 @@ impl AccountsFrame<'_> {
         frame.render_widget(Paragraph::new(lines), regions.primary);
     }
 
-    /// Renders Account Detail or one of its inspection subviews (`Quota`, `Models`, `Profile`, `Stats`).
+    /// Renders Account detail matching the prototype: header line, tab bar, active tab pane, and actions column.
     pub(super) fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        if let Some(subview) = self.state.detail_subview {
-            match subview {
-                DetailSubview::Quota => self.render_quota_subview(frame, area, account),
-                DetailSubview::Models => self.render_models_subview(frame, area, account),
-                DetailSubview::Profile => self.render_profile_subview(frame, area, account),
-                DetailSubview::Stats => self.render_stats_subview(frame, area, account),
-            }
-            return;
-        }
-
         let status = self.data.status(account);
         let state = self.data.state_of(account);
         let status_bar = self.detail_status_bar(account, status);
+        let bands = SpanningBands {
+            top_rows: 3,
+            bottom_rows: 0,
+        };
         let Some(probe) = ShellLayout::compute_responsive(
             area,
-            BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
-            SpanningBands::default(),
+            BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            bands,
             FooterBehavior::Responsive { content_rows: 0 },
             status_bar.is_some(),
         ) else {
@@ -350,96 +298,192 @@ impl AccountsFrame<'_> {
             return;
         };
 
-        let rows = detail_rows(account, status);
-        let cursor = self.state.detail_cursor.min(rows.len().saturating_sub(1));
-        let selected_row = rows[cursor];
+        let tabs = DetailTab::tabs_for(account, status);
+        let active_tab = if tabs.contains(&self.state.detail_tab) {
+            self.state.detail_tab
+        } else {
+            DetailTab::Quota
+        };
+        let left_width = usize::from(probe.primary.width);
+        let right_width = probe
+            .tracks
+            .map_or(left_width, |tracks| usize::from(tracks.right.width));
+
+        let left_focused_action = (self.state.detail_column == DetailColumn::Left
+            && self.state.detail_left_cursor > 0)
+            .then_some(self.state.detail_left_cursor);
+        let left_lines = self.build_tab_pane_lines(
+            account,
+            status,
+            active_tab,
+            left_focused_action,
+            left_width,
+        );
+        let action_focused = (self.state.detail_column == DetailColumn::Actions)
+            .then_some(self.state.detail_actions_cursor);
+        let action_lines = self.build_actions_lines(account, action_focused, right_width);
+
+        let body_rows = if probe.tier == ShellTier::Compact {
+            left_lines.len() + 1 + action_lines.len()
+        } else {
+            left_lines.len().max(action_lines.len())
+        };
+        // +4 accounts for top_band (3) + 1 gap row computed by SpanningBands.
+        let content_rows = u16::try_from(4 + body_rows).unwrap_or(u16::MAX);
+        let selected_action = self.state.detail_selected_verb(self.data);
+
         let title = format!("Toly / Accounts / {}", account.id);
-        let context = Self::detail_context(account, status, state);
-        let width = usize::from(probe.primary.width);
-
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut selected_line = 0usize;
-
-        // Wrap full ID in body if header clipped it at narrow terminals.
-        if display_width(&title) > width {
-            for wrapped in wrap_cells(account.id.as_str(), width.saturating_sub(2)) {
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{wrapped}"),
-                    self.theme.role(ThemeRole::Ink),
-                ));
-            }
-            lines.push(group_gap());
-        }
-
-        for (idx, &row) in rows.iter().enumerate() {
-            if matches!(row, DetailRow::Run | DetailRow::Login) {
-                lines.push(group_gap());
-            }
-            let selected = idx == cursor;
-            if selected {
-                selected_line = lines.len();
-            }
-            lines.push(self.detail_row_line(account, status, row, selected, width));
-        }
-
-        let supporting = probe.preview.map(|preview| {
-            self.build_detail_supporting(account, status, usize::from(preview.width), probe.tier)
-        });
-        let right_rows = supporting
-            .as_ref()
-            .map_or(0, |(_, right_lines)| 1 + right_lines.len());
-        let content_rows = u16::try_from(lines.len().max(right_rows)).unwrap_or(u16::MAX);
-
         let spec = ResponsiveShellSpec {
             title: &title,
             title_right: None,
-            context: &context,
-            selected_action: Some(selected_row.verb(account.enabled)),
+            context: "",
+            selected_action: Some(selected_action),
             hints: ShellHints {
                 esc_label: Some("Back"),
                 menu: true,
                 help: true,
-                secondary: &[
-                    ("o", "Options"),
-                    ("e", "Edit"),
-                    ("l", "Log in"),
-                    ("r", "Probe"),
-                ],
+                secondary: &[("Tab", "Section")],
                 override_mode: None,
             },
             status: status_bar.as_ref().map(|(text, role)| ShellStatus {
                 text: text.as_str(),
                 role: *role,
             }),
-            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
-            bands: SpanningBands::default(),
+            tracks: BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            bands,
             footer: FooterBehavior::Responsive { content_rows },
         };
         let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
 
-        let visible_lines =
-            render_scrollable_lines(lines, selected_line, usize::from(regions.primary.height));
-        frame.render_widget(Paragraph::new(visible_lines), regions.primary);
+        if let Some(top) = regions.top_band {
+            let header = self.detail_header_line(account, status, state, usize::from(top.width));
+            let tab_bar = self.detail_tab_line(&tabs, active_tab, usize::from(top.width));
+            let top_lines = vec![header, group_gap(), tab_bar];
+            frame.render_widget(Paragraph::new(top_lines), top);
+        }
 
-        if let (Some(preview), Some((heading, right_lines))) = (regions.preview, supporting) {
-            render_passive_track(frame, preview, Some(heading), &right_lines, self.theme);
+        if regions.tier == ShellTier::Compact {
+            let height = usize::from(regions.primary.height);
+            let mut combined = left_lines;
+            let visible = if self.state.detail_column == DetailColumn::Left
+                && self.state.detail_left_cursor == 0
+            {
+                combined.push(group_gap());
+                combined.extend(action_lines);
+                scroll_window(
+                    combined,
+                    self.state.subview_scroll,
+                    height,
+                    &self.state.last_subview_max_scroll,
+                )
+            } else {
+                let focus_line = if self.state.detail_column == DetailColumn::Actions {
+                    let idx = combined.len() + 3 + self.state.detail_actions_cursor;
+                    combined.push(group_gap());
+                    combined.extend(action_lines);
+                    idx
+                } else {
+                    let idx = combined.len().saturating_sub(1);
+                    combined.push(group_gap());
+                    combined.extend(action_lines);
+                    idx
+                };
+                self.state
+                    .last_subview_max_scroll
+                    .set(combined.len().saturating_sub(height));
+                render_scrollable_lines(combined, focus_line, height)
+            };
+            frame.render_widget(Paragraph::new(visible), regions.primary);
+        } else {
+            let visible_left = scroll_window(
+                left_lines,
+                self.state.subview_scroll,
+                usize::from(regions.primary.height),
+                &self.state.last_subview_max_scroll,
+            );
+            frame.render_widget(Paragraph::new(visible_left), regions.primary);
+
+            if let Some(tracks) = regions.tracks {
+                let clipped_right: Vec<Line<'static>> = action_lines
+                    .iter()
+                    .take(usize::from(tracks.right.height))
+                    .map(|line| clip_line_cells(line, usize::from(tracks.right.width)))
+                    .collect();
+                frame.render_widget(Paragraph::new(clipped_right), tracks.right);
+            }
         }
     }
 
-    fn detail_context(
+    fn detail_header_line(
+        &self,
         account: &AccountConfig,
         status: Option<&AccountStatus>,
         state: super::AccountState,
-    ) -> String {
-        let mut parts = vec![provider_display_name(account.provider).to_owned()];
-        if !account.label.as_str().is_empty() && account.label.as_str() != account.id.as_str() {
-            parts.push(account.label.to_string());
+        width: usize,
+    ) -> Line<'static> {
+        let health = toly_core::AccountStatus::classify(
+            account,
+            status,
+            &ModelBucket::default_bucket(),
+            self.data.now,
+        );
+        let state_style_resolved = if matches!(state, super::AccountState::Cooling(_)) {
+            health_style(health, self.theme)
+        } else {
+            state_style(state, self.theme)
+        };
+        let left = format!(
+            "{}   {}   ",
+            account.id,
+            provider_display_name(account.provider)
+        );
+        let state_text = state.marked_label();
+        clip_line_cells(
+            &Line::from(vec![
+                Span::styled(
+                    left,
+                    self.theme
+                        .role(ThemeRole::Ink)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(state_text, state_style_resolved),
+            ]),
+            width,
+        )
+    }
+
+    fn detail_tab_line(
+        &self,
+        tabs: &[DetailTab],
+        active_tab: DetailTab,
+        width: usize,
+    ) -> Line<'static> {
+        let focus_on_tabs =
+            self.state.detail_column == DetailColumn::Left && self.state.detail_left_cursor == 0;
+        let mut spans = Vec::new();
+        for (idx, &tab) in tabs.iter().enumerate() {
+            let is_active = tab == active_tab;
+            let prefix = if is_active && focus_on_tabs {
+                SELECTION_PREFIX
+            } else {
+                UNSELECTED_PREFIX
+            };
+            let style = if is_active {
+                self.theme
+                    .role(ThemeRole::Action)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                self.theme.role(ThemeRole::Supporting)
+            };
+            if idx > 0 {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(prefix, style));
+            spans.push(Span::styled(tab.label(), style));
         }
-        parts.push(format!("Login {}", AccountStatus::login_label(status)));
-        parts.push(state.label().to_owned());
-        parts.join("  ·  ")
+        clip_line_cells(&Line::from(spans), width)
     }
 
     fn detail_status_bar(
@@ -465,7 +509,7 @@ impl AccountsFrame<'_> {
                 failure.is_authentication(),
             );
             let text = match fix {
-                Some(hint) => format!("{summary} · {hint}"),
+                Some(hint) => format!("{summary} ({hint})"),
                 None => summary,
             };
             let role = if failure.is_authentication() {
@@ -487,420 +531,196 @@ impl AccountsFrame<'_> {
         None
     }
 
-    fn detail_row_line(
+    fn build_actions_lines(
         &self,
         account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        row: DetailRow,
-        selected: bool,
+        focused: Option<usize>,
         width: usize,
-    ) -> Line<'static> {
-        let active_sessions = status.map_or(0, |s| s.sessions.count());
-        let models_count = status.map_or(0, |s| {
-            s.model_buckets
-                .keys()
-                .filter(|model| model_visible(s, model))
-                .count()
-        });
-        let turns = self
-            .telemetry
-            .and_then(|map| map.get(&account.id))
-            .map_or(0, |sum| sum.turns);
-
-        let (label, detail) = match row {
-            DetailRow::Quota => (
-                "Quota".to_owned(),
-                Some(quota_row_summary(status, self.data.now)),
-            ),
-            DetailRow::Models => (
-                "Models".to_owned(),
-                Some(if models_count == 0 {
-                    "OpenCode catalog".to_owned()
-                } else {
-                    format!("{models_count} models")
-                }),
-            ),
-            DetailRow::Sessions => (
-                "Sessions".to_owned(),
-                Some(if active_sessions > 0 {
-                    format!("Current folder · {active_sessions} active")
-                } else {
-                    "Current folder".to_owned()
-                }),
-            ),
-            DetailRow::Profile => (
-                "Profile".to_owned(),
-                Some(format!("Priority {}", account.priority)),
-            ),
-            DetailRow::Stats => (
-                "Stats".to_owned(),
-                Some(if turns > 0 {
-                    format!("{turns} turns")
-                } else {
-                    "Local session metrics".to_owned()
-                }),
-            ),
-            DetailRow::Run => (format!("Run on {}", account.id), None),
-            DetailRow::ContinueLast => ("Continue last in this folder".to_owned(), None),
-            DetailRow::Options => ("Run with options".to_owned(), None),
-            DetailRow::Login => ("Log in".to_owned(), None),
-            DetailRow::Edit => ("Edit account".to_owned(), None),
-            DetailRow::ToggleEnabled => (
-                if account.enabled {
-                    "Disable account".to_owned()
-                } else {
-                    "Enable account".to_owned()
-                },
-                None,
-            ),
-            DetailRow::Remove => ("Remove account".to_owned(), None),
-        };
-
-        let Some(detail_text) = detail else {
-            return action_line(self.theme, selected, &label, width);
-        };
-        let label_col = format!("{label:<DETAIL_LABEL_WIDTH$}");
-        let body = format!("{label_col} {detail_text}");
-        if selected {
-            return action_line(self.theme, true, &body, width);
+    ) -> Vec<Line<'static>> {
+        let mut lines = vec![rule_heading("Account actions", width, self.theme), group_gap()];
+        for (idx, action) in DetailAction::ALL.iter().enumerate() {
+            let selected = focused == Some(idx);
+            let label = action.label(account);
+            if focused.is_some() {
+                lines.push(action_line(self.theme, selected, &label, width));
+            } else {
+                lines.push(Line::styled(
+                    fit_cells(&label, width),
+                    self.theme.role(ThemeRole::Ink),
+                ));
+            }
         }
-        let max_detail = width.saturating_sub(2 + DETAIL_LABEL_WIDTH + 1);
-        Line::from(vec![
-            Span::styled(UNSELECTED_PREFIX, self.theme.role(ThemeRole::Ink)),
-            Span::styled(label_col, self.theme.role(ThemeRole::Ink)),
-            Span::raw(" "),
-            Span::styled(
-                fit_cells(&detail_text, max_detail),
-                self.theme.role(ThemeRole::Supporting),
-            ),
-        ])
+        lines
     }
 
-    fn build_detail_supporting(
+    fn build_tab_pane_lines(
         &self,
         account: &AccountConfig,
         status: Option<&AccountStatus>,
-        preview_w: usize,
-        tier: ShellTier,
-    ) -> (&'static str, Vec<Line<'static>>) {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        if self.state.show_telemetry {
-            let summary = self.telemetry.and_then(|map| map.get(&account.id));
-            lines.extend(side_panel_lines(summary, self.theme));
-            lines.push(group_gap());
+        tab: DetailTab,
+        focused_action: Option<usize>,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        match tab {
+            DetailTab::Quota => self.quota_tab_lines(account, status, width),
+            DetailTab::Sessions => {
+                self.sessions_tab_lines(account, status, focused_action.is_some(), width)
+            }
+            DetailTab::Profile => self.profile_tab_lines(account, status, width),
+            DetailTab::Stats => self.stats_tab_lines(account, focused_action.is_some(), width),
+            DetailTab::Models => self.models_tab_lines(account, status, width),
         }
-        self.append_supporting_quota(&mut lines, account, status, preview_w, tier);
-        lines.push(group_gap());
-        self.append_profile_facts(
-            &mut lines,
-            account,
-            Some(AccountStatus::login_label(status)),
-            preview_w,
-            tier,
-        );
-        let heading = if self.state.show_telemetry {
-            "Stats & summary"
-        } else {
-            "Account summary"
-        };
-        (heading, lines)
     }
 
-    fn append_supporting_quota(
+    fn quota_tab_lines(
         &self,
-        lines: &mut Vec<Line<'static>>,
         account: &AccountConfig,
         status: Option<&AccountStatus>,
-        preview_w: usize,
-        tier: ShellTier,
-    ) {
+        width: usize,
+    ) -> Vec<Line<'static>> {
         let now = self.data.now;
-        lines.push(Line::styled(
-            format!("Quota ({})", checked_label(status, now)),
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        ));
+        let mut lines = vec![rule_heading("Quota windows", width, self.theme), group_gap()];
         let Some(st) = status else {
             lines.push(Line::styled(
                 "No quota reading yet.",
                 self.theme.role(ThemeRole::Supporting),
             ));
-            return;
+            return lines;
         };
-        let win_w = if tier == ShellTier::FullScreen {
-            16
-        } else {
-            12
-        };
-        let quota_w = 22;
-        if !st.windows.is_empty() {
-            let reset_w = preview_w.saturating_sub(win_w + 1 + quota_w + 1);
+
+        let m = if width >= WIDE_QUOTA_THRESHOLD { 21 } else { 18 };
+        let n = if width >= WIDE_QUOTA_THRESHOLD { 13 } else { 7 };
+        let rx = m + n + 9;
+        let reset_w = width.saturating_sub(rx);
+
+        let mut windows: Vec<&toly_core::QuotaWindow> = st
+            .windows
+            .iter()
+            .filter(|w| {
+                w.remaining.is_some()
+                    || w.is_unlimited()
+                    || w.has_reset_at(now)
+                    || w.resets_at.is_some()
+            })
+            .collect();
+        let default_bucket = ModelBucket::default_bucket();
+        windows.sort_by_key(|w| {
+            let is_non_default = w.bucket != default_bucket;
+            let period_rank = match w.period() {
+                Some(WindowPeriod::FiveHours) => 0u8,
+                Some(WindowPeriod::Week) => 1,
+                None => 2,
+            };
+            (is_non_default, period_rank)
+        });
+
+        if !windows.is_empty() {
             lines.push(Line::styled(
                 format!(
-                    "{:<win_w$} {:<quota_w$} {}",
+                    "{:<m$}{:<col$}{}",
                     "Window",
-                    "Quota left",
-                    fit_cells("Resets (local)", reset_w)
+                    "Left",
+                    fit_cells("Reset (local)", reset_w),
+                    col = rx - m
                 ),
                 self.theme.role(ThemeRole::Supporting),
             ));
+            lines.push(group_gap());
         }
-        for win in &st.windows {
+
+        for win in &windows {
+            let name = prototype_window_label(account.provider, win, true);
             let reading = QuotaReading::from_window(
                 win,
                 st.last_probed_at,
                 st.last_probe_error.is_some(),
                 now,
             );
-            let raw_name = window_label(Some(account.provider), win);
-            let name = if win.period() == Some(WindowPeriod::Week) && raw_name == "week" {
-                "Week".to_owned()
-            } else {
-                raw_name
-            };
-            let reset_text = match win.resets_at {
-                Some(at) if at > now => format!(
-                    "{} ({})",
-                    format_local_reset(at, now),
-                    span(at.signed_duration_since(now))
-                ),
-                Some(_) => "Reset expected".to_owned(),
-                None => "--".to_owned(),
-            };
-            let text = format!(
-                "{:<win_w$} {:<quota_w$} {reset_text}",
-                fit_cells(&name, win_w),
-                fit_cells(&reading.format_with_track(), quota_w),
+            let reset = win.resets_at.map_or_else(
+                || "Unknown".to_owned(),
+                |at| format_prototype_reset(at, now),
             );
-            lines.push(Line::styled(
-                fit_cells(&text, preview_w),
-                reading.style(win.is_exhausted_at(now), self.theme),
+            let mut spans = vec![Span::styled(
+                format!("{:<m$}", fit_cells(&name, m.saturating_sub(1))),
+                self.theme.role(ThemeRole::Ink),
+            )];
+            match reading {
+                QuotaReading::Measured {
+                    remaining,
+                    freshness,
+                    ..
+                } => {
+                    let pct = remaining.value();
+                    let stale = !matches!(freshness, QuotaFreshness::Fresh);
+                    let fill_role = if stale {
+                        ThemeRole::Supporting
+                    } else if pct < QUOTA_CRITICAL_PERCENT {
+                        ThemeRole::Failure
+                    } else if pct < QUOTA_LOW_PERCENT {
+                        ThemeRole::Attention
+                    } else {
+                        ThemeRole::Healthy
+                    };
+                    spans.extend(meter_spans(n, pct, fill_role, false, self.theme));
+                    let pct_str = if stale {
+                        format!(" ~{pct}%")
+                    } else {
+                        format!(" {pct}%")
+                    };
+                    let col_w = rx - m;
+                    let pad = " ".repeat(col_w.saturating_sub(n + display_width(&pct_str)));
+                    spans.push(Span::styled(
+                        format!("{pct_str}{pad}"),
+                        self.theme.role(ThemeRole::Ink),
+                    ));
+                }
+                QuotaReading::ResetExpected => {
+                    spans.push(Span::styled(
+                        format!("{:<col$}", "Reset expected", col = rx - m),
+                        self.theme.role(ThemeRole::Attention),
+                    ));
+                }
+                QuotaReading::Unlimited => {
+                    spans.push(Span::styled(
+                        format!("{:<col$}", "Unlimited", col = rx - m),
+                        self.theme.role(ThemeRole::Healthy),
+                    ));
+                }
+                QuotaReading::Unknown { .. } => {
+                    spans.push(Span::styled(
+                        format!("{:<col$}", "Unknown", col = rx - m),
+                        self.theme.role(ThemeRole::Supporting),
+                    ));
+                }
+            }
+            spans.push(Span::styled(
+                fit_cells(&reset, reset_w),
+                self.theme.role(ThemeRole::Supporting),
             ));
+            lines.push(Line::from(spans));
+            lines.push(group_gap());
         }
-        self.append_supporting_quota_extras(lines, account, st, preview_w);
-    }
 
-    fn append_supporting_quota_extras(
-        &self,
-        lines: &mut Vec<Line<'static>>,
-        account: &AccountConfig,
-        st: &AccountStatus,
-        preview_w: usize,
-    ) {
-        let now = self.data.now;
-        for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
-            let rem = cd.remaining(now).map_or_else(String::new, span);
-            let local = format_local_reset(cd.resets_at, now);
-            for wrapped in wrap_cells(
-                &format!("Cooldown ({}): {} · {local} ({rem})", cd.bucket, cd.reason),
-                preview_w,
-            ) {
-                lines.push(Line::styled(wrapped, self.theme.role(ThemeRole::Attention)));
-            }
-        }
-        if let Some(failure) = &st.last_probe_error {
-            let (summary, fix) = plain_account_error(
-                &failure.message,
-                Some(account.id.as_str()),
-                failure.is_authentication(),
-            );
-            let msg = match fix {
-                Some(hint) => format!("Probe error: {summary} ({hint})"),
-                None => format!("Probe error: {summary}"),
-            };
-            let role = if failure.is_authentication() {
-                ThemeRole::Attention
-            } else {
-                ThemeRole::Failure
-            };
-            for wrapped in wrap_cells(&msg, preview_w) {
-                lines.push(Line::styled(wrapped, self.theme.role(role)));
-            }
-        }
         if let Some(budget) = &st.key_budget {
             lines.push(Line::styled(
                 budget.summary_line(st.last_probe_error.is_some()),
                 self.theme.role(ThemeRole::Ink),
             ));
+            lines.push(group_gap());
         }
         for metric in &st.metrics {
-            let is_stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
+            let stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
             lines.push(Line::styled(
-                metric.summary_line(is_stale),
+                metric.summary_line(stale),
                 self.theme.role(ThemeRole::Ink),
             ));
+            lines.push(group_gap());
         }
-        if st.windows.is_empty() && st.key_budget.is_none() && st.metrics.is_empty() {
-            lines.push(Line::styled(
-                "No quota windows measured.",
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-    }
-
-    pub(super) fn append_profile_facts(
-        &self,
-        lines: &mut Vec<Line<'static>>,
-        account: &AccountConfig,
-        login_summary: Option<&str>,
-        preview_w: usize,
-        tier: ShellTier,
-    ) {
-        lines.push(Line::styled(
-            "Profile",
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        ));
-        if let Some(login) = login_summary {
-            lines.push(Line::styled(
-                format!(
-                    "priority {}  ·  {}  ·  login {login}",
-                    account.priority,
-                    if account.enabled {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    },
-                ),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-        let profile_path = (self.profile)(account);
-        if tier == ShellTier::FullScreen {
-            for wrapped in wrap_cells(&format!("profile  {profile_path}"), preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        } else {
-            let fitted = fit_path_cells(&profile_path, preview_w.saturating_sub(9));
-            lines.push(Line::styled(
-                format!("profile  {fitted}"),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-        if let Some(bin) = &account.binary_override {
-            lines.push(Line::styled(
-                format!("binary   {bin}"),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-        for line in sharing_lines(account) {
-            for wrapped in wrap_cells(&line, preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-        if login_summary.is_none()
-            && let Some(connected) = account.connected_at
-        {
-            lines.push(Line::styled(
-                format!(
-                    "added    {}  ·  priority {}",
-                    connected.format("%Y-%m-%d"),
-                    account.priority
-                ),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-        if !account.shared_home_links.is_empty() {
-            let extra_links = account
-                .shared_home_links
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            for wrapped in wrap_cells(&format!("links    {extra_links}"), preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-    }
-
-    fn render_quota_subview(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        let status = self.data.status(account);
-        let now = self.data.now;
-        let title = format!("Toly / Accounts / {} / Quota", account.id);
-        let context = format!(
-            "{}  ·  {}  ·  {}",
-            provider_display_name(account.provider),
-            self.data.state_of(account).label(),
-            checked_label(status, now)
-        );
-        let status_text = self.state.notice.as_deref().or(self.status);
-        let Some(probe) = ShellLayout::compute_responsive(
-            area,
-            BodyTracks::SingleColumn,
-            SpanningBands::default(),
-            FooterBehavior::Responsive { content_rows: 0 },
-            status_text.is_some(),
-        ) else {
-            let _ = render_backdrop(frame, self.theme);
-            return;
-        };
-        let width = usize::from(probe.primary.width);
-        let mut lines = self.quota_subview_lines(account, status, width);
-        lines.push(group_gap());
-        lines.push(action_line(self.theme, true, "Probe quota", width));
-
-        let spec = ResponsiveShellSpec {
-            title: &title,
-            title_right: None,
-            context: &context,
-            selected_action: Some("Probe"),
-            hints: ShellHints {
-                esc_label: Some("Back"),
-                menu: true,
-                help: true,
-                secondary: &[("r", "Probe")],
-                override_mode: None,
-            },
-            status: status_text.map(|text| ShellStatus {
-                text,
-                role: ThemeRole::Supporting,
-            }),
-            tracks: BodyTracks::SingleColumn,
-            bands: SpanningBands::default(),
-            footer: FooterBehavior::Responsive {
-                content_rows: u16::try_from(lines.len()).unwrap_or(u16::MAX),
-            },
-        };
-        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
-            return;
-        };
-
-        let shown = scroll_window(
-            lines,
-            self.state.subview_scroll,
-            usize::from(regions.primary.height),
-            &self.state.last_subview_max_scroll,
-        );
-        frame.render_widget(Paragraph::new(shown), regions.primary);
-    }
-
-    fn quota_trouble_lines(
-        &self,
-        account: &AccountConfig,
-        st: &AccountStatus,
-        wrap_w: usize,
-    ) -> Vec<Line<'static>> {
-        let now = self.data.now;
-        let mut lines = Vec::new();
         for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
-            let left = cd.remaining(now).map_or_else(String::new, span);
-            let msg = format!("Cooldown {} for {left}: {}", cd.bucket, cd.reason);
-            for wrapped in wrap_cells(&msg, wrap_w) {
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{wrapped}"),
-                    self.theme.role(ThemeRole::Attention),
-                ));
+            let rem = cd.remaining(now).map_or_else(String::new, span);
+            let msg = format!("Cooldown {} ({rem}): {}", cd.bucket, cd.reason);
+            for wrapped in wrap_cells(&msg, width) {
+                lines.push(Line::styled(wrapped, self.theme.role(ThemeRole::Attention)));
             }
         }
         if let Some(failure) = &st.last_probe_error {
@@ -918,150 +738,136 @@ impl AccountsFrame<'_> {
             } else {
                 ThemeRole::Failure
             };
-            for wrapped in wrap_cells(&msg, wrap_w) {
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{wrapped}"),
-                    self.theme.role(role),
-                ));
+            for wrapped in wrap_cells(&msg, width) {
+                lines.push(Line::styled(wrapped, self.theme.role(role)));
             }
         }
+
+        lines.push(Line::styled(
+            checked_age_line(status, now),
+            self.theme.role(ThemeRole::Supporting),
+        ));
         lines
     }
 
-    fn quota_subview_lines(
+    fn sessions_tab_lines(
+        &self,
+        account: &AccountConfig,
+        status: Option<&AccountStatus>,
+        action_selected: bool,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let active = status.map_or(0, |s| s.sessions.count());
+        let mut lines = vec![rule_heading("Recent sessions", width, self.theme), group_gap()];
+        let note = if active > 0 {
+            format!("{active} active sessions on {}", account.id)
+        } else {
+            format!("Browse recorded sessions for {} in this folder or all folders.", account.id)
+        };
+        for wrapped in wrap_cells(&note, width) {
+            lines.push(Line::styled(
+                wrapped,
+                self.theme.role(ThemeRole::Supporting),
+            ));
+        }
+        lines.push(group_gap());
+        lines.push(action_line(
+            self.theme,
+            action_selected,
+            &format!("Open sessions for {}", account.id),
+            width,
+        ));
+        lines
+    }
+
+    fn profile_tab_lines(
         &self,
         account: &AccountConfig,
         status: Option<&AccountStatus>,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let now = self.data.now;
-        let wrap_w = width.saturating_sub(2);
-        let Some(st) = status else {
-            return vec![Line::styled(
-                format!("{UNSELECTED_PREFIX}No quota data yet. Press r or select Probe quota."),
-                self.theme.role(ThemeRole::Supporting),
-            )];
-        };
-
-        let mut lines = self.quota_trouble_lines(account, st, wrap_w);
-        if !lines.is_empty() {
-            lines.push(group_gap());
+        let profile_path = (self.profile)(account);
+        let mut raw_lines = vec![
+            format!("Profile   {profile_path}"),
+            format!("Agent     {}", provider_display_name(account.provider)),
+            format!("Priority  {}", account.priority),
+            format!("Label     {}", account.label),
+            format!("Login     {}", AccountStatus::login_label(status)),
+        ];
+        if let Some(bin) = &account.binary_override {
+            raw_lines.push(format!("Binary    {bin}"));
         }
-
-        let mut had_reading = self.append_quota_windows(&mut lines, account, st, width);
-        if st.key_budget.is_some() || !st.metrics.is_empty() {
-            had_reading = true;
-            let win_lines = st
-                .windows
+        raw_lines.extend(sharing_lines(account));
+        if !account.shared_home_links.is_empty() {
+            let links = account
+                .shared_home_links
                 .iter()
-                .filter(|w| w.remaining.is_some() || w.is_unlimited())
-                .count();
-            for line in
-                quota_view_lines(Some(account.provider), Some(st), now, false, 0, self.theme)
-                    .into_iter()
-                    .skip(win_lines)
-            {
-                for wrapped in wrap_cells(&line.to_string(), wrap_w) {
-                    lines.push(Line::styled(
-                        format!("{UNSELECTED_PREFIX}{wrapped}"),
-                        self.theme.role(ThemeRole::Ink),
-                    ));
-                }
-            }
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            raw_lines.push(format!("Links     {links}"));
         }
-        if !had_reading {
-            let msg = if st.has_confirmed_auth() {
-                "Quota unavailable for this provider."
-            } else if st.last_probe_error.is_some() {
-                "No saved quota reading."
-            } else {
-                "No quota reading yet. Press r or select Probe quota."
-            };
-            lines.push(Line::styled(
-                format!("{UNSELECTED_PREFIX}{msg}"),
-                self.theme.role(ThemeRole::Supporting),
-            ));
+
+        let mut lines = Vec::new();
+        for raw in raw_lines {
+            for wrapped in wrap_cells(&raw, width) {
+                lines.push(Line::styled(wrapped, self.theme.role(ThemeRole::Ink)));
+            }
+            lines.push(group_gap());
         }
         lines
     }
 
-    fn append_quota_windows(
+    fn stats_tab_lines(
         &self,
-        lines: &mut Vec<Line<'static>>,
         account: &AccountConfig,
-        st: &AccountStatus,
+        action_selected: bool,
         width: usize,
-    ) -> bool {
-        let now = self.data.now;
-        let wrap_w = width.saturating_sub(2);
-        let wide = width >= 90;
-        let windows_to_show: Vec<_> = st
-            .windows
-            .iter()
-            .filter(|w| w.remaining.is_some() || w.is_unlimited() || w.has_reset_at(now))
-            .collect();
-        if windows_to_show.is_empty() {
-            return false;
-        }
-        if wide {
+    ) -> Vec<Line<'static>> {
+        let summary = self.telemetry.and_then(|map| map.get(&account.id));
+        let mut lines: Vec<Line<'static>> = side_panel_lines(summary, self.theme);
+        if let Some(sum) = summary
+            && !sum.recent_sessions.is_empty()
+        {
+            lines.push(group_gap());
             lines.push(Line::styled(
-                format!(
-                    "{UNSELECTED_PREFIX}{:<16} {:<38} {:<16} {}",
-                    "Window", "Quota left", "Resets (local)", "Countdown"
-                ),
+                "Recent sessions",
                 self.theme
                     .role(ThemeRole::Heading)
                     .add_modifier(Modifier::BOLD),
             ));
-        }
-        for window in windows_to_show {
-            let name = window_label(Some(account.provider), window);
-            let reading = QuotaReading::from_window(
-                window,
-                st.last_probed_at,
-                st.last_probe_error.is_some(),
-                now,
-            );
-            if wide {
-                let (local_reset, countdown) = match window.resets_at {
-                    Some(at) if at > now => (
-                        format_local_reset(at, now),
-                        format!("in {}", span(at.signed_duration_since(now))),
+            for session in sum.recent_sessions.iter().take(6) {
+                let model = session.model.as_deref().unwrap_or("-");
+                let hit = session
+                    .usage
+                    .cache_hit_percent()
+                    .map_or_else(|| "-".to_owned(), |p| format!("{p:.0}%"));
+                let text = fit_cells(
+                    &format!(
+                        "{}  {model}  {} turns  hit {hit}",
+                        session.session_id, session.turns
                     ),
-                    Some(_) => ("Reset expected".to_owned(), "--".to_owned()),
-                    None => ("--".to_owned(), "--".to_owned()),
-                };
-                let text = format!(
-                    "{:<16} {:<38} {:<16} {countdown}",
-                    fit_cells(&name, 16),
-                    fit_cells(&reading.format_with_track(), 38),
-                    fit_cells(&local_reset, 16),
+                    width,
                 );
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{}", fit_cells(&text, wrap_w)),
-                    reading.style(window.is_exhausted_at(now), self.theme),
-                ));
-            } else {
-                let reset = match window.resets_at {
-                    Some(at) if at > now => {
-                        format!(" · Resets in {}", span(at.signed_duration_since(now)))
-                    }
-                    _ => String::new(),
-                };
-                let text = format!("{name:<14} {}{reset}", reading.format_with_track());
-                for wrapped in wrap_cells(&text, wrap_w) {
-                    lines.push(Line::styled(
-                        format!("{UNSELECTED_PREFIX}{wrapped}"),
-                        reading.style(window.is_exhausted_at(now), self.theme),
-                    ));
-                }
+                lines.push(Line::styled(text, self.theme.role(ThemeRole::Supporting)));
             }
         }
-        true
+        lines.push(group_gap());
+        lines.push(action_line(
+            self.theme,
+            action_selected,
+            &format!("Open usage for {}", account.id),
+            width,
+        ));
+        lines
     }
 
-    fn render_models_subview(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        let status = self.data.status(account);
+    fn models_tab_lines(
+        &self,
+        account: &AccountConfig,
+        status: Option<&AccountStatus>,
+        width: usize,
+    ) -> Vec<Line<'static>> {
         let scopes = status.map_or_default(model_scopes);
         let active_scope = scopes
             .get(self.state.scope_index % scopes.len().max(1))
@@ -1075,308 +881,63 @@ impl AccountsFrame<'_> {
                 .map(|(model, _)| model)
                 .collect()
         });
-
-        let title = format!("Toly / Accounts / {} / Models", account.id);
         let scope_label = active_scope
             .as_ref()
             .map_or_else(|| "All".to_owned(), ToString::to_string);
-        let context = format!("Scope: {scope_label}  ·  {} models", models.len());
-        let secondary: &[(&str, &str)] = if scopes.len() > 1 {
-            &[("g", "Next scope")]
-        } else {
-            &[]
-        };
-        let action_verb = if scopes.len() > 1 {
-            "Next scope"
-        } else {
-            "Back"
-        };
-        let Some(probe) = ShellLayout::compute_responsive(
-            area,
-            BodyTracks::SingleColumn,
-            SpanningBands::default(),
-            FooterBehavior::Responsive { content_rows: 0 },
-            false,
-        ) else {
-            let _ = render_backdrop(frame, self.theme);
-            return;
-        };
-        let width = usize::from(probe.primary.width);
-        let lines = self.models_subview_lines(account, status, &models, scopes.len(), width);
-
-        let spec = ResponsiveShellSpec {
-            title: &title,
-            title_right: None,
-            context: &context,
-            selected_action: Some(action_verb),
-            hints: ShellHints {
-                esc_label: Some("Back"),
-                menu: true,
-                help: true,
-                secondary,
-                override_mode: None,
-            },
-            status: None,
-            tracks: BodyTracks::SingleColumn,
-            bands: SpanningBands::default(),
-            footer: FooterBehavior::Responsive {
-                content_rows: u16::try_from(lines.len()).unwrap_or(u16::MAX),
-            },
-        };
-        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
-            return;
-        };
-        let shown = scroll_window(
-            lines,
-            self.state.subview_scroll,
-            usize::from(regions.primary.height),
-            &self.state.last_subview_max_scroll,
-        );
-        frame.render_widget(Paragraph::new(shown), regions.primary);
-    }
-
-    fn models_subview_lines(
-        &self,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        models: &[&ModelBucket],
-        scope_count: usize,
-        width: usize,
-    ) -> Vec<Line<'static>> {
-        let model_col_w = if width >= 90 { 32 } else { 20 };
-        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut lines = vec![
+            Line::styled(
+                format!("Connected models ({scope_label}, {} models)", models.len()),
+                self.theme
+                    .role(ThemeRole::Ink)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            group_gap(),
+        ];
         if models.is_empty() {
             let msg = if account.provider == ProviderKind::Opencode {
-                "No models in catalog yet. Press r on Quota to refresh."
+                "No models in catalog yet. Press r to probe."
             } else {
                 "Model catalog is available for OpenCode accounts."
             };
-            lines.push(Line::styled(
-                format!("{UNSELECTED_PREFIX}{msg}"),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        } else if let Some(st) = status {
+            lines.push(Line::styled(msg, self.theme.role(ThemeRole::Supporting)));
+            return lines;
+        }
+        let model_col_w = if width >= 70 { 32 } else { 20 };
+        if let Some(st) = status {
             for model in models {
                 let remaining = st.lowest_remaining_percent(model, self.data.now);
                 let blocked = st.active_cooldown(model, self.data.now).is_some();
-                let reading_text = match remaining {
-                    Some(pct) => format!("{} {pct} left", quota_track(pct.value())),
-                    None => "unknown".to_owned(),
-                };
-                let line_text = format!(
-                    "{:<model_col_w$} {}",
-                    fit_cells(model.as_str(), model_col_w),
-                    reading_text
-                );
-                let style = if blocked {
-                    self.theme.role(ThemeRole::Failure)
+                let mut spans = vec![Span::styled(
+                    format!("{:<model_col_w$} ", fit_cells(model.as_str(), model_col_w)),
+                    self.theme.role(if blocked {
+                        ThemeRole::Failure
+                    } else {
+                        ThemeRole::Ink
+                    }),
+                )];
+                if let Some(pct) = remaining {
+                    let fill_role = if blocked || pct.value() < QUOTA_CRITICAL_PERCENT {
+                        ThemeRole::Failure
+                    } else if pct.value() < QUOTA_LOW_PERCENT {
+                        ThemeRole::Attention
+                    } else {
+                        ThemeRole::Healthy
+                    };
+                    spans.extend(meter_spans(10, pct.value(), fill_role, false, self.theme));
+                    spans.push(Span::styled(
+                        format!(" {}%", pct.value()),
+                        self.theme.role(ThemeRole::Ink),
+                    ));
                 } else {
-                    self.theme.role(ThemeRole::Ink)
-                };
-                lines.push(Line::styled(
-                    format!(
-                        "{UNSELECTED_PREFIX}{}",
-                        fit_cells(&line_text, width.saturating_sub(2))
-                    ),
-                    style,
-                ));
-            }
-        }
-        lines.push(group_gap());
-        let row_label = if scope_count > 1 {
-            "Next model scope"
-        } else {
-            "Back to account"
-        };
-        lines.push(action_line(self.theme, true, row_label, width));
-        lines
-    }
-
-    fn render_profile_subview(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        let status = self.data.status(account);
-        let title = format!("Toly / Accounts / {} / Profile", account.id);
-        let context = format!(
-            "{}  ·  Priority {}  ·  Login {}",
-            provider_display_name(account.provider),
-            account.priority,
-            AccountStatus::login_label(status)
-        );
-        let Some(probe) = ShellLayout::compute_responsive(
-            area,
-            BodyTracks::SingleColumn,
-            SpanningBands::default(),
-            FooterBehavior::Responsive { content_rows: 0 },
-            false,
-        ) else {
-            let _ = render_backdrop(frame, self.theme);
-            return;
-        };
-        let width = usize::from(probe.primary.width);
-        let wrap_w = width.saturating_sub(2);
-        let profile_path = (self.profile)(account);
-        let mut raw_lines = vec![
-            format!("ID        {}", account.id),
-            format!("Provider  {}", provider_display_name(account.provider)),
-            format!("Label     {}", account.label),
-            format!("Priority  {}", account.priority),
-            format!(
-                "Status    {}",
-                if account.enabled {
-                    "Enabled"
-                } else {
-                    "Disabled"
+                    spans.push(Span::styled(
+                        "Unknown",
+                        self.theme.role(ThemeRole::Supporting),
+                    ));
                 }
-            ),
-            format!("Login     {}", AccountStatus::login_label(status)),
-            format!("Profile   {profile_path}"),
-        ];
-        if let Some(bin) = &account.binary_override {
-            raw_lines.push(format!("Binary    {bin}"));
-        }
-        raw_lines.extend(sharing_lines(account));
-        if !account.shared_home_links.is_empty() {
-            let links = account
-                .shared_home_links
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            raw_lines.push(format!("Extra links  {links}"));
-        }
-
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for raw in raw_lines {
-            for wrapped in wrap_cells(&raw, wrap_w) {
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{wrapped}"),
-                    self.theme.role(ThemeRole::Ink),
-                ));
+                lines.push(clip_line_cells(&Line::from(spans), width));
             }
         }
-        lines.push(group_gap());
-        lines.push(action_line(self.theme, true, "Edit account", width));
-
-        let spec = ResponsiveShellSpec {
-            title: &title,
-            title_right: None,
-            context: &context,
-            selected_action: Some("Edit"),
-            hints: ShellHints {
-                esc_label: Some("Back"),
-                menu: true,
-                help: true,
-                secondary: &[("e", "Edit")],
-                override_mode: None,
-            },
-            status: None,
-            tracks: BodyTracks::SingleColumn,
-            bands: SpanningBands::default(),
-            footer: FooterBehavior::Responsive {
-                content_rows: u16::try_from(lines.len()).unwrap_or(u16::MAX),
-            },
-        };
-        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
-            return;
-        };
-        let shown = scroll_window(
-            lines,
-            self.state.subview_scroll,
-            usize::from(regions.primary.height),
-            &self.state.last_subview_max_scroll,
-        );
-        frame.render_widget(Paragraph::new(shown), regions.primary);
-    }
-
-    fn render_stats_subview(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
-        let title = format!("Toly / Accounts / {} / Stats", account.id);
-        let context = format!(
-            "{}  ·  Local session metrics",
-            provider_display_name(account.provider)
-        );
-        let Some(probe) = ShellLayout::compute_responsive(
-            area,
-            BodyTracks::SingleColumn,
-            SpanningBands::default(),
-            FooterBehavior::Responsive { content_rows: 0 },
-            false,
-        ) else {
-            let _ = render_backdrop(frame, self.theme);
-            return;
-        };
-        let width = usize::from(probe.primary.width);
-        let summary = self.telemetry.and_then(|map| map.get(&account.id));
-        let mut lines: Vec<Line<'static>> = side_panel_lines(summary, self.theme)
-            .into_iter()
-            .map(|line| {
-                let mut spans = vec![Span::raw(UNSELECTED_PREFIX)];
-                spans.extend(line.spans);
-                Line::from(spans)
-            })
-            .collect();
-        if let Some(sum) = summary
-            && !sum.recent_sessions.is_empty()
-        {
-            lines.push(group_gap());
-            lines.push(Line::styled(
-                format!("{UNSELECTED_PREFIX}Recent sessions"),
-                self.theme.role(ThemeRole::Heading),
-            ));
-            for session in sum.recent_sessions.iter().take(6) {
-                let model = session.model.as_deref().unwrap_or("-");
-                let hit = session
-                    .usage
-                    .cache_hit_percent()
-                    .map_or_else(|| "-".to_owned(), |p| format!("{p:.0}%"));
-                let text = fit_cells(
-                    &format!(
-                        "{}  {model}  {} turns  hit {hit}",
-                        session.session_id, session.turns
-                    ),
-                    width.saturating_sub(2),
-                );
-                lines.push(Line::styled(
-                    format!("{UNSELECTED_PREFIX}{text}"),
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-        lines.push(group_gap());
-        lines.push(action_line(
-            self.theme,
-            true,
-            &format!("Open Usage for {}", account.id),
-            width,
-        ));
-
-        let spec = ResponsiveShellSpec {
-            title: &title,
-            title_right: None,
-            context: &context,
-            selected_action: Some("Usage"),
-            hints: ShellHints {
-                esc_label: Some("Back"),
-                menu: true,
-                help: true,
-                secondary: &[("T", "Usage")],
-                override_mode: None,
-            },
-            status: None,
-            tracks: BodyTracks::SingleColumn,
-            bands: SpanningBands::default(),
-            footer: FooterBehavior::Responsive {
-                content_rows: u16::try_from(lines.len()).unwrap_or(u16::MAX),
-            },
-        };
-        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
-            return;
-        };
-        let shown = scroll_window(
-            lines,
-            self.state.subview_scroll,
-            usize::from(regions.primary.height),
-            &self.state.last_subview_max_scroll,
-        );
-        frame.render_widget(Paragraph::new(shown), regions.primary);
+        lines
     }
 
     /// Legacy Edit form renderer kept intact for M.
@@ -1501,10 +1062,43 @@ impl AccountsState {
         AccountsEffect::SetEnabled(account.id.clone(), !account.enabled)
     }
 
+    /// Footer primary verb for the focused item in Account detail (when full `AccountsData` is available).
+    pub(in crate::tui) fn detail_selected_verb(&self, data: AccountsData<'_>) -> &'static str {
+        let Some(id) = &self.detail else {
+            return "Open";
+        };
+        let Some(account) = data.accounts.iter().find(|account| &account.id == id) else {
+            return "Back";
+        };
+        match self.detail_column {
+            DetailColumn::Left => "Open",
+            DetailColumn::Actions => {
+                let idx = self
+                    .detail_actions_cursor
+                    .min(DetailAction::ALL.len().saturating_sub(1));
+                DetailAction::ALL[idx].verb(account.enabled)
+            }
+        }
+    }
+
+    /// Footer primary verb for Account detail when `AccountsData` is not passed (for `run/keys`).
+    pub(in crate::tui) fn detail_selected_verb_hint(&self) -> &'static str {
+        match self.detail_column {
+            DetailColumn::Left => "Open",
+            DetailColumn::Actions => {
+                let idx = self
+                    .detail_actions_cursor
+                    .min(DetailAction::ALL.len().saturating_sub(1));
+                DetailAction::ALL[idx].verb(true)
+            }
+        }
+    }
+
     /// Handles keys while `self.detail` is `Some(id)`.
     pub(in crate::tui::accounts) fn handle_open_detail_key(
         &mut self,
         code: KeyCode,
+        modifiers: KeyModifiers,
         data: AccountsData<'_>,
     ) -> AccountsEffect {
         let Some(id) = self.detail.clone() else {
@@ -1513,8 +1107,9 @@ impl AccountsState {
         let Some(account) = data.accounts.iter().find(|account| account.id == id) else {
             if matches!(code, KeyCode::Esc | KeyCode::Enter) {
                 self.detail = None;
-                self.detail_subview = None;
-                self.detail_cursor = 0;
+                self.detail_column = DetailColumn::Left;
+                self.detail_left_cursor = 0;
+                self.detail_actions_cursor = 0;
                 self.notice = Some(format!("Account '{id}' is no longer available."));
             } else if code == KeyCode::Char('?') {
                 self.help = true;
@@ -1523,24 +1118,73 @@ impl AccountsState {
             return AccountsEffect::None;
         };
 
-        if let Some(subview) = self.detail_subview {
-            return self.handle_subview_key(code, subview, account, data.status(account));
+        let status = data.status(account);
+        let tabs = DetailTab::tabs_for(account, status);
+        if !tabs.contains(&self.detail_tab) {
+            self.detail_tab = DetailTab::Quota;
+        }
+        let max_actions = DetailAction::ALL.len().saturating_sub(1);
+        self.detail_actions_cursor = self.detail_actions_cursor.min(max_actions);
+        let max_left = left_pane_action_count(self.detail_tab);
+        self.detail_left_cursor = self.detail_left_cursor.min(max_left);
+
+        let is_backtab =
+            code == KeyCode::BackTab || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT));
+
+        if code == KeyCode::Tab && !is_backtab {
+            return self.step_detail_tab(&tabs, account, true);
+        }
+        if is_backtab {
+            return self.step_detail_tab(&tabs, account, false);
         }
 
-        let status = data.status(account);
-        let rows = detail_rows(account, status);
-        let max_idx = rows.len().saturating_sub(1);
-        self.detail_cursor = self.detail_cursor.min(max_idx);
-
         match code {
-            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                self.detail_cursor = (self.detail_cursor + 1).min(max_idx);
+            KeyCode::Right => {
+                if self.detail_column == DetailColumn::Left {
+                    self.detail_column = DetailColumn::Actions;
+                }
             }
-            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
-                self.detail_cursor = self.detail_cursor.saturating_sub(1);
+            KeyCode::Left => {
+                if self.detail_column == DetailColumn::Actions {
+                    self.detail_column = DetailColumn::Left;
+                }
             }
-            KeyCode::Home => self.detail_cursor = 0,
-            KeyCode::End => self.detail_cursor = max_idx,
+            KeyCode::Down | KeyCode::Char('j') => match self.detail_column {
+                DetailColumn::Left => {
+                    self.detail_left_cursor = (self.detail_left_cursor + 1).min(max_left);
+                }
+                DetailColumn::Actions => {
+                    self.detail_actions_cursor = (self.detail_actions_cursor + 1).min(max_actions);
+                }
+            },
+            KeyCode::Up | KeyCode::Char('k') => match self.detail_column {
+                DetailColumn::Left => {
+                    self.detail_left_cursor = self.detail_left_cursor.saturating_sub(1);
+                }
+                DetailColumn::Actions => {
+                    self.detail_actions_cursor = self.detail_actions_cursor.saturating_sub(1);
+                }
+            },
+            KeyCode::Home => match self.detail_column {
+                DetailColumn::Left => {
+                    self.detail_left_cursor = 0;
+                    self.subview_scroll = 0;
+                }
+                DetailColumn::Actions => self.detail_actions_cursor = 0,
+            },
+            KeyCode::End => match self.detail_column {
+                DetailColumn::Left => self.detail_left_cursor = max_left,
+                DetailColumn::Actions => self.detail_actions_cursor = max_actions,
+            },
+            KeyCode::PageDown => {
+                self.subview_scroll = self
+                    .subview_scroll
+                    .saturating_add(SUBVIEW_PAGE_STEP)
+                    .min(self.last_subview_max_scroll.get());
+            }
+            KeyCode::PageUp => {
+                self.subview_scroll = self.subview_scroll.saturating_sub(SUBVIEW_PAGE_STEP);
+            }
             KeyCode::Char('?') => {
                 self.help = true;
                 self.help_scroll = 0;
@@ -1548,8 +1192,10 @@ impl AccountsState {
             KeyCode::Esc => {
                 self.notice = None;
                 self.detail = None;
-                self.detail_cursor = 0;
-                self.detail_subview = None;
+                self.detail_column = DetailColumn::Left;
+                self.detail_left_cursor = 0;
+                self.detail_actions_cursor = 0;
+                self.subview_scroll = 0;
             }
             KeyCode::Char('r') => return AccountsEffect::Probe,
             KeyCode::Char('l') => return AccountsEffect::Login(account.id.clone()),
@@ -1563,138 +1209,109 @@ impl AccountsState {
             }
             KeyCode::Char('T') => return AccountsEffect::OpenTelemetry(account.id.clone()),
             KeyCode::Char('t') => {
-                self.detail_subview = Some(DetailSubview::Stats);
+                self.detail_tab = DetailTab::Stats;
+                self.detail_column = DetailColumn::Left;
+                self.detail_left_cursor = 0;
                 self.subview_scroll = 0;
                 return AccountsEffect::LoadTelemetry(account.id.clone());
             }
+            KeyCode::Char('g') if self.detail_tab == DetailTab::Models => {
+                self.scope_index = self.scope_index.wrapping_add(1);
+                self.subview_scroll = 0;
+            }
             KeyCode::Enter => {
-                return self.activate_detail_row(rows[self.detail_cursor], account);
+                return self.activate_detail_focus(account);
             }
             _ => {}
         }
         AccountsEffect::None
     }
 
-    fn activate_detail_row(&mut self, row: DetailRow, account: &AccountConfig) -> AccountsEffect {
-        match row {
-            DetailRow::Quota => {
-                self.detail_subview = Some(DetailSubview::Quota);
-                self.subview_scroll = 0;
+    fn step_detail_tab(
+        &mut self,
+        tabs: &[DetailTab],
+        account: &AccountConfig,
+        forward: bool,
+    ) -> AccountsEffect {
+        let cur = tabs.iter().position(|&t| t == self.detail_tab).unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % tabs.len()
+        } else {
+            (cur + tabs.len() - 1) % tabs.len()
+        };
+        self.detail_tab = tabs[next];
+        self.detail_column = DetailColumn::Left;
+        self.detail_left_cursor = 0;
+        self.subview_scroll = 0;
+        match self.detail_tab {
+            DetailTab::Stats => AccountsEffect::LoadTelemetry(account.id.clone()),
+            DetailTab::Profile => AccountsEffect::MeasureProfile(account.id.clone()),
+            _ => AccountsEffect::None,
+        }
+    }
+
+    fn activate_detail_focus(&mut self, account: &AccountConfig) -> AccountsEffect {
+        match self.detail_column {
+            DetailColumn::Left => {
+                if self.detail_left_cursor > 0 {
+                    match self.detail_tab {
+                        DetailTab::Sessions => {
+                            return AccountsEffect::OpenSessions(account.id.clone());
+                        }
+                        DetailTab::Stats => {
+                            return AccountsEffect::OpenTelemetry(account.id.clone());
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match self.detail_tab {
+                        DetailTab::Stats => {
+                            return AccountsEffect::LoadTelemetry(account.id.clone());
+                        }
+                        DetailTab::Profile => {
+                            return AccountsEffect::MeasureProfile(account.id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                AccountsEffect::None
             }
-            DetailRow::Models => {
-                self.detail_subview = Some(DetailSubview::Models);
-                self.subview_scroll = 0;
-                self.show_models = true;
+            DetailColumn::Actions => {
+                let action = DetailAction::ALL[self
+                    .detail_actions_cursor
+                    .min(DetailAction::ALL.len().saturating_sub(1))];
+                self.activate_detail_action(action, account)
             }
-            DetailRow::Sessions => return AccountsEffect::OpenSessions(account.id.clone()),
-            DetailRow::Profile => {
-                self.detail_subview = Some(DetailSubview::Profile);
-                self.subview_scroll = 0;
-                return AccountsEffect::MeasureProfile(account.id.clone());
-            }
-            DetailRow::Stats => {
-                self.detail_subview = Some(DetailSubview::Stats);
-                self.subview_scroll = 0;
-                return AccountsEffect::LoadTelemetry(account.id.clone());
-            }
-            DetailRow::Run => {
-                return if account.enabled {
+        }
+    }
+
+    fn activate_detail_action(
+        &mut self,
+        action: DetailAction,
+        account: &AccountConfig,
+    ) -> AccountsEffect {
+        match action {
+            DetailAction::Run => {
+                if account.enabled {
                     AccountsEffect::Run(account.id.clone())
                 } else {
                     self.notice = Some("Enable the account before running on it.".to_owned());
                     AccountsEffect::None
-                };
+                }
             }
-            DetailRow::ContinueLast => {
-                return if account.enabled {
-                    AccountsEffect::ResumeLast(account.id.clone())
-                } else {
-                    self.notice =
-                        Some("Enable the account before continuing a session.".to_owned());
-                    AccountsEffect::None
-                };
+            DetailAction::Options => AccountsEffect::Options(account.id.clone()),
+            DetailAction::Probe => AccountsEffect::Probe,
+            DetailAction::Login => AccountsEffect::Login(account.id.clone()),
+            DetailAction::Edit => {
+                self.start_edit(account);
+                AccountsEffect::None
             }
-            DetailRow::Options => return AccountsEffect::Options(account.id.clone()),
-            DetailRow::Login => return AccountsEffect::Login(account.id.clone()),
-            DetailRow::Edit => self.start_edit(account),
-            DetailRow::ToggleEnabled => return Self::toggle(account),
-            DetailRow::Remove => {
+            DetailAction::TogglePause => Self::toggle(account),
+            DetailAction::Remove => {
                 self.notice = None;
                 self.removal = Some(RemoveForm::new(account.id.clone()));
-                return AccountsEffect::MeasureProfile(account.id.clone());
+                AccountsEffect::MeasureProfile(account.id.clone())
             }
-        }
-        AccountsEffect::None
-    }
-
-    fn handle_subview_key(
-        &mut self,
-        code: KeyCode,
-        subview: DetailSubview,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-    ) -> AccountsEffect {
-        match code {
-            KeyCode::Esc => {
-                self.detail_subview = None;
-                self.subview_scroll = 0;
-            }
-            KeyCode::Char('?') => {
-                self.help = true;
-                self.help_scroll = 0;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.subview_scroll = self
-                    .subview_scroll
-                    .saturating_add(1)
-                    .min(self.last_subview_max_scroll.get());
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.subview_scroll = self.subview_scroll.saturating_sub(1);
-            }
-            KeyCode::PageDown => {
-                self.subview_scroll = self
-                    .subview_scroll
-                    .saturating_add(SUBVIEW_PAGE_STEP)
-                    .min(self.last_subview_max_scroll.get());
-            }
-            KeyCode::PageUp => {
-                self.subview_scroll = self.subview_scroll.saturating_sub(SUBVIEW_PAGE_STEP);
-            }
-            KeyCode::Home => self.subview_scroll = 0,
-            KeyCode::Char('r') if subview == DetailSubview::Quota => return AccountsEffect::Probe,
-            KeyCode::Char('g') if subview == DetailSubview::Models => {
-                self.scope_index = self.scope_index.wrapping_add(1);
-                self.subview_scroll = 0;
-            }
-            KeyCode::Char('e') if subview == DetailSubview::Profile => self.start_edit(account),
-            KeyCode::Char('T') if subview == DetailSubview::Stats => {
-                return AccountsEffect::OpenTelemetry(account.id.clone());
-            }
-            KeyCode::Enter => match subview {
-                DetailSubview::Quota => return AccountsEffect::Probe,
-                DetailSubview::Models => {
-                    let scopes = status.map_or_default(model_scopes);
-                    if scopes.len() > 1 {
-                        self.scope_index = self.scope_index.wrapping_add(1);
-                        self.subview_scroll = 0;
-                    } else {
-                        self.detail_subview = None;
-                        self.subview_scroll = 0;
-                    }
-                }
-                DetailSubview::Profile => self.start_edit(account),
-                DetailSubview::Stats => return AccountsEffect::OpenTelemetry(account.id.clone()),
-            },
-            _ => {}
-        }
-        AccountsEffect::None
-    }
-
-    pub(in crate::tui::accounts) const fn detail_subview_title(&self) -> Option<&'static str> {
-        match self.detail_subview {
-            Some(subview) => Some(subview.title()),
-            None => None,
         }
     }
 }

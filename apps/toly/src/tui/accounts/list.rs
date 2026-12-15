@@ -1,45 +1,35 @@
-//! Accounts comparison list, filters sheet, and passive wide preview.
+//! Accounts comparison table and Filters and sort sheet.
 
 use super::modes::{provider_display_name, provider_short_name};
-use super::view::{account_counts_summary, fit_with_pad, format_age_short, format_local_reset};
-use super::{
-    AccountState, AccountsData, AccountsEffect, AccountsFrame, AccountsState, FilterMode, SortMode,
+use super::view::{
+    AccountsFrame, fit_with_pad, format_prototype_reset, meter_spans,
 };
-use crate::tui::quota::{
-    QuotaFreshness, QuotaReading, health_style, quota_track, span, state_style, summarize_buckets,
-};
-use crate::tui::telemetry::side_panel_lines;
+use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMode, SortMode};
+use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_style};
+use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout, ShellStatus,
-    ShellTier, SpanningBands, TrackOrder, UNSELECTED_PREFIX, action_line, action_prefix,
-    display_width, fit_cells, group_gap, plain_account_error, render_backdrop,
-    render_clipped_lines, render_passive_track, render_responsive_shell, wrap_cells, wrap_prose,
+    SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, display_width, fit_cells,
+    group_gap, plain_account_error, render_backdrop, render_clipped_lines, render_responsive_shell,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use toly_core::{
-    AccountConfig, AccountHealth, AccountId, AccountStatus, FRESH_WINDOW_MINUTES, ModelBucket,
-    ProviderKind, QuotaWindow, WindowPeriod, WindowState,
+    AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, WindowPeriod,
 };
 
-/// Minimum primary width to use the wider account ID column.
-const WIDE_ID_THRESHOLD: usize = 74;
-/// Account ID column width at 80-column single-column view.
-const ID_WIDTH_REGULAR: usize = 14;
-/// Account ID column width inside the 64-cell wide-split primary pane.
-const ID_WIDTH_COMPACT: usize = 12;
-/// Provider column width (`OpenCode` = 8).
-const PROVIDER_WIDTH: usize = 8;
-/// State column width (`Login required` = 14, +1 breathing cell).
-const STATE_WIDTH: usize = 15;
+/// Minimum primary inner width that switches from compact two-line rows to roomy table columns.
+const ROOMY_WIDTH_THRESHOLD: usize = 105;
+/// Minimum primary inner width that adds the rightmost `Age` column.
+const AGE_COLUMN_THRESHOLD: usize = 124;
 
-/// Non-account action rows listed below the configured accounts.
+/// Non-account action rows shown only in empty or filtered-empty states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) enum ListAction {
     ClearFilters,
@@ -144,273 +134,103 @@ struct RenderedItem {
     row_index: Option<usize>,
 }
 
-/// Picks the limiting window of `period`, preferring the default bucket.
-fn limiting(status: &AccountStatus, period: WindowPeriod) -> Option<&QuotaWindow> {
+struct WindowRowData {
+    label: String,
+    percent: Option<u8>,
+    stale: bool,
+    fallback_text: String,
+    fallback_role: ThemeRole,
+    reset: String,
+}
+
+/// Formats a quota window label per prototype rules (`5h`, `Week`, `Gemini 5h`, `Claude+GPT week`).
+pub(super) fn prototype_window_label(
+    provider: ProviderKind,
+    window: &QuotaWindow,
+    roomy: bool,
+) -> String {
     let default_bucket = ModelBucket::default_bucket();
-    status
-        .windows
-        .iter()
-        .filter(|window| window.period() == Some(period) && window.remaining.is_some())
-        .min_by_key(|window| (window.bucket != default_bucket, window.remaining))
-}
-
-/// Primary comparison summary shown at the right side of an account's first line.
-fn primary_quota_summary(
-    account: &AccountConfig,
-    status: Option<&AccountStatus>,
-    state: AccountState,
-    now: DateTime<Utc>,
-) -> (String, ThemeRole) {
-    match state {
-        AccountState::Cooling(Some(rem)) => {
-            return (format!("Resets in {}", span(rem)), ThemeRole::Attention);
+    let label = if window.bucket == default_bucket {
+        match window.period() {
+            Some(WindowPeriod::FiveHours) => "5h".to_owned(),
+            Some(WindowPeriod::Week) => "Week".to_owned(),
+            None => window.window_name.clone(),
         }
-        AccountState::Cooling(None) => {
-            return ("Cooldown active".to_owned(), ThemeRole::Attention);
-        }
-        AccountState::AuthRequired => {
-            return ("Press l to log in".to_owned(), ThemeRole::Attention);
-        }
-        AccountState::Disabled => {
-            if let Some(summary) = measured_window_summary(status, now, true) {
-                return (summary, ThemeRole::Supporting);
-            }
-            return ("Quota unknown".to_owned(), ThemeRole::Supporting);
-        }
-        AccountState::Unknown => {
-            return ("Quota unknown".to_owned(), ThemeRole::Supporting);
-        }
-        _ => {}
-    }
-
-    if let Some(summary) = measured_window_summary(status, now, false) {
-        let role = if matches!(state, AccountState::Exhausted | AccountState::ProbeError) {
-            ThemeRole::Failure
-        } else if matches!(state, AccountState::Partial) || summary.contains('~') {
-            ThemeRole::Attention
-        } else {
-            ThemeRole::Healthy
-        };
-        return (summary, role);
-    }
-
-    let Some(st) = status else {
-        return ("Quota unknown".to_owned(), ThemeRole::Supporting);
-    };
-    if st.windows.iter().any(QuotaWindow::is_unlimited) {
-        return ("Unlimited".to_owned(), ThemeRole::Healthy);
-    }
-    if let Some(budget) = st.key_budget.as_ref() {
-        return (
-            format!("Budget ${}", budget.remaining_usd),
-            if st.last_probe_error.is_some() {
-                ThemeRole::Attention
-            } else {
-                ThemeRole::Healthy
-            },
-        );
-    }
-    if let Some(metric) = st.metrics.first() {
-        return (
-            metric.compact_label(
-                st.last_probe_error.is_some() || metric.request_quota_expired_at(now),
-            ),
-            ThemeRole::Ink,
-        );
-    }
-    if let Some(win) = st.windows.iter().find(|w| w.has_reset_at(now)) {
-        let label = window_short_label(account.provider, win);
-        return (format!("{label} reset expected"), ThemeRole::Attention);
-    }
-    if st.last_probe_error.is_some() {
-        return ("Probe failed".to_owned(), ThemeRole::Failure);
-    }
-    ("Quota unknown".to_owned(), ThemeRole::Supporting)
-}
-
-fn window_short_label(provider: ProviderKind, window: &QuotaWindow) -> String {
-    let base = match window.period() {
-        Some(WindowPeriod::FiveHours) => "5h",
-        Some(WindowPeriod::Week) => "Week",
-        None => window.window_name.as_str(),
-    };
-    if window.bucket == ModelBucket::default_bucket() {
-        base.to_owned()
-    } else if provider == ProviderKind::Agy && window.bucket.as_str() == "claude" {
-        format!("{base} claude+gpt")
     } else {
-        format!("{base} {}", window.bucket)
+        let bucket = if provider == ProviderKind::Agy && window.bucket.as_str() == "claude" {
+            "Claude+GPT".to_owned()
+        } else {
+            capitalize_first(window.bucket.as_str())
+        };
+        let period = match window.period() {
+            Some(WindowPeriod::FiveHours) => "5h",
+            Some(WindowPeriod::Week) => "week",
+            None => window.window_name.as_str(),
+        };
+        format!("{bucket} {period}")
+    };
+    if roomy {
+        label
+    } else {
+        label.replace(" week", " wk")
     }
 }
 
-fn period_label(window: &QuotaWindow) -> &str {
-    match window.period() {
-        Some(WindowPeriod::FiveHours) => "5h",
-        Some(WindowPeriod::Week) => "Week",
-        None => window.window_name.as_str(),
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
     }
 }
 
-fn measured_window_summary(
-    status: Option<&AccountStatus>,
-    now: DateTime<Utc>,
-    compact_no_track: bool,
-) -> Option<String> {
-    let status = status?;
-    let window = limiting(status, WindowPeriod::FiveHours).or_else(|| {
-        status
-            .windows
-            .iter()
-            .filter(|w| w.remaining.is_some())
-            .min_by_key(|w| (w.bucket != ModelBucket::default_bucket(), w.remaining))
-    })?;
-    let reading = QuotaReading::from_window(
-        window,
-        status.last_probed_at,
-        status.last_probe_error.is_some(),
-        now,
-    );
-    let prefix = period_label(window);
-    match reading {
-        QuotaReading::Measured {
-            remaining,
-            freshness,
-            ..
-        } => {
-            let pct = match freshness {
-                QuotaFreshness::Fresh => format!("{remaining} left"),
-                QuotaFreshness::Stale => format!("~{remaining} left"),
-                QuotaFreshness::ProbeFailed => format!("{remaining} left (stale)"),
-            };
-            if compact_no_track {
-                Some(format!("{prefix} {pct}"))
-            } else {
-                Some(format!("{prefix} {} {pct}", quota_track(remaining.value())))
-            }
-        }
-        QuotaReading::ResetExpected => Some(format!("{prefix} reset expected")),
-        QuotaReading::Unlimited => Some("Unlimited".to_owned()),
-        QuotaReading::Unknown { .. } => None,
+const fn meter_role_for_percent(pct: u8, stale: bool) -> ThemeRole {
+    if stale {
+        ThemeRole::Supporting
+    } else if pct < QUOTA_CRITICAL_PERCENT {
+        ThemeRole::Failure
+    } else if pct < QUOTA_LOW_PERCENT {
+        ThemeRole::Attention
+    } else {
+        ThemeRole::Healthy
     }
 }
 
-/// Freshness, secondary windows, resets, and error detail shown on line 2 of an account row.
-fn secondary_line_text(
+fn compact_age_label(
+    probed: Option<&std::collections::HashSet<toly_core::AccountId>>,
     account: &AccountConfig,
     status: Option<&AccountStatus>,
-    state: AccountState,
-    probed: Option<&std::collections::HashSet<AccountId>>,
     now: DateTime<Utc>,
 ) -> String {
-    let mut parts: Vec<String> = Vec::new();
-
-    if let Some(done) = probed {
-        if !done.contains(&account.id) {
-            parts.push("Checking…".to_owned());
-        } else if status.is_some_and(|s| s.last_probe_error.is_some()) {
-            parts.push("Probe failed".to_owned());
-        } else {
-            parts.push("Updated".to_owned());
-        }
+    if probed.is_some_and(|done| !done.contains(&account.id)) {
+        return "Checking".to_owned();
     }
-
-    if let Some(st) = status {
-        if matches!(state, AccountState::Cooling(_)) {
-            if let Some(five) =
-                limiting(st, WindowPeriod::FiveHours).filter(|w| !w.has_reset_at(now))
-                && let Some(rem) = five.remaining
-            {
-                parts.push(format!("5h {rem} left"));
-            }
-        } else if let Some(week) = limiting(st, WindowPeriod::Week) {
-            if week.has_reset_at(now) {
-                parts.push("Week reset expected".to_owned());
-            } else if let Some(rem) = week.remaining {
-                let is_stale = st.last_probe_error.is_some()
-                    || week.state(st.last_probed_at, now) != WindowState::Fresh;
-                let pct = if is_stale {
-                    format!("~{rem}")
-                } else {
-                    rem.to_string()
-                };
-                if let Some(reset) = week.resets_at.filter(|r| *r > now) {
-                    parts.push(format!(
-                        "Week {pct} left · Resets in {}",
-                        span(reset.signed_duration_since(now))
-                    ));
-                } else {
-                    parts.push(format!("Week {pct} left"));
-                }
-            }
-        } else if let Some(five) = limiting(st, WindowPeriod::FiveHours)
-            && let Some(reset) = five.resets_at.filter(|r| *r > now)
-        {
-            parts.push(format!(
-                "Resets in {}",
-                span(reset.signed_duration_since(now))
-            ));
-        }
-
-        // Extra buckets/budgets/metrics for multi-bucket accounts (e.g. Agy, OpenCode).
-        let primary_bucket = limiting(st, WindowPeriod::FiveHours).map(|w| &w.bucket);
-        for item in summarize_buckets(Some(st), now) {
-            if item == "unknown" || item.starts_with("default:") {
-                continue;
-            }
-            if let Some(pb) = primary_bucket
-                && item.starts_with(&format!("{pb}:"))
-            {
-                continue;
-            }
-            parts.push(item);
-        }
-
-        if let Some(failure) = &st.last_probe_error {
-            let (summary, _) = plain_account_error(
-                &failure.message,
-                Some(account.id.as_str()),
-                failure.is_authentication(),
-            );
-            parts.push(summary);
-        }
-
-        let has_reset = st.windows.iter().any(|w| w.has_reset_at(now));
-        let has_measured = st
-            .windows
-            .iter()
-            .any(|w| w.remaining.is_some() && !w.has_reset_at(now));
-        if has_reset && !has_measured {
-            parts.push("Reset expected · unverified".to_owned());
-        }
-
-        if let Some(at) = st.last_probed_at {
-            let age = now.signed_duration_since(at).max(TimeDelta::zero());
-            let age_text = span(age);
-            if matches!(state, AccountState::Cooling(_)) {
-                parts.push(format!("Last reading {age_text} ago"));
-            } else if st.last_probe_error.is_some() {
-                if has_measured {
-                    parts.push(format!("Stale · Last reading {age_text} ago"));
-                } else {
-                    parts.push(format!("Last reading {age_text} ago"));
-                }
-            } else if age >= TimeDelta::minutes(FRESH_WINDOW_MINUTES) {
-                parts.push(format!("Stale · Checked {age_text} ago"));
-            } else {
-                parts.push(format!("Checked {age_text} ago"));
-            }
-        } else {
-            parts.push("Never checked".to_owned());
-        }
-    } else {
-        parts.push("Never checked".to_owned());
+    match status.and_then(|s| s.last_probed_at) {
+        Some(at) => format!(
+            "{} ago",
+            span(now.signed_duration_since(at).max(TimeDelta::zero()))
+        ),
+        None => "never".to_owned(),
     }
+}
 
-    parts.join(" · ")
+fn short_age_cell(
+    probed: Option<&std::collections::HashSet<toly_core::AccountId>>,
+    account: &AccountConfig,
+    status: Option<&AccountStatus>,
+    now: DateTime<Utc>,
+) -> String {
+    if probed.is_some_and(|done| !done.contains(&account.id)) {
+        return "Checking".to_owned();
+    }
+    match status.and_then(|s| s.last_probed_at) {
+        Some(at) => span(now.signed_duration_since(at).max(TimeDelta::zero())),
+        None => "Never".to_owned(),
+    }
 }
 
 impl AccountsFrame<'_> {
-    /// Renders either the Filters and sort sheet or the Accounts comparison list.
+    /// Renders either the Filters and sort sheet or the Accounts comparison table.
     pub(super) fn render_list(&self, frame: &mut Frame<'_>, area: Rect) {
         if let Some(draft) = &self.state.filters {
             self.render_filters(frame, area, draft);
@@ -418,7 +238,7 @@ impl AccountsFrame<'_> {
         }
         let Some(probe_regions) = ShellLayout::compute_responsive(
             area,
-            BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            BodyTracks::SingleColumn,
             SpanningBands::default(),
             FooterBehavior::Responsive { content_rows: 0 },
             false,
@@ -435,137 +255,64 @@ impl AccountsFrame<'_> {
             Some(ListRow::Account(account)) => Some(*account),
             _ => None,
         };
-        let total = self.data.accounts.len();
-        let title_right = format!("{total} account{}", if total == 1 { "" } else { "s" });
-        let context = self.list_context();
         let selected_action = self.state.list_selected_verb(self.data, &visible);
         let status = self.list_status(selected_account);
 
-        let tier = probe_regions.tier;
         let primary_w = usize::from(probe_regions.primary.width);
-        let has_table_header = tier != ShellTier::Compact && !visible.is_empty();
-        let items = match tier {
-            ShellTier::Compact => self.build_list_items(
-                &rows,
-                selected_row,
-                primary_w,
-                usize::from(probe_regions.primary.height),
-            ),
-            ShellTier::Laptop => self.build_laptop_items(&rows, selected_row, primary_w),
-            ShellTier::FullScreen => self.build_full_screen_items(&rows, selected_row, primary_w),
-        };
-        let left_rows: usize = usize::from(has_table_header)
-            + items.iter().map(|item| item.lines.len()).sum::<usize>();
-        let supporting = probe_regions.preview.map(|preview| {
-            self.build_supporting_track(
-                selected_account,
-                rows.get(selected_row),
-                usize::from(preview.width),
-                tier,
-            )
-        });
-        let right_rows = supporting.as_ref().map_or(0, |(_, lines)| 1 + lines.len());
-        let content_rows = u16::try_from(left_rows.max(right_rows)).unwrap_or(u16::MAX);
+        let has_table_header = !visible.is_empty();
+        let items = self.build_table_items(&rows, selected_row, primary_w);
+        let body_rows: usize =
+            usize::from(has_table_header) * 2 + items.iter().map(|i| i.lines.len()).sum::<usize>();
+        let content_rows = u16::try_from(body_rows).unwrap_or(u16::MAX);
 
         let spec = ResponsiveShellSpec {
             title: "Toly / Accounts",
-            title_right: Some(&title_right),
-            context: &context,
+            title_right: None,
+            context: "",
             selected_action: Some(selected_action),
             hints: ShellHints {
                 esc_label: Some("Back"),
                 menu: true,
                 help: true,
-                secondary: &[
-                    ("f", "Filters"),
-                    ("a", "Add"),
-                    ("i", "Import"),
-                    ("l", "Log in"),
-                    ("r", "Probe"),
-                ],
+                secondary: &[("f", "Filters"), ("a", "Add")],
                 override_mode: None,
             },
             status: status.as_ref().map(|(text, role)| ShellStatus {
                 text: text.as_str(),
                 role: *role,
             }),
-            tracks: BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            tracks: BodyTracks::SingleColumn,
             bands: SpanningBands::default(),
             footer: FooterBehavior::Responsive { content_rows },
         };
         let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
-        self.paint_list_body(
-            frame,
-            &regions,
-            &items,
-            selected_row,
-            tier,
-            has_table_header,
-            supporting,
-        );
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint_list_body(
-        &self,
-        frame: &mut Frame<'_>,
-        regions: &crate::tui::view::ShellRegions,
-        items: &[RenderedItem],
-        selected_row: usize,
-        tier: ShellTier,
-        has_table_header: bool,
-        supporting: Option<(String, Vec<Line<'static>>)>,
-    ) {
-        let primary_w = usize::from(regions.primary.width);
-        if has_table_header && regions.primary.height > 0 {
+        if has_table_header && regions.primary.height >= 2 {
             let header_rect = Rect::new(
                 regions.primary.x,
                 regions.primary.y,
                 regions.primary.width,
                 1,
             );
-            let header_line = match tier {
-                ShellTier::Laptop => self.laptop_header_line(primary_w),
-                ShellTier::FullScreen => self.full_screen_header_line(primary_w),
-                ShellTier::Compact => unreachable!("compact has no table header"),
-            };
+            let header_line = self.table_header_line(usize::from(regions.primary.width));
             render_clipped_lines(frame, header_rect, &[header_line]);
 
             let list_rect = Rect::new(
                 regions.primary.x,
-                regions.primary.y + 1,
+                regions.primary.y + 2,
                 regions.primary.width,
-                regions.primary.height.saturating_sub(1),
+                regions.primary.height.saturating_sub(2),
             );
             let rendered_lines =
-                window_list_items(items, selected_row, usize::from(list_rect.height));
+                window_list_items(&items, selected_row, usize::from(list_rect.height));
             frame.render_widget(Paragraph::new(rendered_lines), list_rect);
         } else {
             let rendered_lines =
-                window_list_items(items, selected_row, usize::from(regions.primary.height));
+                window_list_items(&items, selected_row, usize::from(regions.primary.height));
             frame.render_widget(Paragraph::new(rendered_lines), regions.primary);
         }
-
-        if let (Some(preview), Some((heading, lines))) = (regions.preview, supporting) {
-            render_passive_track(frame, preview, Some(&heading), &lines, self.theme);
-        }
-    }
-
-    fn list_context(&self) -> String {
-        let mut parts = vec![self.state.sort.label().to_owned()];
-        if self.state.filter != FilterMode::All {
-            parts.push(self.state.filter.label().to_owned());
-        }
-        if let Some(provider) = self.state.provider_filter {
-            parts.push(provider_short_name(provider).to_owned());
-        }
-        let counts = account_counts_summary(self.data);
-        if !counts.is_empty() {
-            parts.push(counts);
-        }
-        parts.join("  ·  ")
     }
 
     fn list_status(&self, selected: Option<&AccountConfig>) -> Option<(String, ThemeRole)> {
@@ -600,36 +347,65 @@ impl AccountsFrame<'_> {
         }
     }
 
-    fn build_list_items(
+    fn table_header_line(&self, width: usize) -> Line<'static> {
+        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
+        let has_age = width >= AGE_COLUMN_THRESHOLD;
+        let text = if roomy {
+            let mut line = format!(
+                "{UNSELECTED_PREFIX}{} {} {} {} {}",
+                fit_with_pad("Account", 18),
+                fit_with_pad("Agent", 17),
+                fit_with_pad("State", 19),
+                fit_with_pad("Window", 21),
+                fit_with_pad("Quota left", 18),
+            );
+            if has_age {
+                let age_w = width.saturating_sub(114);
+                line.push(' ');
+                line.push_str(&fit_with_pad("Reset", 13));
+                line.push(' ');
+                line.push_str(&fit_cells("Age", age_w));
+            } else {
+                let reset_w = width.saturating_sub(100);
+                line.push(' ');
+                line.push_str(&fit_cells("Reset", reset_w));
+            }
+            line
+        } else {
+            let quota_w = width.saturating_sub(62);
+            format!(
+                "{UNSELECTED_PREFIX}{} {} {} {} {}",
+                fit_with_pad("Account", 13),
+                fit_with_pad("Agent", 12),
+                fit_with_pad("State", 16),
+                fit_with_pad("Window", 15),
+                fit_cells("Quota left", quota_w),
+            )
+        };
+        Line::styled(text, self.theme.role(ThemeRole::Supporting))
+    }
+
+    fn build_table_items(
         &self,
         rows: &[ListRow<'_>],
         selected_row: usize,
         width: usize,
-        body_height: usize,
     ) -> Vec<RenderedItem> {
-        let account_count = rows
-            .iter()
-            .filter(|r| matches!(r, ListRow::Account(_)))
-            .count();
-        let action_count = rows.len().saturating_sub(account_count);
-        let spaced_rows = account_count * 3 + action_count;
-        let compact_dense = body_height > 0 && spaced_rows > body_height && account_count > 4;
-
         let mut items = Vec::new();
         self.append_empty_notice(&mut items);
 
-        let mut inserted_action_gap = false;
+        let total = rows.len();
         for (idx, row) in rows.iter().enumerate() {
             let selected = idx == selected_row;
             match row {
                 ListRow::Account(account) => {
-                    let lines = self.account_row_lines(account, selected, width, compact_dense);
+                    let lines = self.account_table_lines(account, selected, width);
                     items.push(RenderedItem {
                         lines,
                         selectable: true,
                         row_index: Some(idx),
                     });
-                    if !compact_dense {
+                    if idx + 1 < total {
                         items.push(RenderedItem {
                             lines: vec![group_gap()],
                             selectable: false,
@@ -638,18 +414,6 @@ impl AccountsFrame<'_> {
                     }
                 }
                 ListRow::Action(action) => {
-                    if compact_dense
-                        && !inserted_action_gap
-                        && idx > 0
-                        && matches!(rows.get(idx - 1), Some(ListRow::Account(_)))
-                    {
-                        items.push(RenderedItem {
-                            lines: vec![group_gap()],
-                            selectable: false,
-                            row_index: None,
-                        });
-                        inserted_action_gap = true;
-                    }
                     self.append_action_row(&mut items, *action, idx, selected, width);
                 }
             }
@@ -657,90 +421,366 @@ impl AccountsFrame<'_> {
         items
     }
 
-    fn account_row_lines(
+    fn account_window_rows(
+        &self,
+        account: &AccountConfig,
+        status: Option<&AccountStatus>,
+        acct_state: AccountState,
+        roomy: bool,
+    ) -> Vec<WindowRowData> {
+        let now = self.data.now;
+        let default_bucket = ModelBucket::default_bucket();
+        let default_cd = status.and_then(|st| st.active_cooldown(&default_bucket, now));
+        let mut out = Vec::new();
+
+        if let Some(st) = status {
+            let mut windows: Vec<&QuotaWindow> = st
+                .windows
+                .iter()
+                .filter(|w| {
+                    w.remaining.is_some()
+                        || w.is_unlimited()
+                        || w.has_reset_at(now)
+                        || w.resets_at.is_some()
+                })
+                .collect();
+            windows.sort_by_key(|w| {
+                let is_non_default = w.bucket != default_bucket;
+                let period_rank = match w.period() {
+                    Some(WindowPeriod::FiveHours) => 0u8,
+                    Some(WindowPeriod::Week) => 1,
+                    None => 2,
+                };
+                (is_non_default, period_rank)
+            });
+
+            for (idx, win) in windows.iter().enumerate() {
+                let label = prototype_window_label(account.provider, win, roomy);
+                let reading = QuotaReading::from_window(
+                    win,
+                    st.last_probed_at,
+                    st.last_probe_error.is_some(),
+                    now,
+                );
+                let reset_at = win.resets_at.or_else(|| {
+                    if idx == 0 {
+                        default_cd.map(|c| c.resets_at)
+                    } else {
+                        None
+                    }
+                });
+                let reset = reset_at.map_or_else(
+                    || "Unknown".to_owned(),
+                    |at| format_prototype_reset(at, now),
+                );
+                match reading {
+                    QuotaReading::Measured {
+                        remaining,
+                        freshness,
+                        ..
+                    } => {
+                        let stale = !matches!(freshness, QuotaFreshness::Fresh);
+                        out.push(WindowRowData {
+                            label,
+                            percent: Some(remaining.value()),
+                            stale,
+                            fallback_text: String::new(),
+                            fallback_role: ThemeRole::Ink,
+                            reset,
+                        });
+                    }
+                    QuotaReading::ResetExpected => {
+                        out.push(WindowRowData {
+                            label,
+                            percent: None,
+                            stale: false,
+                            fallback_text: "Reset expected".to_owned(),
+                            fallback_role: ThemeRole::Attention,
+                            reset: "Reset expected".to_owned(),
+                        });
+                    }
+                    QuotaReading::Unlimited => {
+                        out.push(WindowRowData {
+                            label,
+                            percent: None,
+                            stale: false,
+                            fallback_text: "Unlimited".to_owned(),
+                            fallback_role: ThemeRole::Healthy,
+                            reset,
+                        });
+                    }
+                    QuotaReading::Unknown { .. } => {
+                        out.push(WindowRowData {
+                            label,
+                            percent: None,
+                            stale: false,
+                            fallback_text: "Unknown".to_owned(),
+                            fallback_role: ThemeRole::Supporting,
+                            reset,
+                        });
+                    }
+                }
+            }
+
+            if let Some(budget) = &st.key_budget {
+                out.push(WindowRowData {
+                    label: "Budget".to_owned(),
+                    percent: None,
+                    stale: st.last_probe_error.is_some(),
+                    fallback_text: format!("${}", budget.remaining_usd),
+                    fallback_role: ThemeRole::Healthy,
+                    reset: "Unknown".to_owned(),
+                });
+            }
+            for metric in &st.metrics {
+                let is_stale =
+                    st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
+                let label = if roomy {
+                    "Requests".to_owned()
+                } else {
+                    "Req.".to_owned()
+                };
+                out.push(WindowRowData {
+                    label,
+                    percent: None,
+                    stale: is_stale,
+                    fallback_text: metric.compact_label(is_stale),
+                    fallback_role: if is_stale {
+                        ThemeRole::Attention
+                    } else {
+                        ThemeRole::Ink
+                    },
+                    reset: "Unknown".to_owned(),
+                });
+            }
+            for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
+                let covered = windows
+                    .iter()
+                    .any(|w| w.bucket == cd.bucket && w.resets_at.is_some());
+                if !covered && cd.bucket != default_bucket {
+                    let label = if account.provider == ProviderKind::Agy
+                        && cd.bucket.as_str() == "claude"
+                    {
+                        "Claude+GPT".to_owned()
+                    } else {
+                        capitalize_first(cd.bucket.as_str())
+                    };
+                    out.push(WindowRowData {
+                        label,
+                        percent: None,
+                        stale: false,
+                        fallback_text: "Cooldown".to_owned(),
+                        fallback_role: ThemeRole::Attention,
+                        reset: format_prototype_reset(cd.resets_at, now),
+                    });
+                }
+            }
+        }
+
+        if out.is_empty() {
+            let (fallback_text, fallback_role, reset) = match acct_state {
+                AccountState::Cooling(_) => (
+                    "Unknown".to_owned(),
+                    ThemeRole::Supporting,
+                    default_cd.map_or_else(
+                        || "Unknown".to_owned(),
+                        |cd| format_prototype_reset(cd.resets_at, now),
+                    ),
+                ),
+                AccountState::AuthRequired => (
+                    "Login required".to_owned(),
+                    ThemeRole::Attention,
+                    "Unknown".to_owned(),
+                ),
+                AccountState::Disabled => (
+                    "Disabled".to_owned(),
+                    ThemeRole::Supporting,
+                    "Unknown".to_owned(),
+                ),
+                _ => (
+                    "Unknown".to_owned(),
+                    ThemeRole::Supporting,
+                    "Unknown".to_owned(),
+                ),
+            };
+            out.push(WindowRowData {
+                label: "—".to_owned(),
+                percent: None,
+                stale: false,
+                fallback_text,
+                fallback_role,
+                reset,
+            });
+        }
+        out
+    }
+
+    fn quota_cell_spans(
+        &self,
+        row: &WindowRowData,
+        roomy: bool,
+        selected: bool,
+        quota_w: usize,
+    ) -> Vec<Span<'static>> {
+        if let Some(pct) = row.percent {
+            let meter_w = if roomy { 10 } else { 4 };
+            let prefix = if row.stale { "~" } else { "" };
+            let pct_text = format!("{prefix}{pct}%");
+            let pct_padded = format!("{pct_text:>5}");
+            let fill_role = meter_role_for_percent(pct, row.stale);
+            let mut spans = meter_spans(meter_w, pct, fill_role, selected, self.theme);
+            let used = meter_w + 1 + display_width(&pct_padded);
+            let pad = " ".repeat(quota_w.saturating_sub(used));
+            let text_style = if selected {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                self.theme.role(ThemeRole::Ink)
+            };
+            spans.push(Span::styled(format!(" {pct_padded}{pad}"), text_style));
+            spans
+        } else {
+            let style = if selected {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                self.theme.role(row.fallback_role)
+            };
+            vec![Span::styled(fit_with_pad(&row.fallback_text, quota_w), style)]
+        }
+    }
+
+    fn account_table_lines(
         &self,
         account: &AccountConfig,
         selected: bool,
         width: usize,
-        compact_dense: bool,
     ) -> Vec<Line<'static>> {
+        let roomy = width >= ROOMY_WIDTH_THRESHOLD;
+        let has_age = width >= AGE_COLUMN_THRESHOLD;
         let status = self.data.status(account);
-        let state = self.data.state_of(account);
-        let health = toly_core::AccountStatus::classify(
+        let acct_state = self.data.state_of(account);
+        let health = AccountStatus::classify(
             account,
             status,
             &ModelBucket::default_bucket(),
             self.data.now,
         );
-        let id_w = if width >= WIDE_ID_THRESHOLD {
-            ID_WIDTH_REGULAR
-        } else {
-            ID_WIDTH_COMPACT
-        };
-        let prefix = action_prefix(selected);
-        let fixed_w = 2 + id_w + 1 + PROVIDER_WIDTH + 1 + STATE_WIDTH + 1;
-        let quota_w = width.saturating_sub(fixed_w);
-
-        let id_cell = fit_with_pad(account.id.as_str(), id_w);
-        let prov_cell = fit_with_pad(provider_short_name(account.provider), PROVIDER_WIDTH);
-        let state_cell = fit_with_pad(state.label(), STATE_WIDTH);
-        let (quota_raw, quota_role) = primary_quota_summary(account, status, state, self.data.now);
-        let quota_cell = fit_cells(&quota_raw, quota_w);
-
-        let state_style_resolved = if matches!(state, AccountState::Cooling(_)) {
+        let state_style_resolved = if matches!(acct_state, AccountState::Cooling(_)) {
             health_style(health, self.theme)
         } else {
-            state_style(state, self.theme)
+            state_style(acct_state, self.theme)
         };
-        let line1 = if selected {
-            let text = format!("{prefix}{id_cell} {prov_cell} {state_cell} {quota_cell}");
-            let used = display_width(&text);
-            let pad = " ".repeat(width.saturating_sub(used));
-            Line::styled(
-                format!("{text}{pad}"),
-                self.theme.role(ThemeRole::Selection),
-            )
+        let win_rows = self.account_window_rows(account, status, acct_state, roomy);
+        let first_reset = win_rows
+            .first()
+            .map_or_else(|| "Unknown".to_owned(), |r| r.reset.clone());
+
+        let (id_w, agent_w, state_w, win_w, quota_w, reset_w, age_w) = if roomy {
+            let age_w = if has_age { width.saturating_sub(114) } else { 0 };
+            let reset_w = if has_age {
+                13
+            } else {
+                width.saturating_sub(100)
+            };
+            (18, 17, 19, 21, 18, reset_w, age_w)
         } else {
-            Line::from(vec![
-                Span::styled(prefix, self.theme.role(ThemeRole::Ink)),
-                Span::styled(id_cell, self.theme.role(ThemeRole::Ink)),
-                Span::raw(" "),
-                Span::styled(prov_cell, self.theme.role(ThemeRole::Supporting)),
-                Span::raw(" "),
-                Span::styled(state_cell, state_style_resolved),
-                Span::raw(" "),
-                Span::styled(quota_cell, self.theme.role(quota_role)),
-            ])
+            (13, 12, 16, 15, width.saturating_sub(62), 0, 0)
         };
 
-        let mut second_raw =
-            secondary_line_text(account, status, state, self.probed, self.data.now);
-        if compact_dense && display_width(&second_raw) < 48 {
-            let mut extra = vec![second_raw];
-            if matches!(state, AccountState::Disabled) {
-                extra.push("Excluded from routing".to_owned());
-            } else if matches!(state, AccountState::Unknown) {
-                extra.push("Probe to measure".to_owned());
+        let mut lines = Vec::with_capacity(win_rows.len() + usize::from(!roomy));
+        let age_text = short_age_cell(self.probed, account, status, self.data.now);
+
+        for (sub_idx, wrow) in win_rows.into_iter().enumerate() {
+            let first = sub_idx == 0;
+            let row_sel = selected && first;
+            let base_style = if row_sel {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                self.theme.role(ThemeRole::Ink)
+            };
+            let muted_style = if row_sel {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                self.theme.role(ThemeRole::Supporting)
+            };
+            let id_style = if row_sel {
+                self.theme.role(ThemeRole::Selection)
+            } else {
+                self.theme.role(ThemeRole::Ink)
+            };
+
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            if first {
+                spans.push(Span::styled(action_prefix(selected), id_style));
+                spans.push(Span::styled(
+                    fit_with_pad(account.id.as_str(), id_w),
+                    id_style,
+                ));
+                spans.push(Span::styled(" ", base_style));
+                spans.push(Span::styled(
+                    fit_with_pad(provider_display_name(account.provider), agent_w),
+                    base_style,
+                ));
+                spans.push(Span::styled(" ", base_style));
+                let st_style = if row_sel {
+                    self.theme.role(ThemeRole::Selection)
+                } else {
+                    state_style_resolved
+                };
+                spans.push(Span::styled(
+                    fit_with_pad(&acct_state.marked_label(), state_w),
+                    st_style,
+                ));
+            } else {
+                spans.push(Span::styled(
+                    format!(
+                        "{UNSELECTED_PREFIX}{} {} {}",
+                        " ".repeat(id_w),
+                        " ".repeat(agent_w),
+                        " ".repeat(state_w)
+                    ),
+                    Style::default(),
+                ));
             }
-            if !account.label.as_str().is_empty() && account.label.as_str() != account.id.as_str() {
-                extra.push(account.label.to_string());
+            spans.push(Span::styled(" ", base_style));
+            spans.push(Span::styled(fit_with_pad(&wrow.label, win_w), muted_style));
+            spans.push(Span::styled(" ", base_style));
+            spans.extend(self.quota_cell_spans(&wrow, roomy, row_sel, quota_w));
+
+            if roomy {
+                spans.push(Span::styled(" ", base_style));
+                if has_age {
+                    spans.push(Span::styled(
+                        fit_with_pad(&wrow.reset, reset_w),
+                        muted_style,
+                    ));
+                    spans.push(Span::styled(" ", base_style));
+                    let age_cell = if first { &age_text } else { "" };
+                    spans.push(Span::styled(fit_cells(age_cell, age_w), muted_style));
+                } else {
+                    spans.push(Span::styled(fit_cells(&wrow.reset, reset_w), muted_style));
+                }
             }
-            extra.push(format!("Priority {}", account.priority));
-            second_raw = extra.join(" · ");
+            lines.push(Line::from(spans));
         }
-        let second_body = fit_cells(&second_raw, width.saturating_sub(2));
-        let second_role = if matches!(health, AccountHealth::ProbeError)
-            && status.is_some_and(|s| s.last_probed_at.is_none())
-        {
-            ThemeRole::Failure
-        } else {
-            ThemeRole::Supporting
-        };
-        let line2 = Line::styled(
-            format!("{UNSELECTED_PREFIX}{second_body}"),
-            self.theme.role(second_role),
-        );
-        vec![line1, line2]
+
+        if !roomy {
+            let checked = compact_age_label(self.probed, account, status, self.data.now);
+            let meta = if status.is_some_and(|s| !s.windows.is_empty() || !s.cooldowns.is_empty())
+            {
+                format!("Checked {checked}    Next reset {first_reset}")
+            } else {
+                format!("Checked {checked}")
+            };
+            lines.push(Line::styled(
+                format!(
+                    "{UNSELECTED_PREFIX}{}",
+                    fit_cells(&meta, width.saturating_sub(2))
+                ),
+                self.theme.role(ThemeRole::Supporting),
+            ));
+        }
+
+        lines
     }
 
     fn append_empty_notice(&self, items: &mut Vec<RenderedItem>) {
@@ -793,1025 +833,6 @@ impl AccountsFrame<'_> {
             selectable: true,
             row_index: Some(idx),
         });
-    }
-
-    fn laptop_header_line(&self, width: usize) -> Line<'static> {
-        let next_w =
-            width.saturating_sub(2 + ID_WIDTH_REGULAR + 1 + PROVIDER_WIDTH + 1 + STATE_WIDTH + 1);
-        let text = format!(
-            "{UNSELECTED_PREFIX}{} {} {} {}",
-            fit_with_pad("Account", ID_WIDTH_REGULAR),
-            fit_with_pad("Provider", PROVIDER_WIDTH),
-            fit_with_pad("State", STATE_WIDTH),
-            fit_cells("Next window", next_w),
-        );
-        Line::styled(
-            text,
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        )
-    }
-
-    fn build_laptop_items(
-        &self,
-        rows: &[ListRow<'_>],
-        selected_row: usize,
-        width: usize,
-    ) -> Vec<RenderedItem> {
-        let mut items = Vec::new();
-        self.append_empty_notice(&mut items);
-
-        let mut inserted_action_gap = false;
-        let fixed_w = 2 + ID_WIDTH_REGULAR + 1 + PROVIDER_WIDTH + 1 + STATE_WIDTH + 1;
-        let next_w = width.saturating_sub(fixed_w);
-
-        for (idx, row) in rows.iter().enumerate() {
-            let selected = idx == selected_row;
-            match row {
-                ListRow::Account(account) => {
-                    let line = self.laptop_account_line(account, selected, width, next_w);
-                    items.push(RenderedItem {
-                        lines: vec![line],
-                        selectable: true,
-                        row_index: Some(idx),
-                    });
-                }
-                ListRow::Action(action) => {
-                    if !inserted_action_gap
-                        && idx > 0
-                        && matches!(rows.get(idx - 1), Some(ListRow::Account(_)))
-                    {
-                        items.push(RenderedItem {
-                            lines: vec![group_gap()],
-                            selectable: false,
-                            row_index: None,
-                        });
-                        inserted_action_gap = true;
-                    }
-                    self.append_action_row(&mut items, *action, idx, selected, width);
-                }
-            }
-        }
-        items
-    }
-
-    fn laptop_next_window_text(
-        &self,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        state: AccountState,
-        next_w: usize,
-    ) -> (String, ThemeRole) {
-        let (mut quota_raw, quota_role) =
-            primary_quota_summary(account, status, state, self.data.now);
-        if self.probed.is_some_and(|done| !done.contains(&account.id)) {
-            quota_raw = if let Some(measured) = measured_window_summary(status, self.data.now, true)
-            {
-                format!("Checking · {measured}")
-            } else {
-                "Checking…".to_owned()
-            };
-            return (quota_raw, ThemeRole::Attention);
-        }
-        let age = format_age_short(status.and_then(|s| s.last_probed_at), self.data.now);
-        let compact = match state {
-            AccountState::Unknown if quota_raw == "Quota unknown" => {
-                Some(format!("unknown · {age}"))
-            }
-            AccountState::Disabled if quota_raw == "Quota unknown" => {
-                Some(format!("disabled · {age}"))
-            }
-            AccountState::AuthRequired if quota_raw == "Press l to log in" => {
-                Some(format!("press l · {age}"))
-            }
-            _ => {
-                let candidate = format!("{quota_raw} · {age}");
-                if display_width(&candidate) <= next_w {
-                    Some(candidate)
-                } else {
-                    status.and_then(|s| s.last_probed_at).and_then(|at| {
-                        let short = format!(
-                            "{quota_raw} ({})",
-                            span(
-                                self.data
-                                    .now
-                                    .signed_duration_since(at)
-                                    .max(TimeDelta::zero()),
-                            )
-                        );
-                        (display_width(&short) <= next_w).then_some(short)
-                    })
-                }
-            }
-        };
-        if let Some(with_age) = compact
-            && display_width(&with_age) <= next_w
-        {
-            quota_raw = with_age;
-        }
-        (quota_raw, quota_role)
-    }
-
-    fn laptop_account_line(
-        &self,
-        account: &AccountConfig,
-        selected: bool,
-        width: usize,
-        next_w: usize,
-    ) -> Line<'static> {
-        let status = self.data.status(account);
-        let state = self.data.state_of(account);
-        let health = AccountStatus::classify(
-            account,
-            status,
-            &ModelBucket::default_bucket(),
-            self.data.now,
-        );
-        let prefix = action_prefix(selected);
-        let id_cell = fit_with_pad(account.id.as_str(), ID_WIDTH_REGULAR);
-        let prov_cell = fit_with_pad(provider_short_name(account.provider), PROVIDER_WIDTH);
-        let state_cell = fit_with_pad(state.label(), STATE_WIDTH);
-        let (quota_raw, quota_role) = self.laptop_next_window_text(account, status, state, next_w);
-        let quota_cell = fit_cells(&quota_raw, next_w);
-        let state_style_resolved = if matches!(state, AccountState::Cooling(_)) {
-            health_style(health, self.theme)
-        } else {
-            state_style(state, self.theme)
-        };
-        if selected {
-            let text = format!("{prefix}{id_cell} {prov_cell} {state_cell} {quota_cell}");
-            let pad = " ".repeat(width.saturating_sub(display_width(&text)));
-            Line::styled(
-                format!("{text}{pad}"),
-                self.theme.role(ThemeRole::Selection),
-            )
-        } else {
-            Line::from(vec![
-                Span::styled(prefix, self.theme.role(ThemeRole::Ink)),
-                Span::styled(id_cell, self.theme.role(ThemeRole::Ink)),
-                Span::raw(" "),
-                Span::styled(prov_cell, self.theme.role(ThemeRole::Supporting)),
-                Span::raw(" "),
-                Span::styled(state_cell, state_style_resolved),
-                Span::raw(" "),
-                Span::styled(quota_cell, self.theme.role(quota_role)),
-            ])
-        }
-    }
-
-    fn full_screen_columns(width: usize) -> (usize, usize, usize, usize, usize, usize, usize) {
-        let wide = width >= 110;
-        let id_w = if wide { 15 } else { 13 };
-        let prov_w = if wide { 9 } else { 8 };
-        let state_w = STATE_WIDTH - 1; // 14
-        let win_w = if wide { 11 } else { 9 };
-        let quota_w = if wide { 17 } else { 14 };
-        let reset_w = if wide { 20 } else { 13 };
-        let fixed = 2 + id_w + 1 + prov_w + 1 + state_w + 1 + win_w + 1 + quota_w + 1 + reset_w + 1;
-        let age_w = width.saturating_sub(fixed);
-        (id_w, prov_w, state_w, win_w, quota_w, reset_w, age_w)
-    }
-
-    fn full_screen_header_line(&self, width: usize) -> Line<'static> {
-        let (id_w, prov_w, state_w, win_w, quota_w, reset_w, age_w) =
-            Self::full_screen_columns(width);
-        let text = format!(
-            "{UNSELECTED_PREFIX}{} {} {} {} {} {} {}",
-            fit_with_pad("Account", id_w),
-            fit_with_pad("Provider", prov_w),
-            fit_with_pad("State", state_w),
-            fit_with_pad("Window", win_w),
-            fit_with_pad("Quota left", quota_w),
-            fit_with_pad("Resets (local)", reset_w),
-            fit_cells("Last checked", age_w),
-        );
-        Line::styled(
-            text,
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        )
-    }
-
-    fn full_screen_window_row(
-        &self,
-        account: &AccountConfig,
-        st: &AccountStatus,
-        win: &QuotaWindow,
-        fallback_reset: Option<DateTime<Utc>>,
-        reset_w: usize,
-    ) -> (String, String, ThemeRole, String) {
-        let now = self.data.now;
-        let win_label = window_short_label(account.provider, win);
-        let reading =
-            QuotaReading::from_window(win, st.last_probed_at, st.last_probe_error.is_some(), now);
-        let (quota_text, quota_role) = match reading {
-            QuotaReading::Measured {
-                remaining,
-                freshness,
-                ..
-            } => {
-                let track = quota_track(remaining.value());
-                let label = match freshness {
-                    QuotaFreshness::Fresh => format!("{track} {remaining:>3} left"),
-                    QuotaFreshness::Stale => format!("{track} ~{remaining} left"),
-                    QuotaFreshness::ProbeFailed => format!("{track} {remaining} (stale)"),
-                };
-                (label, reading.role(win.is_exhausted_at(now)))
-            }
-            QuotaReading::ResetExpected => ("Reset expected".to_owned(), ThemeRole::Attention),
-            QuotaReading::Unlimited => ("Unlimited".to_owned(), ThemeRole::Healthy),
-            QuotaReading::Unknown { .. } => ("unknown".to_owned(), ThemeRole::Supporting),
-        };
-        let reset_text = match win.resets_at.or(fallback_reset) {
-            Some(at) if at > now => {
-                let local = format_local_reset(at, now);
-                if reset_w >= 18 {
-                    format!("{local} ({})", span(at.signed_duration_since(now)))
-                } else {
-                    local
-                }
-            }
-            Some(_) => "Reset expected".to_owned(),
-            None => "--".to_owned(),
-        };
-        (win_label, quota_text, quota_role, reset_text)
-    }
-
-    fn account_full_screen_rows(
-        &self,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        acct_state: AccountState,
-        reset_w: usize,
-    ) -> Vec<(String, String, ThemeRole, String)> {
-        let now = self.data.now;
-        let mut out: Vec<(String, String, ThemeRole, String)> = Vec::new();
-        let default_bucket = ModelBucket::default_bucket();
-        let default_cd = status.and_then(|st| st.active_cooldown(&default_bucket, now));
-
-        if let Some(st) = status {
-            let mut windows: Vec<&QuotaWindow> = st
-                .windows
-                .iter()
-                .filter(|w| {
-                    w.remaining.is_some()
-                        || w.is_unlimited()
-                        || w.has_reset_at(now)
-                        || w.resets_at.is_some()
-                })
-                .collect();
-            windows.sort_by_key(|w| {
-                let is_non_default = w.bucket != default_bucket;
-                let period_rank = match w.period() {
-                    Some(WindowPeriod::FiveHours) => 0u8,
-                    Some(WindowPeriod::Week) => 1,
-                    None => 2,
-                };
-                (is_non_default, period_rank)
-            });
-
-            for (idx, win) in windows.iter().enumerate() {
-                let fallback_reset = if idx == 0 {
-                    default_cd.map(|c| c.resets_at)
-                } else {
-                    None
-                };
-                out.push(self.full_screen_window_row(account, st, win, fallback_reset, reset_w));
-            }
-            self.append_full_screen_extras(&mut out, st, &windows, reset_w);
-        }
-
-        if out.is_empty() {
-            let (fallback, role) = match acct_state {
-                AccountState::AuthRequired => {
-                    ("Press l to log in".to_owned(), ThemeRole::Attention)
-                }
-                AccountState::Disabled => ("Excluded".to_owned(), ThemeRole::Supporting),
-                AccountState::ProbeError => ("Probe failed".to_owned(), ThemeRole::Failure),
-                _ => ("unknown".to_owned(), ThemeRole::Supporting),
-            };
-            out.push(("--".to_owned(), fallback, role, "--".to_owned()));
-        }
-        out
-    }
-
-    fn append_full_screen_extras(
-        &self,
-        out: &mut Vec<(String, String, ThemeRole, String)>,
-        st: &AccountStatus,
-        windows: &[&QuotaWindow],
-        reset_w: usize,
-    ) {
-        let now = self.data.now;
-        let default_bucket = ModelBucket::default_bucket();
-        if let Some(budget) = &st.key_budget {
-            let role = if st.last_probe_error.is_some() {
-                ThemeRole::Attention
-            } else {
-                ThemeRole::Healthy
-            };
-            out.push((
-                "Budget".to_owned(),
-                format!("${}", budget.remaining_usd),
-                role,
-                "--".to_owned(),
-            ));
-        }
-        for metric in &st.metrics {
-            let is_stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
-            out.push((
-                "Requests".to_owned(),
-                metric.compact_label(is_stale),
-                if is_stale {
-                    ThemeRole::Attention
-                } else {
-                    ThemeRole::Ink
-                },
-                "--".to_owned(),
-            ));
-        }
-        for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
-            let already_shown = windows
-                .iter()
-                .any(|w| w.bucket == cd.bucket && w.resets_at.is_some());
-            if !already_shown {
-                let cd_win = if cd.bucket == default_bucket {
-                    "Cooldown".to_owned()
-                } else {
-                    cd.bucket.to_string()
-                };
-                let local = format_local_reset(cd.resets_at, now);
-                let reset_text = if cd.resets_at > now && reset_w >= 18 {
-                    format!(
-                        "{local} ({})",
-                        span(cd.resets_at.signed_duration_since(now))
-                    )
-                } else {
-                    local
-                };
-                out.push((
-                    cd_win,
-                    "Blocked".to_owned(),
-                    ThemeRole::Attention,
-                    reset_text,
-                ));
-            }
-        }
-    }
-
-    fn full_screen_age_text(
-        &self,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        state: AccountState,
-        age_w: usize,
-    ) -> String {
-        if self.probed.is_some_and(|done| !done.contains(&account.id)) {
-            return "Checking…".to_owned();
-        }
-        let base = if let Some(st) = status {
-            if let Some(at) = st.last_probed_at {
-                let age = self
-                    .data
-                    .now
-                    .signed_duration_since(at)
-                    .max(TimeDelta::zero());
-                let age_text = format_age_short(Some(at), self.data.now);
-                if st.last_probe_error.is_some() || age >= TimeDelta::minutes(FRESH_WINDOW_MINUTES)
-                {
-                    format!("Stale · {age_text}")
-                } else {
-                    age_text
-                }
-            } else if st.last_probe_error.is_some() {
-                "Probe failed".to_owned()
-            } else {
-                "Never checked".to_owned()
-            }
-        } else {
-            "Never checked".to_owned()
-        };
-
-        if age_w < 18 {
-            return base;
-        }
-        let candidate = if let Some(failure) = status.and_then(|s| s.last_probe_error.as_ref()) {
-            let (summary, _) = plain_account_error(
-                &failure.message,
-                Some(account.id.as_str()),
-                failure.is_authentication(),
-            );
-            if summary.starts_with(account.id.as_str()) {
-                if failure.is_authentication() {
-                    format!("{base} · login")
-                } else {
-                    base.clone()
-                }
-            } else {
-                format!("{base} · {summary}")
-            }
-        } else if matches!(state, AccountState::Disabled) {
-            format!("{base} · off")
-        } else if let Some(cd) =
-            status.and_then(|s| s.active_cooldown(&ModelBucket::default_bucket(), self.data.now))
-        {
-            format!("{base} · {}", cd.reason)
-        } else {
-            let pri = format!("{base} · Priority {}", account.priority);
-            if display_width(&pri) <= age_w {
-                pri
-            } else {
-                format!("{base} · Pri {}", account.priority)
-            }
-        };
-        if display_width(&candidate) <= age_w {
-            candidate
-        } else {
-            base
-        }
-    }
-
-    fn build_full_screen_items(
-        &self,
-        rows: &[ListRow<'_>],
-        selected_row: usize,
-        width: usize,
-    ) -> Vec<RenderedItem> {
-        let mut items = Vec::new();
-        self.append_empty_notice(&mut items);
-
-        let mut inserted_action_gap = false;
-        for (idx, row) in rows.iter().enumerate() {
-            let selected = idx == selected_row;
-            match row {
-                ListRow::Account(account) => {
-                    items.push(RenderedItem {
-                        lines: self.full_screen_account_lines(account, selected, width),
-                        selectable: true,
-                        row_index: Some(idx),
-                    });
-                }
-                ListRow::Action(action) => {
-                    if !inserted_action_gap
-                        && idx > 0
-                        && matches!(rows.get(idx - 1), Some(ListRow::Account(_)))
-                    {
-                        items.push(RenderedItem {
-                            lines: vec![group_gap()],
-                            selectable: false,
-                            row_index: None,
-                        });
-                        inserted_action_gap = true;
-                    }
-                    self.append_action_row(&mut items, *action, idx, selected, width);
-                }
-            }
-        }
-        items
-    }
-
-    fn full_screen_account_lines(
-        &self,
-        account: &AccountConfig,
-        selected: bool,
-        width: usize,
-    ) -> Vec<Line<'static>> {
-        let (id_w, prov_w, state_w, win_w, quota_w, reset_w, age_w) =
-            Self::full_screen_columns(width);
-        let status = self.data.status(account);
-        let acct_state = self.data.state_of(account);
-        let health = AccountStatus::classify(
-            account,
-            status,
-            &ModelBucket::default_bucket(),
-            self.data.now,
-        );
-        let state_style_resolved = if matches!(acct_state, AccountState::Cooling(_)) {
-            health_style(health, self.theme)
-        } else {
-            state_style(acct_state, self.theme)
-        };
-        let win_rows = self.account_full_screen_rows(account, status, acct_state, reset_w);
-        let age_raw = self.full_screen_age_text(account, status, acct_state, age_w);
-        let age_cell = fit_cells(&age_raw, age_w);
-        let age_role = if age_raw.starts_with("Stale") || age_raw == "Probe failed" {
-            ThemeRole::Attention
-        } else {
-            ThemeRole::Supporting
-        };
-
-        let mut account_lines = Vec::with_capacity(win_rows.len());
-        for (sub_idx, (win_raw, quota_raw, quota_role, reset_raw)) in
-            win_rows.into_iter().enumerate()
-        {
-            let win_cell = fit_with_pad(&win_raw, win_w);
-            let quota_cell = fit_with_pad(&quota_raw, quota_w);
-            let reset_cell = fit_with_pad(&reset_raw, reset_w);
-            if sub_idx == 0 {
-                let prefix = action_prefix(selected);
-                let id_cell = fit_with_pad(account.id.as_str(), id_w);
-                let prov_cell = fit_with_pad(provider_short_name(account.provider), prov_w);
-                let state_cell = fit_with_pad(acct_state.label(), state_w);
-                if selected {
-                    let text = format!(
-                        "{prefix}{id_cell} {prov_cell} {state_cell} {win_cell} {quota_cell} {reset_cell} {age_cell}"
-                    );
-                    let pad = " ".repeat(width.saturating_sub(display_width(&text)));
-                    account_lines.push(Line::styled(
-                        format!("{text}{pad}"),
-                        self.theme.role(ThemeRole::Selection),
-                    ));
-                } else {
-                    account_lines.push(Line::from(vec![
-                        Span::styled(prefix, self.theme.role(ThemeRole::Ink)),
-                        Span::styled(id_cell, self.theme.role(ThemeRole::Ink)),
-                        Span::raw(" "),
-                        Span::styled(prov_cell, self.theme.role(ThemeRole::Supporting)),
-                        Span::raw(" "),
-                        Span::styled(state_cell, state_style_resolved),
-                        Span::raw(" "),
-                        Span::styled(win_cell, self.theme.role(ThemeRole::Ink)),
-                        Span::raw(" "),
-                        Span::styled(quota_cell, self.theme.role(quota_role)),
-                        Span::raw(" "),
-                        Span::styled(reset_cell, self.theme.role(ThemeRole::Supporting)),
-                        Span::raw(" "),
-                        Span::styled(age_cell.clone(), self.theme.role(age_role)),
-                    ]));
-                }
-            } else {
-                let blank_left = format!(
-                    "{UNSELECTED_PREFIX}{} {} {} ",
-                    " ".repeat(id_w),
-                    " ".repeat(prov_w),
-                    " ".repeat(state_w),
-                );
-                let cont_note = if win_raw.contains("Budget") || win_raw.contains("Requests") {
-                    "account metric"
-                } else if age_raw.starts_with("Stale") {
-                    "stale window"
-                } else {
-                    "active window"
-                };
-                account_lines.push(Line::from(vec![
-                    Span::styled(blank_left, self.theme.role(ThemeRole::Ink)),
-                    Span::styled(win_cell, self.theme.role(ThemeRole::Ink)),
-                    Span::raw(" "),
-                    Span::styled(quota_cell, self.theme.role(quota_role)),
-                    Span::raw(" "),
-                    Span::styled(reset_cell, self.theme.role(ThemeRole::Supporting)),
-                    Span::raw(" "),
-                    Span::styled(
-                        fit_cells(cont_note, age_w),
-                        self.theme.role(ThemeRole::Supporting),
-                    ),
-                ]));
-            }
-        }
-        account_lines
-    }
-
-    fn account_cause_lines(
-        &self,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        state: AccountState,
-        width: usize,
-    ) -> Vec<(String, ThemeRole)> {
-        let now = self.data.now;
-        let wrap = |text: &str, role: ThemeRole| -> Vec<(String, ThemeRole)> {
-            wrap_prose(text, width)
-                .into_iter()
-                .map(|line| (line, role))
-                .collect()
-        };
-
-        if let Some(failure) = status.and_then(|s| s.last_probe_error.as_ref()) {
-            let (summary, fix) = plain_account_error(
-                &failure.message,
-                Some(account.id.as_str()),
-                failure.is_authentication(),
-            );
-            let msg = match fix {
-                Some(hint) => format!("{summary}. Next: {hint}"),
-                None => summary,
-            };
-            let role = if failure.is_authentication() {
-                ThemeRole::Attention
-            } else {
-                ThemeRole::Failure
-            };
-            return wrap(&msg, role);
-        }
-
-        match state {
-            AccountState::Cooling(_) => {
-                if let Some(cd) =
-                    status.and_then(|s| s.active_cooldown(&ModelBucket::default_bucket(), now))
-                {
-                    let reset = format_local_reset(cd.resets_at, now);
-                    let msg = format!("{}. Selection skips this account until {reset}.", cd.reason);
-                    return wrap(&msg, ThemeRole::Attention);
-                }
-                wrap(
-                    "Cooldown active; selection skips this account until reset.",
-                    ThemeRole::Attention,
-                )
-            }
-            AccountState::Exhausted => wrap(
-                "Active quota window is exhausted. Selection skips this account until reset.",
-                ThemeRole::Failure,
-            ),
-            AccountState::Partial => wrap(
-                "Default bucket is available; a model-specific bucket has an active cooldown.",
-                ThemeRole::Attention,
-            ),
-            AccountState::Disabled => wrap(
-                "Excluded from automatic routing. Press Space to enable.",
-                ThemeRole::Supporting,
-            ),
-            AccountState::Unknown => wrap(
-                "No saved quota reading yet. Press r to probe.",
-                ThemeRole::Supporting,
-            ),
-            AccountState::AuthRequired => wrap(
-                "Login required before this account can run. Press l to log in.",
-                ThemeRole::Attention,
-            ),
-            AccountState::ProbeError => {
-                wrap("Last probe failed. Press r to retry.", ThemeRole::Failure)
-            }
-            AccountState::Ready => {
-                let is_stale = status.and_then(|s| s.last_probed_at).is_some_and(|at| {
-                    now.signed_duration_since(at) >= TimeDelta::minutes(FRESH_WINDOW_MINUTES)
-                });
-                if is_stale {
-                    wrap(
-                        "Eligible for selection; cached quota reading is stale. Press r to refresh.",
-                        ThemeRole::Attention,
-                    )
-                } else {
-                    wrap("Eligible for automatic selection.", ThemeRole::Healthy)
-                }
-            }
-        }
-    }
-
-    fn build_supporting_track(
-        &self,
-        selected: Option<&AccountConfig>,
-        focused_row: Option<&ListRow<'_>>,
-        preview_w: usize,
-        tier: ShellTier,
-    ) -> (String, Vec<Line<'static>>) {
-        let Some(account) = selected else {
-            return self.action_supporting_track(focused_row, preview_w);
-        };
-        let status = self.data.status(account);
-        let acct_state = self.data.state_of(account);
-        let mut lines = Vec::new();
-        self.append_supporting_identity(&mut lines, account, status, tier);
-        lines.push(group_gap());
-        self.append_supporting_windows(&mut lines, account, status, preview_w, tier);
-        lines.push(group_gap());
-        lines.push(Line::styled(
-            acct_state.label(),
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        ));
-        for (cause_line, role) in self.account_cause_lines(account, status, acct_state, preview_w) {
-            lines.push(Line::styled(cause_line, self.theme.role(role)));
-        }
-        lines.push(group_gap());
-        self.append_profile_facts(&mut lines, account, None, preview_w, tier);
-        self.append_supporting_footer_sections(&mut lines, account, preview_w, tier);
-        (account.id.to_string(), lines)
-    }
-
-    fn action_supporting_track(
-        &self,
-        focused_row: Option<&ListRow<'_>>,
-        preview_w: usize,
-    ) -> (String, Vec<Line<'static>>) {
-        let (heading, desc) = match focused_row {
-            Some(ListRow::Action(ListAction::Filters)) => (
-                "Filters and sort",
-                "Filter by state or provider and choose list sort order.",
-            ),
-            Some(ListRow::Action(ListAction::Add)) => (
-                "Add account",
-                "Create a new isolated account profile and optionally log in.",
-            ),
-            Some(ListRow::Action(ListAction::Import)) => (
-                "Import installed CLIs",
-                "Scan installed provider logins and import selected accounts.",
-            ),
-            Some(ListRow::Action(ListAction::ClearFilters)) => (
-                "Clear filters",
-                "Reset active state and provider filters to show all accounts.",
-            ),
-            _ => ("Accounts", "Add an account or import existing CLI logins."),
-        };
-        let counts = account_counts_summary(self.data);
-        let mut lines = Vec::new();
-        for wrapped in wrap_prose(desc, preview_w) {
-            lines.push(Line::styled(wrapped, self.theme.role(ThemeRole::Ink)));
-        }
-        if !counts.is_empty() {
-            lines.push(group_gap());
-            for wrapped in wrap_cells(&counts, preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-        (heading.to_owned(), lines)
-    }
-
-    fn append_supporting_identity(
-        &self,
-        lines: &mut Vec<Line<'static>>,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        tier: ShellTier,
-    ) {
-        let now = self.data.now;
-        let login = AccountStatus::login_label(status);
-        let checked = if self.probed.is_some_and(|done| !done.contains(&account.id)) {
-            format!(
-                "Checking… · {}",
-                format_age_short(status.and_then(|s| s.last_probed_at), now)
-            )
-        } else {
-            status.and_then(|s| s.last_probed_at).map_or_else(
-                || "Never checked".to_owned(),
-                |at| format!("Checked {}", format_age_short(Some(at), now)),
-            )
-        };
-        let active_sessions = status.map_or(0, |s| s.sessions.count());
-        if tier == ShellTier::Laptop {
-            lines.push(Line::styled(
-                format!(
-                    "{}  ·  {}  ·  Priority {}",
-                    provider_display_name(account.provider),
-                    account.label,
-                    account.priority
-                ),
-                self.theme.role(ThemeRole::Ink),
-            ));
-            lines.push(Line::styled(
-                format!("Login {login}  ·  {checked}  ·  {active_sessions} active"),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        } else {
-            lines.push(Line::styled(
-                format!(
-                    "{}    {}    Login {login}",
-                    provider_display_name(account.provider),
-                    account.label
-                ),
-                self.theme.role(ThemeRole::Ink),
-            ));
-            lines.push(Line::styled(
-                format!(
-                    "{checked}  ·  Priority {}  ·  {}  ·  {active_sessions} active sessions",
-                    account.priority,
-                    if account.enabled {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    }
-                ),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
-    }
-
-    fn append_supporting_windows(
-        &self,
-        lines: &mut Vec<Line<'static>>,
-        account: &AccountConfig,
-        status: Option<&AccountStatus>,
-        preview_w: usize,
-        tier: ShellTier,
-    ) {
-        let now = self.data.now;
-        let heading = if tier == ShellTier::Laptop {
-            format!(
-                "{:<22} {}",
-                "Quota left",
-                fit_cells("Resets (local)", preview_w.saturating_sub(23))
-            )
-        } else {
-            format!(
-                "{:<14} {:<20} {}",
-                "Window",
-                "Quota left",
-                fit_cells("Resets (local)", preview_w.saturating_sub(36))
-            )
-        };
-        let Some(st) = status.filter(|st| {
-            !st.windows.is_empty()
-                || st.key_budget.is_some()
-                || !st.metrics.is_empty()
-                || st.cooldowns.iter().any(|c| c.is_active(now))
-        }) else {
-            for item in summarize_buckets(status, now) {
-                lines.push(Line::styled(item, self.theme.role(ThemeRole::Supporting)));
-            }
-            return;
-        };
-        lines.push(Line::styled(
-            heading,
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        ));
-        for win in &st.windows {
-            lines.push(self.supporting_window_line(account, st, win, preview_w, tier));
-        }
-        if let Some(budget) = &st.key_budget {
-            lines.push(Line::styled(
-                budget.summary_line(st.last_probe_error.is_some()),
-                self.theme.role(ThemeRole::Ink),
-            ));
-        }
-        for metric in &st.metrics {
-            let is_stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
-            lines.push(Line::styled(
-                metric.summary_line(is_stale),
-                self.theme.role(ThemeRole::Ink),
-            ));
-        }
-        for cd in st.cooldowns.iter().filter(|c| c.is_active(now)) {
-            let rem = cd.remaining(now).map_or_else(String::new, span);
-            let local = format_local_reset(cd.resets_at, now);
-            lines.push(Line::styled(
-                format!("Cooldown ({}): {} · {local} ({rem})", cd.bucket, cd.reason),
-                self.theme.role(ThemeRole::Attention),
-            ));
-        }
-    }
-
-    fn supporting_window_line(
-        &self,
-        account: &AccountConfig,
-        st: &AccountStatus,
-        win: &QuotaWindow,
-        preview_w: usize,
-        tier: ShellTier,
-    ) -> Line<'static> {
-        let now = self.data.now;
-        let name = window_short_label(account.provider, win);
-        let reading =
-            QuotaReading::from_window(win, st.last_probed_at, st.last_probe_error.is_some(), now);
-        let quota_part = match reading {
-            QuotaReading::Measured {
-                remaining,
-                freshness,
-                ..
-            } => {
-                let track = quota_track(remaining.value());
-                match freshness {
-                    QuotaFreshness::Fresh => format!("{track} {remaining:>3} left"),
-                    QuotaFreshness::Stale => format!("{track} ~{remaining} left"),
-                    QuotaFreshness::ProbeFailed => format!("{track} {remaining} (stale)"),
-                }
-            }
-            QuotaReading::ResetExpected => "Reset expected".to_owned(),
-            QuotaReading::Unlimited => "Unlimited".to_owned(),
-            QuotaReading::Unknown { .. } => "unknown".to_owned(),
-        };
-        let reset_part = match win.resets_at {
-            Some(at) if at > now => {
-                let local = format_local_reset(at, now);
-                let with_cd = format!("{local} ({})", span(at.signed_duration_since(now)));
-                let left_cols = if tier == ShellTier::Laptop { 22 } else { 35 };
-                if left_cols + display_width(&with_cd) <= preview_w {
-                    with_cd
-                } else {
-                    local
-                }
-            }
-            Some(_) => "Reset expected".to_owned(),
-            None => "--".to_owned(),
-        };
-        let line_str = if tier == ShellTier::Laptop {
-            format!(
-                "{:<5} {:<16} {reset_part}",
-                fit_cells(&name, 5),
-                fit_cells(&quota_part, 16)
-            )
-        } else {
-            format!(
-                "{:<14} {:<20} {reset_part}",
-                fit_cells(&name, 14),
-                fit_cells(&quota_part, 20)
-            )
-        };
-        Line::styled(
-            line_str,
-            reading.style(win.is_exhausted_at(now), self.theme),
-        )
-    }
-
-    fn append_supporting_footer_sections(
-        &self,
-        lines: &mut Vec<Line<'static>>,
-        account: &AccountConfig,
-        preview_w: usize,
-        tier: ShellTier,
-    ) {
-        if self.state.show_telemetry || tier == ShellTier::FullScreen {
-            lines.push(group_gap());
-            let summary = self.telemetry.and_then(|map| map.get(&account.id));
-            if summary.is_some() || self.state.show_telemetry {
-                lines.extend(side_panel_lines(summary, self.theme));
-            } else {
-                lines.push(Line::styled(
-                    "Session metrics",
-                    self.theme
-                        .role(ThemeRole::Heading)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                lines.push(Line::styled(
-                    "No cached local session metrics yet (open Stats or press T).",
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-
-        if tier == ShellTier::FullScreen {
-            lines.push(group_gap());
-            lines.push(Line::styled(
-                "Selection & routing",
-                self.theme
-                    .role(ThemeRole::Heading)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            let routing_note = format!(
-                "Priority {} (lower runs first). Readings stay fresh for {FRESH_WINDOW_MINUTES}m; active sort is {}, filter is {}.",
-                account.priority,
-                self.state.sort.label(),
-                self.state.filter.label()
-            );
-            for wrapped in wrap_prose(&routing_note, preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-
-        let fleet = account_counts_summary(self.data);
-        if !fleet.is_empty() && self.data.accounts.len() > 1 {
-            lines.push(group_gap());
-            lines.push(Line::styled(
-                "Fleet",
-                self.theme
-                    .role(ThemeRole::Heading)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            for wrapped in wrap_cells(&fleet, preview_w) {
-                lines.push(Line::styled(
-                    wrapped,
-                    self.theme.role(ThemeRole::Supporting),
-                ));
-            }
-        }
-
-        lines.push(group_gap());
-        lines.push(Line::styled(
-            "Scoped actions",
-            self.theme
-                .role(ThemeRole::Heading)
-                .add_modifier(Modifier::BOLD),
-        ));
-        let action_rows: &[&str] = if tier == ShellTier::FullScreen {
-            &[
-                "Enter  Open account details & subviews   f      Filters and sort order",
-                "o / e  Options or edit account           a / i  Add account / Import CLIs",
-                "l / r  Log in or probe all accounts      s / p  Cycle sort / provider",
-                "Space  Enable or disable in routing      / / ?  Menu search or Help",
-            ]
-        } else {
-            &[
-                "Enter  Open detail & subviews",
-                "o / e  Options or edit metadata",
-                "l / r  Log in or probe accounts",
-                "Space  Enable or disable routing",
-            ]
-        };
-        for action_row in action_rows {
-            lines.push(Line::styled(
-                fit_cells(action_row, preview_w),
-                self.theme.role(ThemeRole::Supporting),
-            ));
-        }
     }
 
     fn render_filters(&self, frame: &mut Frame<'_>, area: Rect, draft: &FiltersDraft) {
@@ -2072,16 +1093,16 @@ impl AccountsState {
     }
 
     fn list_rows<'a>(data: AccountsData<'a>, visible: &[&'a AccountConfig]) -> Vec<ListRow<'a>> {
-        let mut rows: Vec<ListRow<'a>> = visible.iter().copied().map(ListRow::Account).collect();
-        if !data.accounts.is_empty() && visible.is_empty() {
-            rows.push(ListRow::Action(ListAction::ClearFilters));
+        if data.accounts.is_empty() {
+            return vec![
+                ListRow::Action(ListAction::Add),
+                ListRow::Action(ListAction::Import),
+            ];
         }
-        if !data.accounts.is_empty() {
-            rows.push(ListRow::Action(ListAction::Filters));
+        if visible.is_empty() {
+            return vec![ListRow::Action(ListAction::ClearFilters)];
         }
-        rows.push(ListRow::Action(ListAction::Add));
-        rows.push(ListRow::Action(ListAction::Import));
-        rows
+        visible.iter().copied().map(ListRow::Account).collect()
     }
 
     fn resolve_list_row_index(&self, data: AccountsData<'_>, visible: &[&AccountConfig]) -> usize {
