@@ -1,8 +1,8 @@
 use super::*;
 use crate::tui::snapshots::assert_snapshot;
 use crate::tui::testing::fixtures::{IsolatedTestPaths, fixed_now};
-use crate::tui::testing::{ColorCapability, RenderedFrame, VIEWPORTS, Viewport};
-use crate::tui::theme::Theme;
+use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
+use crate::tui::theme::{Theme, ThemeRole};
 use chrono::{Duration, Utc};
 use ratatui::style::Modifier;
 use toly_core::{
@@ -708,77 +708,44 @@ fn group_choices_match_existing_report() {
     }
 }
 
+fn assert_wide_preview_passive(
+    frame: &RenderedFrame,
+    regions: &crate::tui::view::ShellRegions,
+    viewport: Viewport,
+    text: &str,
+) {
+    assert!(
+        text.contains("Token breakdown")
+            && text.contains("60.0k/200.0k (30%)")
+            && text.contains("Average TTFT 920ms"),
+        "wide preview missing selected group details:\n{text}"
+    );
+    let right_x = regions.tracks.expect("two tracks").right.left();
+    let buffer = frame.buffer();
+    for y in 3..regions.footer.y {
+        let mut right_row = String::new();
+        for x in right_x..viewport.columns {
+            let cell = &buffer[(x, y)];
+            assert!(
+                !cell.modifier.contains(Modifier::REVERSED),
+                "wide preview cell ({x},{y}) must not carry REVERSED"
+            );
+            right_row.push_str(cell.symbol());
+        }
+        assert!(
+            !right_row.contains("> "),
+            "wide preview row {y} must not contain selection marker: {right_row}"
+        );
+    }
+}
+
 #[test]
 fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
     let now = fixed_now();
     let (mut state, statuses) = multi_day_fixture(now);
 
     for viewport in Viewport::ALL {
-        let frame = render_frame(
-            &state,
-            &statuses,
-            now,
-            viewport,
-            ColorCapability::Monochrome,
-        );
-        let text = frame.assert_layout_invariants(
-            ColorCapability::Monochrome,
-            &[
-                "Enter Details",
-                "f Period/group",
-                "Esc Back",
-                "/ Menu",
-                "? Help",
-            ],
-            "> ",
-            &[
-                "Toly / Usage",
-                "Last 7 days",
-                "By account",
-                "Updated 2m ago",
-                "Tokens",
-                "Cache hit",
-                "Spend (estimate)",
-                "Sessions",
-                "Daily spend (USD, est.)",
-                "claude-work",
-                "codex-home",
-                "Period and grouping",
-            ],
-        );
-        assert!(!text.contains("NaN"), "{text}");
-
-        // Wide viewport (128x38) renders a passive preview with no selection marker or reverse video.
-        if viewport == Viewport::WIDE {
-            let preview_text = frame.text();
-            assert!(
-                preview_text.contains("account · claude-work")
-                    || preview_text.contains("Spend (API-price estimate)"),
-                "wide preview missing selected group details:\n{preview_text}"
-            );
-            let buffer = frame.buffer();
-            for y in 3..viewport.rows.saturating_sub(3) {
-                let mut right_row = String::new();
-                for x in 72..viewport.columns {
-                    let cell = &buffer[(x, y)];
-                    assert!(
-                        !cell.modifier.contains(Modifier::REVERSED),
-                        "wide preview cell ({x},{y}) must not carry REVERSED"
-                    );
-                    right_row.push_str(cell.symbol());
-                }
-                assert!(
-                    !right_row.contains("> "),
-                    "wide preview row {y} must not contain selection marker: {right_row}"
-                );
-            }
-        }
-    }
-
-    // Drill into row detail and verify both viewports under NO_COLOR.
-    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
-    for viewport in Viewport::ALL {
-        let frame = render_frame(
+        let (frame, regions, _) = render_with_extents(
             &state,
             &statuses,
             now,
@@ -787,7 +754,54 @@ fn usage_summary_and_detail_accept_at_both_viewports_with_no_color() {
         );
         frame.assert_bounds();
         frame.assert_monochrome();
-        frame.assert_reserved_footer(&["Esc Back", "/ Menu", "? Help"]);
+        frame.assert_unique_marker("> ");
+        frame.assert_footer_at(
+            regions.footer.y,
+            &[
+                "Enter Details",
+                "f Period/group",
+                "Esc Back",
+                "/ Menu",
+                "? Help",
+            ],
+        );
+        let text = frame.single_spaced_text();
+        for needle in [
+            "Toly / Usage",
+            "Last 7 days",
+            "By account",
+            "Updated 2m ago",
+            "Tokens",
+            "Cache hit",
+            "Spend (estimate)",
+            "Sessions",
+            "Daily spend (USD, est.)",
+            "claude-work",
+            "codex-home",
+            "Period and grouping",
+        ] {
+            assert!(text.contains(needle), "missing `{needle}`:\n{text}");
+        }
+        assert!(!text.contains("NaN"), "{text}");
+
+        if viewport == Viewport::WIDE {
+            assert_wide_preview_passive(&frame, &regions, viewport, &text);
+        }
+    }
+
+    // Drill into row detail and verify both viewports under NO_COLOR.
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    for viewport in Viewport::ALL {
+        let (frame, regions, _) = render_with_extents(
+            &state,
+            &statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_footer_at(regions.footer.y, &["Esc Back", "/ Menu", "? Help"]);
         let text = frame.single_spaced_text();
         for expected in [
             "Toly / Usage / claude-work",
@@ -1147,13 +1161,690 @@ fn usage_detail_golden() {
     assert_snapshot("usage-detail", &frame.text());
 }
 
+#[test]
+fn selected_group_drives_context_and_recent_sessions() {
+    let now = fixed_now();
+    let (mut state, statuses) = multi_day_fixture(now);
+
+    // At 120x40 and 200x55, initial selection `claude-work` drives context metrics and recent sessions.
+    let laptop = render_frame(
+        &state,
+        &statuses,
+        now,
+        Viewport::LAPTOP,
+        ColorCapability::Monochrome,
+    );
+    let laptop_text = laptop.single_spaced_text();
+    for expected in [
+        "Token breakdown",
+        "60.0k/200.0k (30%)",
+        "Average TTFT 920ms",
+    ] {
+        assert!(
+            laptop_text.contains(expected),
+            "missing `{expected}` at 120x40:\n{laptop_text}"
+        );
+    }
+
+    let full = render_frame(
+        &state,
+        &statuses,
+        now,
+        Viewport::FULL_SCREEN,
+        ColorCapability::Monochrome,
+    );
+    let full_text = full.single_spaced_text();
+    for expected in [
+        "Token breakdown",
+        "Context",
+        "60.0k/200.0k (30%)",
+        "Recent sessions",
+        "claude-sonnet-5-5",
+    ] {
+        assert!(
+            full_text.contains(expected),
+            "missing `{expected}` at 200x55:\n{full_text}"
+        );
+    }
+    assert!(
+        !full_text.contains("gpt-5"),
+        "unselected codex session leaked into claude-work preview:\n{full_text}"
+    );
+
+    // Moving selection to `codex-home` updates context and recent sessions to codex-home.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    let full_codex = render_frame(
+        &state,
+        &statuses,
+        now,
+        Viewport::FULL_SCREEN,
+        ColorCapability::Monochrome,
+    )
+    .single_spaced_text();
+    for expected in [
+        "> codex-home",
+        "32.0k/128.0k (25%)",
+        "740ms",
+        "Recent sessions",
+        "gpt-5",
+    ] {
+        assert!(
+            full_codex.contains(expected),
+            "missing `{expected}` after moving to codex-home:\n{full_codex}"
+        );
+    }
+    assert!(
+        !full_codex.contains("claude-sonnet-5-5"),
+        "previous claude-work sessions stayed after moving to codex-home:\n{full_codex}"
+    );
+
+    // Switching grouping to Model also drives context and recent sessions for the selected model group.
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::NONE); // Days30
+    state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE); // Model
+    assert_eq!(state.group_by, TelemetryGroupBy::Model);
+    let model_text = render_frame(
+        &state,
+        &statuses,
+        now,
+        Viewport::FULL_SCREEN,
+        ColorCapability::Monochrome,
+    )
+    .single_spaced_text();
+    let selected_key = state.selected_key.clone().expect("selected model group");
+    assert!(
+        model_text.contains("Recent sessions") && model_text.contains(&selected_key),
+        "model grouping must drive selected group metrics and recent sessions:\n{model_text}"
+    );
+    if selected_key.contains("claude") {
+        assert!(
+            model_text.contains("claude-sonnet-5-5") || model_text.contains("claude-opus-5-5"),
+            "missing claude session for selected model `{selected_key}`:\n{model_text}"
+        );
+    }
+}
+
+#[test]
+fn resize_preserves_period_and_group() {
+    let now = fixed_now();
+    let (mut state, statuses) = multi_day_fixture(now);
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::NONE); // Days30
+    state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE); // Model
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    let expected_period = state.period;
+    let expected_group_by = state.group_by;
+    let expected_key = state.selected_key.clone().expect("selected group key");
+
+    let sequence = [
+        (80u16, 24u16, true, false, false),
+        (120, 40, true, true, false),
+        (200, 55, true, true, true),
+        (160, 49, true, true, false), // wide but below 50 rows -> Laptop
+        (200, 24, true, false, false), // wide but 24 rows -> Compact
+        (79, 23, false, false, false), // below minimum
+        (120, 30, true, true, false),
+        (200, 55, true, true, true),
+    ];
+
+    for (cols, rows, fits, expects_tracks, expects_full_screen) in sequence {
+        let frame = render_frame(
+            &state,
+            &statuses,
+            now,
+            Viewport::new(cols, rows),
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        assert_eq!(state.period, expected_period);
+        assert_eq!(state.group_by, expected_group_by);
+        assert_eq!(state.selected_key.as_deref(), Some(expected_key.as_str()));
+
+        let text = frame.single_spaced_text();
+        if !fits {
+            assert!(text.contains("Terminal too small"), "{text}");
+            continue;
+        }
+        assert!(
+            text.contains(expected_period.context_label())
+                && text.contains(&format!("By {}", expected_group_by.as_str()))
+                && text.contains(&format!("> {expected_key}")),
+            "lost period/group/selection at {cols}x{rows}:\n{text}"
+        );
+        if expects_tracks {
+            assert!(
+                text.contains("All accounts") && text.contains("Token breakdown"),
+                "expected two-track layout at {cols}x{rows}:\n{text}"
+            );
+        } else {
+            assert!(
+                !text.contains("Token breakdown"),
+                "expected compact single-column layout at {cols}x{rows}:\n{text}"
+            );
+        }
+        if expects_full_screen {
+            assert!(
+                text.contains("Recent sessions") && text.contains("Cache saved"),
+                "expected full-screen detail columns at {cols}x{rows}:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_series_is_not_zero() {
+    let now = fixed_now();
+    let acc_missing: AccountId = "codex-missing".parse().expect("id");
+    let acc_est: AccountId = "claude-est".parse().expect("id");
+
+    // A day with a recorded session turn whose tokens and cost are absent/zeroed
+    // must report `n/a` / `unavail`, never synthesize `$0.00` or `0.00`.
+    let mut s_missing_cost = session_point(
+        "ses_nocost",
+        "unknown-custom-model",
+        now - Duration::days(5),
+        1,
+        TokenUsage::default(),
+        None,
+        None,
+    );
+    s_missing_cost.avg_ttft_ms = None;
+
+    let s_est = session_point(
+        "ses_est_day",
+        "claude-sonnet-5-5",
+        now - Duration::days(1),
+        3,
+        TokenUsage {
+            uncached_input: 10_000,
+            cache_read: 40_000,
+            output: 2_000,
+            ..TokenUsage::default()
+        },
+        None,
+        None,
+    );
+
+    let summaries = vec![
+        account_summary_with(
+            acc_missing.as_str(),
+            ProviderKind::Codex,
+            s_missing_cost.usage,
+            vec![s_missing_cost],
+            None,
+        ),
+        account_summary_with(
+            acc_est.as_str(),
+            ProviderKind::Claude,
+            s_est.usage,
+            vec![s_est],
+            None,
+        ),
+    ];
+    let mut store = TelemetryStore::default();
+    store.record_accounts(&summaries, now);
+
+    let mut state = TelemetryState {
+        period: UsagePeriod::Days7,
+        ..TelemetryState::default()
+    };
+    state.set_store(store);
+    state.set_summaries(summaries, None);
+    state.prepare_for(now);
+
+    for viewport in Viewport::TARGETS {
+        let frame = render_frame(&state, &[], now, viewport, ColorCapability::Monochrome);
+        frame.assert_bounds();
+        let text = frame.single_spaced_text();
+        assert!(
+            text.contains("n/a") && text.contains("unavail"),
+            "missing cost day must render n/a and unavail at {viewport}:\n{text}"
+        );
+        assert!(
+            !text.contains("0.00") && !text.contains("$0.00"),
+            "missing series or cost rendered as zero at {viewport}:\n{text}"
+        );
+        if viewport != Viewport::COMPACT {
+            assert!(
+                text.contains("Jan 10") && text.contains("Jan 14"),
+                "expected labelled daily dates without zero-filling missing days at {viewport}:\n{text}"
+            );
+            assert!(
+                !text.contains("Jan 11") && !text.contains("Jan 12") && !text.contains("Jan 13"),
+                "unrecorded days should not be synthesized at {viewport}:\n{text}"
+            );
+        }
+    }
+
+    // Empty period and empty store keep missing distinct from zero.
+    state.period = UsagePeriod::Today;
+    state.prepare_for(now);
+    for viewport in Viewport::TARGETS {
+        let text = render_frame(&state, &[], now, viewport, ColorCapability::Monochrome)
+            .single_spaced_text();
+        assert!(
+            text.contains("Spend") && text.contains("unavailable"),
+            "missing spend must say unavailable at {viewport}:\n{text}"
+        );
+        assert!(
+            text.contains("Cache hit") && text.contains("unknown"),
+            "missing cache hit must say unknown at {viewport}:\n{text}"
+        );
+        assert!(text.contains("no samples in period"), "{text}");
+        assert!(
+            !text.contains("$0.00") && !text.contains("Cache hit 0%"),
+            "{text}"
+        );
+    }
+}
+
+fn scrollable_fixture(now: DateTime<Utc>) -> (TelemetryState, Vec<AccountStatus>) {
+    let mut summaries = Vec::new();
+    let mut statuses = Vec::new();
+
+    for idx in 0..42usize {
+        let id_str = match idx {
+            0 => "claude-work".to_owned(),
+            1 => "codex-home".to_owned(),
+            n => format!("team-acc-{n:02}"),
+        };
+        let provider = if idx % 2 == 0 {
+            ProviderKind::Claude
+        } else {
+            ProviderKind::Codex
+        };
+        let scale = u64::try_from(45 - idx).unwrap_or(1);
+        let mut recent_sessions = Vec::new();
+        let session_count = if idx == 0 { 24usize } else { 2usize };
+        let mut total_usage = TokenUsage::default();
+        for s_idx in 0..session_count {
+            let s_usage = TokenUsage {
+                uncached_input: 4_000 * scale,
+                cache_read: 32_000 * scale,
+                cache_write_5m: 2_000 * scale,
+                output: 1_500 * scale,
+                ..TokenUsage::default()
+            };
+            total_usage.add_assign(&s_usage);
+            let model = if provider == ProviderKind::Claude {
+                if s_idx % 2 == 0 {
+                    "claude-sonnet-5-5"
+                } else {
+                    "claude-opus-5-5"
+                }
+            } else {
+                "gpt-5"
+            };
+            let hours_ago = i64::try_from((s_idx % 8) + 1).unwrap_or(1);
+            let days_ago = i64::try_from(s_idx % 6).unwrap_or(0);
+            recent_sessions.push(session_point(
+                &format!("ses_{idx}_{s_idx}"),
+                model,
+                now - Duration::hours(hours_ago) - Duration::days(days_ago),
+                4 + u64::try_from(s_idx % 5).unwrap_or(0),
+                s_usage,
+                Some(ContextOccupancy {
+                    context_tokens: 48_000 + u64::try_from(s_idx * 1_000).unwrap_or(0),
+                    context_window: Some(200_000),
+                }),
+                None,
+            ));
+        }
+        let mut acc = account_summary_with(&id_str, provider, total_usage, recent_sessions, None);
+        acc.avg_ttft_ms = Some(780 + u64::try_from(idx * 10).unwrap_or(0));
+        summaries.push(acc);
+
+        let mut st = AccountStatus::empty(id_str.parse().expect("id"));
+        st.windows.push(QuotaWindow {
+            bucket: ModelBucket::default_bucket(),
+            window_name: "5h".to_owned(),
+            remaining: Some(
+                RemainingPercent::try_from(u8::try_from(85usize.saturating_sub(idx)).unwrap_or(5))
+                    .expect("pct"),
+            ),
+            remaining_hundredths: None,
+            resets_at: Some(now + Duration::hours(2)),
+        });
+        statuses.push(st);
+    }
+
+    let mut store = TelemetryStore::default();
+    store.record_accounts(&summaries, now);
+    let mut state = TelemetryState {
+        period: UsagePeriod::Days7,
+        ..TelemetryState::default()
+    };
+    state.set_store(store);
+    state.set_summaries(summaries, None);
+    state.set_updated_utc(now - Duration::minutes(2));
+    state.prepare_for(now);
+    (state, statuses)
+}
+
+fn render_with_extents(
+    state: &TelemetryState,
+    statuses: &[AccountStatus],
+    now: DateTime<Utc>,
+    viewport: Viewport,
+    capability: ColorCapability,
+) -> (
+    RenderedFrame,
+    crate::tui::view::ShellRegions,
+    crate::tui::testing::RecordedExtents,
+) {
+    let theme = capability.native_theme();
+    let mut extents = crate::tui::testing::RecordedExtents::new();
+    let mut captured_regions = None;
+    let frame = RenderedFrame::draw(viewport, |frame| {
+        captured_regions = TelemetryFrame {
+            state,
+            statuses,
+            now,
+            theme: &theme,
+        }
+        .render_with_extents(frame, frame.area(), &mut extents);
+    });
+    (frame, captured_regions.expect("viewport fits"), extents)
+}
+
+#[test]
+fn usage_responsive_finite_goldens_and_colors() {
+    let now = fixed_now();
+    let (finite_state, finite_statuses) = multi_day_fixture(now);
+    let ansi16 = ColorCapability::Basic16.native_theme();
+
+    for (viewport, golden) in [
+        (Viewport::LAPTOP, "usage-responsive-120x40"),
+        (Viewport::FULL_SCREEN, "usage-responsive-200x55"),
+    ] {
+        let (mono_frame, regions, extents) = render_with_extents(
+            &finite_state,
+            &finite_statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        mono_frame.assert_bounds();
+        mono_frame.assert_monochrome();
+        mono_frame.assert_unique_marker("> ");
+        assert!(
+            regions.footer_attached,
+            "finite layout should attach at {viewport}"
+        );
+        assert!(!regions.overflow);
+        mono_frame.assert_footer_at(
+            regions.footer.y,
+            &[
+                "Enter Details",
+                "f Period/group",
+                "r Refresh",
+                "Esc Back",
+                "/ Menu",
+                "? Help",
+            ],
+        );
+        mono_frame.assert_body_density(
+            regions.body,
+            regions.tracks.map(|t| t.gutter),
+            Some(&extents),
+            false,
+        );
+        mono_frame.assert_snapshot(golden);
+
+        let (ansi_frame, ansi_regions, _) = render_with_extents(
+            &finite_state,
+            &finite_statuses,
+            now,
+            viewport,
+            ColorCapability::Basic16,
+        );
+        ansi_frame.assert_bounds();
+        ansi_frame.assert_color_capability(ColorCapability::Basic16);
+        ansi_frame.assert_text_role("Toly / Usage", &ansi16, ThemeRole::Ink);
+        ansi_frame.assert_text_has_modifier("Toly / Usage", Modifier::BOLD);
+        ansi_frame.assert_footer_at(
+            ansi_regions.footer.y,
+            &["Enter Details", "Esc Back", "/ Menu", "? Help"],
+        );
+    }
+}
+
+#[test]
+fn usage_responsive_scrollable_density_and_height_scaling() {
+    let now = fixed_now();
+    let (mut scrollable, scroll_statuses) = scrollable_fixture(now);
+    let mut visible_rows_by_tier = Vec::new();
+    for viewport in Viewport::TARGETS {
+        let (frame, regions, extents) = render_with_extents(
+            &scrollable,
+            &scroll_statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_unique_marker("> ");
+        assert!(regions.overflow, "42 groups should overflow at {viewport}");
+        assert!(!regions.footer_attached);
+        frame.assert_footer_at(
+            regions.footer.y,
+            &["Enter Details", "Esc Back", "/ Menu", "? Help"],
+        );
+        frame.assert_body_density(
+            regions.body,
+            regions.tracks.map(|t| t.gutter),
+            Some(&extents),
+            true,
+        );
+
+        let text = frame.single_spaced_text();
+        let visible_groups = (2..42usize)
+            .filter(|idx| text.contains(&format!("team-acc-{idx:02}")))
+            .count();
+        visible_rows_by_tier.push(visible_groups);
+
+        if viewport == Viewport::FULL_SCREEN {
+            frame.assert_snapshot("usage-responsive-200x55-overflow");
+        }
+    }
+    assert!(
+        visible_rows_by_tier[1] > visible_rows_by_tier[0]
+            && visible_rows_by_tier[2] > visible_rows_by_tier[1],
+        "wider/taller tiers must display more real group rows: {visible_rows_by_tier:?}"
+    );
+
+    // Scroll to the last group row (`End` then `Up` off Controls) and verify reachability at all tiers.
+    scrollable.handle_key(KeyCode::End, KeyModifiers::NONE);
+    scrollable.handle_key(KeyCode::Up, KeyModifiers::NONE);
+    let last_key = scrollable
+        .selected_key
+        .clone()
+        .expect("last group selected");
+    for viewport in Viewport::TARGETS {
+        let (frame, _, _) = render_with_extents(
+            &scrollable,
+            &scroll_statuses,
+            now,
+            viewport,
+            ColorCapability::Basic16,
+        );
+        frame.assert_bounds();
+        frame.assert_color_capability(ColorCapability::Basic16);
+        let text = frame.single_spaced_text();
+        assert!(
+            text.contains(&format!("> {last_key}")),
+            "scrolled last group `{last_key}` not visible at {viewport}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
+    let now = fixed_now();
+    let ansi16 = ColorCapability::Basic16.native_theme();
+
+    // Empty state at all three viewports.
+    let empty_state = TelemetryState::default();
+    for viewport in Viewport::TARGETS {
+        for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+            let (frame, regions, _) =
+                render_with_extents(&empty_state, &[], now, viewport, capability);
+            frame.assert_bounds();
+            frame.assert_color_capability(capability);
+            frame.assert_unique_marker("> ");
+            frame.assert_footer_at(
+                regions.footer.y,
+                &["Enter Period/group", "Esc Back", "/ Menu", "? Help"],
+            );
+            let text = frame.single_spaced_text();
+            assert!(text.contains("No telemetry samples recorded yet"), "{text}");
+            assert!(text.contains("> Period and grouping"), "{text}");
+        }
+    }
+
+    // Stale, partial, and failed states retain distinct labels and semantic roles across tiers.
+    let (mut state, statuses) = multi_day_fixture(now);
+    state.set_updated_utc(now - Duration::minutes(12));
+    for viewport in Viewport::TARGETS {
+        let (frame, _, _) =
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+        frame.assert_bounds();
+        frame.assert_text_role(
+            "Stale telemetry (updated 12m ago) · press r to refresh",
+            &ansi16,
+            ThemeRole::Attention,
+        );
+    }
+
+    state.set_updated_utc(now - Duration::minutes(1));
+    state.set_partial(true);
+    for viewport in Viewport::TARGETS {
+        let (frame, _, _) =
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+        frame.assert_bounds();
+        frame.assert_text_role(
+            &format!(
+                "Partial scan · latest {} sessions per account",
+                toly_usage::DEFAULT_MAX_TELEMETRY_SESSIONS
+            ),
+            &ansi16,
+            ThemeRole::Attention,
+        );
+    }
+
+    state.mark_refresh_failed("probe timed out");
+    for viewport in Viewport::TARGETS {
+        let (frame, _, _) =
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+        frame.assert_bounds();
+        frame.assert_text_role(
+            "Refresh failed: probe timed out · showing cached data",
+            &ansi16,
+            ThemeRole::Failure,
+        );
+        assert!(frame.single_spaced_text().contains("claude-work"));
+    }
+}
+
+#[test]
+fn usage_detail_controls_and_cache_first_input_across_tiers() {
+    let now = fixed_now();
+    let (mut state, statuses) = scrollable_fixture(now);
+    let second_key = state.prepared_overview(now).report.groups[1].key.clone();
+    state.set_refreshing(true);
+
+    // Cache-first input while refreshing: navigation & modal controls remain responsive.
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE),
+        TelemetryEffect::None
+    );
+    assert_eq!(state.selected_key.as_deref(), Some(second_key.as_str()));
+
+    // Controls sheet (`f`) captures digits and renders two tracks at 120x40 and 200x55.
+    state.handle_key(KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(state.captures_digits());
+    for viewport in Viewport::TARGETS {
+        let (frame, regions, _) = render_with_extents(
+            &state,
+            &statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_footer_at(
+            regions.footer.y,
+            &["Up/Down Choose", "Enter Apply", "Esc Cancel"],
+        );
+        let text = frame.single_spaced_text();
+        assert!(
+            text.contains("Toly / Usage / Period and grouping"),
+            "{text}"
+        );
+        if viewport != Viewport::COMPACT {
+            assert!(
+                text.contains("Enter applies the highlighted choice"),
+                "{text}"
+            );
+        }
+    }
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!state.captures_digits());
+
+    // Help captures digits, Esc closes Help.
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(state.captures_digits());
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!state.captures_digits());
+
+    // Detail view renders cleanly at all 3 tiers and keeps `codex-home` across resize & scroll.
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    for viewport in Viewport::TARGETS {
+        let (frame, regions, extents) = render_with_extents(
+            &state,
+            &statuses,
+            now,
+            viewport,
+            ColorCapability::Monochrome,
+        );
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_footer_at(
+            regions.footer.y,
+            &[
+                "Up/Down Scroll",
+                "r Refresh",
+                "Esc Back",
+                "/ Menu",
+                "? Help",
+            ],
+        );
+        let text = frame.single_spaced_text();
+        assert!(
+            text.contains(&format!("Toly / Usage / {second_key}")),
+            "{text}"
+        );
+        assert!(text.contains("Daily spend (USD)"), "{text}");
+        assert!(text.contains("Recent sessions"), "{text}");
+        if viewport != Viewport::COMPACT {
+            frame.assert_body_density(
+                regions.body,
+                regions.tracks.map(|t| t.gutter),
+                Some(&extents),
+                false,
+            );
+        }
+    }
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 
     #[test]
     fn usage_navigation_and_frame_invariants_hold(
         keys in proptest::collection::vec(0usize..16, 0..48),
-        viewport_idx in 0usize..2,
+        viewport_idx in 0usize..3,
     ) {
         let now = fixed_now();
         let (mut state, statuses) = multi_day_fixture(now);
@@ -1182,12 +1873,12 @@ proptest::proptest! {
             state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
             TelemetryEffect::Quit
         );
-        let (w, h) = VIEWPORTS[viewport_idx];
+        let viewport = Viewport::TARGETS[viewport_idx];
         let frame = render_frame(
             &state,
             &statuses,
             now,
-            Viewport::new(w, h),
+            viewport,
             ColorCapability::Monochrome,
         );
         frame.assert_bounds();

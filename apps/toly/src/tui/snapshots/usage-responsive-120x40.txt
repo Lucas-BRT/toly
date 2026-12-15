@@ -1,0 +1,40 @@
+  Toly / Usage
+  Last 7 days    By account    All accounts    Updated 2m ago
+
+  Tokens 212.0k (+657%)            Cache hit 80% (+3 pp)                  claude-work
+  Spend (estimate) $0.28 (+304%)   Sessions 4 (+3)                        Token breakdown
+                                                                          Read         100.0k    New      16.0k
+  Daily spend (USD, est.)                                                 Write          8.0k    Out       8.0k
+  Jan 12   Jan 13   Jan 14   Jan 15
+    0.05     0.05     0.09     0.09                                       Sessions          2    Turns       14
+                                                                          Compactions       0    Peak     60.0k
+    Account                        Tokens     Est. spend     Cache hit    Latest context  60.0k/200.0k (30%)
+  > claude-work                    132.0k          $0.14           81%    Average TTFT    920ms
+    codex-home                      80.0k          $0.14           79%    Quota           45% left
+
+    Period and grouping
+
+  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
