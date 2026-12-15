@@ -350,6 +350,77 @@ fn summary_matches_prototype_responsive_layout_without_box_or_subtext() {
 }
 
 #[test]
+fn summary_table_of_sizes_invariants() {
+    use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
+
+    let mut status = AccountStatus::empty(id("viviane"));
+    status.last_probed_at = Some(now() - TimeDelta::minutes(5));
+    status.windows.push(QuotaWindow {
+        window_name: "5h".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(100).expect("percent")),
+        resets_at: Some(now() + TimeDelta::minutes(3)),
+        remaining_hundredths: None,
+    });
+    let completed = SessionEnd {
+        asked: "agy".to_owned(),
+        record: SessionRecord {
+            launch: Some((id("viviane"), ProviderKind::Agy)),
+            limit: None,
+        },
+        result: Ok(AgentExit::SUCCESS),
+        took: Duration::from_secs(18 * 60 + 42),
+    };
+    let theme = ColorCapability::Monochrome.native_theme();
+    let mascot = Mascot::new(Motion::Off, ColorMode::Monochrome);
+    let state = SummaryState::default();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            SummaryFrame {
+                state: &state,
+                end: &completed,
+                theme: &theme,
+                mascot,
+                status: Some(&status),
+                checking: false,
+                next_run: None,
+                now: now(),
+                elapsed: Duration::ZERO,
+            }
+            .render(frame);
+        });
+        frame.assert_bounds();
+        frame.assert_monochrome();
+        frame.assert_footer_at(
+            h - 1,
+            &["Enter Back to Launch", "Esc Back", "/ Menu", "? Help"],
+        );
+        let rows = frame.rows();
+        if w >= 120 {
+            let hdr_row = rows
+                .iter()
+                .find(|r| r.contains("Window") && r.contains("Reset (local)"))
+                .expect("Quota windows table header");
+            let right_edge = hdr_row.trim_end().chars().count();
+            assert!(
+                right_edge + 2 >= usize::from(w - 2),
+                "Summary table right edge {right_edge} short of {} at {w}x{h}:\n{hdr_row}",
+                w - 2
+            );
+        }
+    }
+}
+
+#[test]
 fn the_screens_of_a_run_stay_in_the_middle_of_a_large_terminal() {
     let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
     let account = id("claude-work");

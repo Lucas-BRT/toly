@@ -318,13 +318,14 @@ impl OptionsFrame<'_> {
                 right_inner,
             );
         } else {
+            let left_lines = self.left_lines(usize::from(padded.width));
+            let top_h = u16::try_from(left_lines.len()).unwrap_or(11);
             let [top, rule, bot] = Layout::vertical([
-                Constraint::Length(11),
+                Constraint::Length(top_h),
                 Constraint::Length(1),
                 Constraint::Min(4),
             ])
             .areas(padded);
-            let left_lines = self.left_lines(usize::from(top.width));
             frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), top);
             frame.render_widget(
                 Block::default()

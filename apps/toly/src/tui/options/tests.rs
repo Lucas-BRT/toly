@@ -687,3 +687,45 @@ fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
         OptionsEffect::Login("claude-work".parse().expect("id"))
     );
 }
+
+#[test]
+fn options_table_of_sizes_invariants() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    let theme = Theme::default();
+    let plan = Ok(plan());
+
+    for show_why in [false, true] {
+        if show_why && !state.show_why {
+            fixture.press(&mut state, KeyCode::Char('w'));
+        }
+        for (w, h) in [
+            (80u16, 24u16),
+            (100, 30),
+            (120, 40),
+            (140, 45),
+            (200, 55),
+            (235, 55),
+            (300, 60),
+        ] {
+            let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+                OptionsFrame {
+                    state: &state,
+                    data: fixture.data(),
+                    theme: &theme,
+                    plan: &plan,
+                    default_policy: "most-quota",
+                    now: now(),
+                }
+                .render(frame);
+            });
+            frame.assert_bounds();
+            frame.assert_footer_at(h - 2, &["↑↓ move", "? help", "esc back"]);
+            let text = frame.single_spaced_text();
+            assert!(text.contains("Claude Code on claude-work"), "{w}x{h}");
+            if show_why {
+                assert!(text.contains("COMMAND"), "{w}x{h}");
+            }
+        }
+    }
+}

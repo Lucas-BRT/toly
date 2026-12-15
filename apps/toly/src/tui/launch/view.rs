@@ -4,13 +4,13 @@ use super::{Outcome, SessionEnd, SummaryState};
 use crate::tui::quota::span;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    BodyTracks, FRAMED_ROWS, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellTier,
-    SpanningBands, TrackOrder, action_line, display_width, fit_cells, framed, group_gap,
-    render_responsive_shell, stage, wrap_cells,
+    BodyTracks, FRAMED_ROWS, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands,
+    TWO_TRACK_MIN_WIDTH, TrackOrder, action_line, display_width, fit_cells, fit_right, framed,
+    group_gap, render_responsive_shell, stage, wrap_cells,
 };
 use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -22,12 +22,6 @@ use toly_mascot::{
 
 /// Time the ball takes to roll one column away during the handoff.
 const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
-/// Minimum quota table width for wider columns (`Window`, `Left`, `Reset (local)`).
-const WIDE_QUOTA_TABLE_WIDTH: usize = 90;
-/// Narrow quota meter width (`120x40` / `80x24`).
-const NARROW_METER_WIDTH: usize = 7;
-/// Wide quota meter width (`200x55`).
-const WIDE_METER_WIDTH: usize = 13;
 /// Eighth-block characters for sub-cell progress bars.
 const EIGHTH_BLOCKS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
@@ -153,10 +147,10 @@ impl SummaryFrame<'_> {
             .map_or("Back to Launch", |(label, _)| label.as_str());
         let left_lines = self.left_lines(&actions);
         let right_lines = self.right_lines(frame.area().width);
-        let tier = crate::tui::view::ShellTier::for_area(frame.area());
-        let content_rows = match tier {
-            Some(ShellTier::Compact) => left_lines.len() + 2 + right_lines.len(),
-            _ => left_lines.len().max(right_lines.len()),
+        let content_rows = if frame.area().width < TWO_TRACK_MIN_WIDTH {
+            left_lines.len() + 2 + right_lines.len()
+        } else {
+            left_lines.len().max(right_lines.len())
         };
 
         let spec = ResponsiveShellSpec {
@@ -349,20 +343,30 @@ impl SummaryFrame<'_> {
             return lines;
         }
 
-        let wide = width >= WIDE_QUOTA_TABLE_WIDTH;
-        let win_w = if wide { 21 } else { 18 };
-        let meter_w = if wide {
-            WIDE_METER_WIDTH
-        } else {
-            NARROW_METER_WIDTH
-        };
-        let reset_col = win_w + meter_w + 7;
+        let width_u16 = u16::try_from(width).unwrap_or(u16::MAX);
+        let meter_u16 = (width_u16 / 5).clamp(6, 24);
+        let left_col_u16 = (meter_u16 + 6).max(15);
+        let reset_col_u16 = 16u16;
+        let [win_r, left_r, reset_r] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(left_col_u16),
+            Constraint::Length(reset_col_u16),
+        ])
+        .spacing(2)
+        .areas(Rect::new(0, 0, width_u16, 1));
+        let win_w = usize::from(win_r.width) + usize::from(left_r.x.saturating_sub(win_r.right()));
+        let left_w =
+            usize::from(left_r.width) + usize::from(reset_r.x.saturating_sub(left_r.right()));
+        let reset_w = usize::from(reset_r.width);
+        let meter_w = usize::from(meter_u16);
+        let reset_col = win_w + left_w;
+
         lines.push(Line::styled(
             format!(
-                "{:<win_w$}{:<left_w$}Reset (local)",
+                "{:<win_w$}{:<left_w$}{}",
                 "Window",
                 "Left",
-                left_w = meter_w + 7
+                fit_right("Reset (local)", reset_w),
             ),
             self.theme.role(ThemeRole::Supporting),
         ));
@@ -377,7 +381,9 @@ impl SummaryFrame<'_> {
                 lines.push(group_gap());
             }
             lines.push(
-                self.summary_window_line(provider, window, stale, win_w, meter_w, reset_col, width),
+                self.summary_window_line(
+                    provider, window, stale, win_w, meter_w, reset_col, reset_w,
+                ),
             );
         }
         if spaced_rows {
@@ -410,7 +416,7 @@ impl SummaryFrame<'_> {
         win_w: usize,
         meter_w: usize,
         reset_col: usize,
-        width: usize,
+        reset_w: usize,
     ) -> Line<'static> {
         let label = format_window_label(provider, window);
         let label_fit = fit_cells(&label, win_w.saturating_sub(1));
@@ -465,7 +471,7 @@ impl SummaryFrame<'_> {
             spans.push(Span::raw(" "));
         }
         let reset_txt = format_reset_time(window.resets_at, self.now);
-        let reset_fit = fit_cells(&reset_txt, width.saturating_sub(reset_col));
+        let reset_fit = fit_right(&reset_txt, reset_w);
         spans.push(Span::styled(
             reset_fit,
             self.theme.role(ThemeRole::Supporting),
