@@ -116,10 +116,6 @@ impl fmt::Display for Viewport {
 pub(super) enum ColorCapability {
     /// `NO_COLOR=1`: no foreground or background colours may be emitted.
     Monochrome,
-    /// Basic 16-color ANSI palette only (no `Color::Indexed` or `Color::Rgb`).
-    Basic16,
-    /// Up to 256 indexed colours (no `Color::Rgb`).
-    Ansi256,
     /// Full 24-bit RGB colour support.
     TrueColor,
 }
@@ -129,9 +125,7 @@ impl ColorCapability {
     pub(super) const fn env_vars(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Monochrome => &[("NO_COLOR", "1")],
-            Self::Basic16 => &[("TERM", "ansi")],
-            Self::Ansi256 => &[("TERM", "xterm-256color")],
-            Self::TrueColor => &[("COLORTERM", "truecolor")],
+            Self::TrueColor => &[],
         }
     }
 
@@ -154,8 +148,6 @@ impl ColorCapability {
     pub(super) const fn allows_color(self, color: Color) -> bool {
         match self {
             Self::Monochrome => matches!(color, Color::Reset),
-            Self::Basic16 => !matches!(color, Color::Rgb(_, _, _) | Color::Indexed(_)),
-            Self::Ansi256 => !matches!(color, Color::Rgb(_, _, _)),
             Self::TrueColor => true,
         }
     }

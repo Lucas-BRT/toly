@@ -717,10 +717,10 @@ fn render_responsive_showcase(
 }
 
 #[test]
-fn responsive_shell_snapshots_density_no_color_and_ansi16_at_all_three_targets() {
+fn responsive_shell_snapshots_density_no_color_and_truecolor_at_all_three_targets() {
     let overflowing = seeded_accounts(60);
     let mono = ColorCapability::Monochrome.native_theme();
-    let ansi16 = ColorCapability::Basic16.native_theme();
+    let truecolor = ColorCapability::TrueColor.native_theme();
 
     for (viewport, golden) in [
         (Viewport::COMPACT, "responsive-shell-80x24"),
@@ -744,21 +744,21 @@ fn responsive_shell_snapshots_density_no_color_and_ansi16_at_all_three_targets()
         );
         mono_frame.assert_snapshot(golden);
 
-        let (ansi_frame, ansi_regions, ansi_extents) =
-            render_responsive_showcase(viewport, &ansi16, &overflowing, 0, false);
-        ansi_frame.assert_bounds();
-        ansi_frame.assert_color_capability(ColorCapability::Basic16);
-        ansi_frame.assert_unique_marker(SELECTION_MARKER);
-        assert!(!ansi_frame.single_spaced_text().contains("Toly / Accounts"));
-        ansi_frame.assert_text_role(
+        let (color_frame, color_regions, color_extents) =
+            render_responsive_showcase(viewport, &truecolor, &overflowing, 0, false);
+        color_frame.assert_bounds();
+        color_frame.assert_color_capability(ColorCapability::TrueColor);
+        color_frame.assert_unique_marker(SELECTION_MARKER);
+        assert!(!color_frame.single_spaced_text().contains("Toly / Accounts"));
+        color_frame.assert_text_role(
             "codex-home Cooldown, resets in 1h30m, More accounts below",
-            &ansi16,
+            &truecolor,
             ThemeRole::Attention,
         );
-        ansi_frame.assert_body_density(
-            ansi_regions.body,
-            ansi_regions.tracks.map(|t| t.gutter),
-            Some(&ansi_extents),
+        color_frame.assert_body_density(
+            color_regions.body,
+            color_regions.tracks.map(|t| t.gutter),
+            Some(&color_extents),
             true,
         );
     }

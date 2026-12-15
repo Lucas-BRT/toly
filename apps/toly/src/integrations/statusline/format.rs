@@ -928,18 +928,12 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
                     seg.text
                 );
             }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[38;5;{}m{}\x1b[0m", rgb.to_ansi256(), seg.text);
-            }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
         SegmentTone::Accent => match mode {
             ColorMode::TrueColor => {
                 let (r, g, b) = TRUECOLOR_ACCENT_RGB;
                 let _ = write!(out, "\x1b[1;38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
-            }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[1;36m{}\x1b[0m", seg.text);
             }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
@@ -948,9 +942,6 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
                 let (r, g, b) = TRUECOLOR_HEALTHY_RGB;
                 let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
             }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[32m{}\x1b[0m", seg.text);
-            }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
         SegmentTone::Low => match mode {
@@ -958,25 +949,16 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
                 let (r, g, b) = TRUECOLOR_LOW_RGB;
                 let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
             }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[33m{}\x1b[0m", seg.text);
-            }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
         SegmentTone::Shimmer => match mode {
             ColorMode::TrueColor => push_shimmer_ansi(out, &seg.text),
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[1;33m{}\x1b[0m", seg.text);
-            }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
         SegmentTone::Critical => match mode {
             ColorMode::TrueColor => {
                 let (r, g, b) = TRUECOLOR_CRITICAL_RGB;
                 let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
-            }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[31m{}\x1b[0m", seg.text);
             }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
@@ -988,9 +970,6 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
                     TRUECOLOR_MUTED_RGB
                 };
                 let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
-            }
-            ColorMode::Ansi256 => {
-                let _ = write!(out, "\x1b[2m{}\x1b[0m", seg.text);
             }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },

@@ -1577,17 +1577,17 @@ fn usage_responsive_finite_goldens_and_colors() {
         );
         mono_frame.assert_snapshot(golden);
 
-        let (ansi_frame, ansi_regions, _) = render_with_extents(
+        let (color_frame, color_regions, _) = render_with_extents(
             &finite_state,
             &finite_statuses,
             now,
             viewport,
-            ColorCapability::Basic16,
+            ColorCapability::TrueColor,
         );
-        ansi_frame.assert_bounds();
-        ansi_frame.assert_color_capability(ColorCapability::Basic16);
-        ansi_frame.assert_footer_at(
-            ansi_regions.footer.y,
+        color_frame.assert_bounds();
+        color_frame.assert_color_capability(ColorCapability::TrueColor);
+        color_frame.assert_footer_at(
+            color_regions.footer.y,
             &["Enter Details", "Esc Back", "/ Menu", "? Help"],
         );
     }
@@ -1675,10 +1675,10 @@ fn usage_responsive_scrollable_density_and_height_scaling() {
             &scroll_statuses,
             now,
             viewport,
-            ColorCapability::Basic16,
+            ColorCapability::TrueColor,
         );
         frame.assert_bounds();
-        frame.assert_color_capability(ColorCapability::Basic16);
+        frame.assert_color_capability(ColorCapability::TrueColor);
         let text = frame.single_spaced_text();
         assert!(
             text.contains(&format!("> {last_key}")),
@@ -1690,12 +1690,12 @@ fn usage_responsive_scrollable_density_and_height_scaling() {
 #[test]
 fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
     let now = fixed_now();
-    let ansi16 = ColorCapability::Basic16.native_theme();
+    let truecolor = ColorCapability::TrueColor.native_theme();
 
     // Empty state at all three viewports.
     let empty_state = TelemetryState::default();
     for viewport in Viewport::TARGETS {
-        for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+        for capability in [ColorCapability::Monochrome, ColorCapability::TrueColor] {
             let (frame, regions, _) =
                 render_with_extents(&empty_state, &[], now, viewport, capability);
             frame.assert_bounds();
@@ -1715,11 +1715,11 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
     state.set_updated_utc(now - Duration::minutes(12));
     for viewport in Viewport::TARGETS {
         let (frame, _, _) =
-            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::TrueColor);
         frame.assert_bounds();
         frame.assert_text_role(
             "Stale telemetry (updated 12m ago)  press r to refresh",
-            &ansi16,
+            &truecolor,
             ThemeRole::Attention,
         );
     }
@@ -1728,14 +1728,14 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
     state.set_partial(true);
     for viewport in Viewport::TARGETS {
         let (frame, _, _) =
-            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::TrueColor);
         frame.assert_bounds();
         frame.assert_text_role(
             &format!(
                 "Partial scan  latest {} sessions per account",
                 toly_usage::DEFAULT_MAX_TELEMETRY_SESSIONS
             ),
-            &ansi16,
+            &truecolor,
             ThemeRole::Attention,
         );
     }
@@ -1743,11 +1743,11 @@ fn usage_responsive_empty_stale_partial_and_failed_across_tiers() {
     state.mark_refresh_failed("probe timed out");
     for viewport in Viewport::TARGETS {
         let (frame, _, _) =
-            render_with_extents(&state, &statuses, now, viewport, ColorCapability::Basic16);
+            render_with_extents(&state, &statuses, now, viewport, ColorCapability::TrueColor);
         frame.assert_bounds();
         frame.assert_text_role(
             "Refresh failed: probe timed out  showing cached data",
-            &ansi16,
+            &truecolor,
             ThemeRole::Failure,
         );
         assert!(frame.single_spaced_text().contains("claude-work"));

@@ -399,34 +399,6 @@ fn capability_fixtures_verify_native_basic16_ansi256_and_no_color_styles() {
         "native selection should remain reversed+bold",
     );
 
-    // Basic-16 capability permits named ANSI colours and catches Indexed/Rgb leaks.
-    let basic_ok = RenderedFrame::draw(Viewport::MINIMUM, |frame| {
-        let lines = vec![
-            Line::styled("Ready", Style::default().fg(Color::Green)),
-            Line::styled("Warn", Style::default().fg(Color::Yellow)),
-            Line::styled("Fail", Style::default().fg(Color::LightRed)),
-        ];
-        frame.render_widget(Paragraph::new(lines), frame.area());
-    });
-    basic_ok.assert_color_capability(ColorCapability::Basic16);
-
-    let indexed_leak = RenderedFrame::draw(Viewport::MINIMUM, |frame| {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Indexed",
-                Style::default().fg(Color::Indexed(108)),
-            )),
-            frame.area(),
-        );
-    });
-    assert!(
-        indexed_leak
-            .check_color_capability(ColorCapability::Basic16)
-            .is_err(),
-        "Basic16 must reject 256-palette Color::Indexed"
-    );
-    indexed_leak.assert_color_capability(ColorCapability::Ansi256);
-
     let rgb_leak = RenderedFrame::draw(Viewport::MINIMUM, |frame| {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -438,19 +410,11 @@ fn capability_fixtures_verify_native_basic16_ansi256_and_no_color_styles() {
     });
     assert!(
         rgb_leak
-            .check_color_capability(ColorCapability::Basic16)
+            .check_color_capability(ColorCapability::Monochrome)
             .is_err(),
-        "Basic16 must reject RGB colours"
-    );
-    assert!(
-        rgb_leak
-            .check_color_capability(ColorCapability::Ansi256)
-            .is_err(),
-        "Ansi256 must reject RGB colours"
+        "Monochrome must reject RGB colours"
     );
     rgb_leak.assert_color_capability(ColorCapability::TrueColor);
-    // Ensure Basic16 env fixture resolves a Theme cleanly without panicking.
-    let _basic_theme = ColorCapability::Basic16.native_theme();
 }
 
 #[test]
@@ -501,7 +465,7 @@ fn fake_clock_data_and_isolated_paths_are_deterministic_and_sandboxed() {
 
 #[test]
 fn target_viewports_semantic_roles_and_density_helpers_work_and_catch_regressions() {
-    let theme = ColorCapability::Basic16.native_theme();
+    let theme = ColorCapability::TrueColor.native_theme();
     let targets = RenderedFrame::draw_target_viewports(|viewport, frame| {
         let area = viewport.area();
         frame.render_widget(
@@ -534,7 +498,7 @@ fn target_viewports_semantic_roles_and_density_helpers_work_and_catch_regression
 
     for (viewport, frame) in &targets {
         frame.assert_bounds();
-        frame.assert_color_capability(ColorCapability::Basic16);
+        frame.assert_color_capability(ColorCapability::TrueColor);
         frame.assert_theme_roles(
             &theme,
             &[

@@ -332,8 +332,8 @@ fn launch_responsive_two_accounts_and_overflow_keep_stable_identity() {
     let mut home = HomeState::default();
     press(&mut home, &model, KeyCode::Tab);
     assert_eq!(press(&mut home, &model, KeyCode::Down), HomeEffect::None);
-    let small = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::Basic16);
-    small.assert_color_capability(ColorCapability::Basic16);
+    let small = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::TrueColor);
+    small.assert_color_capability(ColorCapability::TrueColor);
     assert!(small.single_spaced_text().contains("> claude-1"));
 
     let many = many_accounts(12);

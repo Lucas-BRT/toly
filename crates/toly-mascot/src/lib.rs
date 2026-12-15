@@ -24,14 +24,9 @@
 //!
 //! # Color
 //!
-//! [`ColorMode::detect`] honors a non-empty `NO_COLOR`, uses 24-bit color when
-//! `COLORTERM` or `TERM` advertises it, and the 256-color palette otherwise
-//! (often the case over SSH, which does not forward `COLORTERM` by default).
+//! [`ColorMode::detect`] honors a non-empty `NO_COLOR` or `TERM=dumb`, and
+//! uses 24-bit color otherwise.
 //!
-//! - 256 colors: each color takes its nearest cube or gray entry. On every
-//!   coat, shell, plates and grooves stay distinct, no two-color cell collapses
-//!   into one color, and the shades of one provider stay distinct. Close tones
-//!   in different cells may still look alike.
 //! - No color: every opaque quadrant is drawn in the terminal's foreground and
 //!   eyes and grooves are left as holes. Postures remain recognizable by shape;
 //!   providers cannot be told apart, so a host must name them in text. A change

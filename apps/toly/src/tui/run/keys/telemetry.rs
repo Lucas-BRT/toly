@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn usage_viewports_colors_and_stable_resize_identity() {
         with_shown(|shown| {
-            for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+            for capability in [ColorCapability::Monochrome, ColorCapability::TrueColor] {
                 let isolated = IsolatedTestPaths::new();
                 let mut interface = make_interface_with(&isolated, capability);
                 seed_multi_group_telemetry(&mut interface, 24);

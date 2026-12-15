@@ -9,26 +9,8 @@ use toly_store::ThemeSetting;
 const COLORFGBG_VAR: &str = "COLORFGBG";
 /// Variable that disables all colour output when set to a non-empty value.
 const NO_COLOR_VAR: &str = "NO_COLOR";
-/// Variable advertising 24-bit colour support.
-const COLORTERM_VAR: &str = "COLORTERM";
 /// Variable advertising terminal capabilities.
 const TERM_VAR: &str = "TERM";
-/// `COLORTERM` values that indicate truecolour support.
-const TRUECOLOR_VALUES: [&str; 2] = ["truecolor", "24bit"];
-/// `TERM` suffix indicating truecolour support.
-const DIRECT_COLOR_SUFFIX: &str = "-direct";
-/// `TERM` marker indicating 256-colour support.
-const INDEXED_256_MARKER: &str = "256color";
-/// Modern `TERM` names that support 256+ colours without a `256color` suffix.
-const MODERN_256_TERMS: [&str; 7] = [
-    "xterm-kitty",
-    "alacritty",
-    "wezterm",
-    "foot",
-    "xterm-ghostty",
-    "rio",
-    "contour",
-];
 /// `TERM` value for dumb terminals without colour support.
 const DUMB_TERM: &str = "dumb";
 
@@ -39,38 +21,25 @@ const LIGHT_BACKGROUNDS: [&str; 2] = ["7", "15"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ColorCapability {
     TrueColor,
-    Ansi256,
-    Ansi16,
     Monochrome,
 }
 
 impl ColorCapability {
     /// Detects colour capability from environment variables.
     ///
-    /// Non-empty `NO_COLOR` always wins and forces [`Self::Monochrome`].
+    /// Non-empty `NO_COLOR` or `TERM=dumb` forces [`Self::Monochrome`];
+    /// otherwise [`Self::TrueColor`] is assumed.
     pub(super) fn detect(env: impl Fn(&str) -> Option<OsString>) -> Self {
         if env(NO_COLOR_VAR).is_some_and(|value| !value.is_empty()) {
             return Self::Monochrome;
         }
-        let text = |name: &str| env(name).and_then(|value| value.into_string().ok());
-        let colorterm = text(COLORTERM_VAR);
-        let term = text(TERM_VAR);
-        if colorterm.as_deref().is_some_and(|depth| {
-            TRUECOLOR_VALUES
-                .iter()
-                .any(|candidate| depth.eq_ignore_ascii_case(candidate))
-        }) || term
-            .as_deref()
-            .is_some_and(|name| name.ends_with(DIRECT_COLOR_SUFFIX))
-        {
-            return Self::TrueColor;
-        }
-        match term.as_deref() {
-            Some(name) if name.eq_ignore_ascii_case(DUMB_TERM) => Self::Monochrome,
-            Some(name) if name.contains(INDEXED_256_MARKER) || MODERN_256_TERMS.contains(&name) => {
-                Self::Ansi256
-            }
-            _ => Self::Ansi16,
+        let dumb = env(TERM_VAR)
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|name| name.eq_ignore_ascii_case(DUMB_TERM));
+        if dumb {
+            Self::Monochrome
+        } else {
+            Self::TrueColor
         }
     }
 
@@ -78,25 +47,20 @@ impl ColorCapability {
     const fn from_mascot_mode(mode: ColorMode) -> Self {
         match mode {
             ColorMode::TrueColor => Self::TrueColor,
-            ColorMode::Ansi256 => Self::Ansi256,
             ColorMode::Monochrome => Self::Monochrome,
         }
     }
 
     /// Maps this capability to the mascot crate's `ColorMode`.
-    ///
-    /// `Ansi16` degrades mascot rendering to [`ColorMode::Monochrome`] so the
-    /// mascot never emits RGB or 256-colour indexed escapes on basic terminals.
     pub(super) const fn mascot_mode(self) -> ColorMode {
         match self {
             Self::TrueColor => ColorMode::TrueColor,
-            Self::Ansi256 => ColorMode::Ansi256,
-            Self::Ansi16 | Self::Monochrome => ColorMode::Monochrome,
+            Self::Monochrome => ColorMode::Monochrome,
         }
     }
 }
 
-/// Semantic UI roles mapped uniformly across `TrueColor`, 256-colour, ANSI-16, and `NO_COLOR`.
+/// Semantic UI roles mapped uniformly across `TrueColor` and `NO_COLOR`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(super) enum ThemeRole {
@@ -111,74 +75,6 @@ pub(super) enum ThemeRole {
     Failure,
     Selection,
 }
-
-#[derive(Debug, Clone, Copy)]
-struct IndexedRoles {
-    paper: u8,
-    ink: u8,
-    supporting: u8,
-    boundary: u8,
-    action: u8,
-    healthy: u8,
-    attention: u8,
-    failure: u8,
-    selection: u8,
-}
-
-const DARK_INDEXED: IndexedRoles = IndexedRoles {
-    paper: 234,
-    ink: 254,
-    supporting: 145,
-    boundary: 238,
-    action: 179,
-    healthy: 108,
-    attention: 215,
-    failure: 210,
-    selection: 236,
-};
-
-const LIGHT_INDEXED: IndexedRoles = IndexedRoles {
-    paper: 230,
-    ink: 235,
-    supporting: 240,
-    boundary: 187,
-    action: 94,
-    healthy: 22,
-    attention: 130,
-    failure: 88,
-    selection: 187,
-};
-
-#[derive(Debug, Clone, Copy)]
-struct Ansi16Roles {
-    paper: Color,
-    ink: Color,
-    action: Color,
-    healthy: Color,
-    attention: Color,
-    failure: Color,
-    selection_bg: Color,
-}
-
-const DARK_ANSI16: Ansi16Roles = Ansi16Roles {
-    paper: Color::Black,
-    ink: Color::White,
-    action: Color::LightYellow,
-    healthy: Color::Green,
-    attention: Color::Yellow,
-    failure: Color::LightRed,
-    selection_bg: Color::DarkGray,
-};
-
-const LIGHT_ANSI16: Ansi16Roles = Ansi16Roles {
-    paper: Color::White,
-    ink: Color::Black,
-    action: Color::Yellow,
-    healthy: Color::Green,
-    attention: Color::Red,
-    failure: Color::Red,
-    selection_bg: Color::Gray,
-};
 
 /// The colours of one theme, by role.
 #[derive(Debug, Clone, Copy)]
@@ -305,7 +201,7 @@ impl Theme {
         Self::with_capability(setting, capability, light)
     }
 
-    /// How much colour the mascot gets (degrades ANSI-16 and `NO_COLOR` to monochrome).
+    /// How much colour the mascot gets.
     pub(super) const fn color_mode(&self) -> ColorMode {
         self.capability.mascot_mode()
     }
@@ -320,26 +216,6 @@ impl Theme {
     #[cfg(test)]
     pub(super) const fn is_native(&self) -> bool {
         matches!(self.surface, Surface::Native)
-    }
-
-    const fn is_light(&self) -> bool {
-        self.palette.background.red() == Palette::LIGHT.background.red()
-    }
-
-    const fn indexed_roles(&self) -> IndexedRoles {
-        if self.is_light() {
-            LIGHT_INDEXED
-        } else {
-            DARK_INDEXED
-        }
-    }
-
-    const fn ansi16_roles(&self) -> Ansi16Roles {
-        if self.is_light() {
-            LIGHT_ANSI16
-        } else {
-            DARK_ANSI16
-        }
     }
 
     const fn to_rgb_color(rgb: Rgb) -> Color {
@@ -364,11 +240,9 @@ impl Theme {
     }
 
     /// Style for a foreground role across capabilities.
-    fn role_fg(&self, rgb: Rgb, idx256: u8, ansi16: Color) -> Style {
+    fn role_fg(&self, rgb: Rgb) -> Style {
         match self.capability {
             ColorCapability::TrueColor => Style::default().fg(Self::to_rgb_color(rgb)),
-            ColorCapability::Ansi256 => Style::default().fg(Color::Indexed(idx256)),
-            ColorCapability::Ansi16 => Style::default().fg(ansi16),
             ColorCapability::Monochrome => Style::default(),
         }
     }
@@ -382,16 +256,6 @@ impl Theme {
             ColorCapability::TrueColor => Style::default()
                 .fg(Self::to_rgb_color(self.palette.ink))
                 .bg(Self::to_rgb_color(self.palette.background)),
-            ColorCapability::Ansi256 => {
-                let idx = self.indexed_roles();
-                Style::default()
-                    .fg(Color::Indexed(idx.ink))
-                    .bg(Color::Indexed(idx.paper))
-            }
-            ColorCapability::Ansi16 => {
-                let ansi = self.ansi16_roles();
-                Style::default().fg(ansi.ink).bg(ansi.paper)
-            }
             ColorCapability::Monochrome => Style::default(),
         }
     }
@@ -400,81 +264,43 @@ impl Theme {
         if matches!(self.surface, Surface::Native) {
             return Style::default();
         }
-        self.role_fg(
-            self.palette.ink,
-            self.indexed_roles().ink,
-            self.ansi16_roles().ink,
-        )
+        self.role_fg(self.palette.ink)
     }
 
     pub(super) fn muted(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
             return match self.capability {
                 ColorCapability::Monochrome => Style::default(),
-                _ => Style::default().add_modifier(Modifier::DIM),
+                ColorCapability::TrueColor => Style::default().add_modifier(Modifier::DIM),
             };
         }
-        match self.capability {
-            ColorCapability::TrueColor => {
-                Style::default().fg(Self::to_rgb_color(self.palette.muted))
-            }
-            ColorCapability::Ansi256 => {
-                Style::default().fg(Color::Indexed(self.indexed_roles().supporting))
-            }
-            ColorCapability::Ansi16 => Style::default().add_modifier(Modifier::DIM),
-            ColorCapability::Monochrome => Style::default(),
-        }
+        self.role_fg(self.palette.muted)
     }
 
     pub(super) fn line(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
             return match self.capability {
                 ColorCapability::Monochrome => Style::default(),
-                _ => Style::default().add_modifier(Modifier::DIM),
+                ColorCapability::TrueColor => Style::default().add_modifier(Modifier::DIM),
             };
         }
-        match self.capability {
-            ColorCapability::TrueColor => {
-                Style::default().fg(Self::to_rgb_color(self.palette.line))
-            }
-            ColorCapability::Ansi256 => {
-                Style::default().fg(Color::Indexed(self.indexed_roles().boundary))
-            }
-            ColorCapability::Ansi16 => Style::default().add_modifier(Modifier::DIM),
-            ColorCapability::Monochrome => Style::default(),
-        }
+        self.role_fg(self.palette.line)
     }
 
     pub(super) fn accent(&self) -> Style {
-        self.role_fg(
-            self.palette.accent,
-            self.indexed_roles().action,
-            self.ansi16_roles().action,
-        )
+        self.role_fg(self.palette.accent)
     }
 
     pub(super) fn leaf(&self) -> Style {
-        self.role_fg(
-            self.palette.leaf,
-            self.indexed_roles().healthy,
-            self.ansi16_roles().healthy,
-        )
+        self.role_fg(self.palette.leaf)
     }
 
     pub(super) fn warn(&self) -> Style {
-        self.role_fg(
-            self.palette.warn,
-            self.indexed_roles().attention,
-            self.ansi16_roles().attention,
-        )
+        self.role_fg(self.palette.warn)
     }
 
     pub(super) fn danger(&self) -> Style {
-        self.role_fg(
-            self.palette.danger,
-            self.indexed_roles().failure,
-            self.ansi16_roles().failure,
-        )
+        self.role_fg(self.palette.danger)
     }
 
     /// Titles and key names.
@@ -521,10 +347,6 @@ impl Theme {
             ColorCapability::TrueColor => {
                 Style::default().bg(Self::to_rgb_color(self.palette.selection))
             }
-            ColorCapability::Ansi256 => {
-                Style::default().bg(Color::Indexed(self.indexed_roles().selection))
-            }
-            ColorCapability::Ansi16 => Style::default().bg(self.ansi16_roles().selection_bg),
             ColorCapability::Monochrome => Style::default().add_modifier(Modifier::REVERSED),
         }
         .add_modifier(Modifier::BOLD)
@@ -646,12 +468,21 @@ mod tests {
         assert_eq!(plain.muted(), Style::default());
         assert_eq!(plain.danger(), Style::default());
         assert!(plain.selected().add_modifier.contains(Modifier::REVERSED));
-        let indexed = resolve(ThemeSetting::Dark, &[("TERM", "xterm-256color")]);
-        assert!(matches!(indexed.accent().fg, Some(Color::Indexed(_))));
+
+        let dumb = resolve(ThemeSetting::Dark, &[("TERM", "dumb")]);
+        assert_eq!(dumb.color_mode(), ColorMode::Monochrome);
+        assert_eq!(dumb.base(), Style::default());
+
+        let default_truecolor = resolve(ThemeSetting::Dark, &[]);
+        assert_eq!(default_truecolor.capability(), ColorCapability::TrueColor);
+        assert_eq!(
+            default_truecolor.base().bg,
+            ColorMode::TrueColor.paint(dark)
+        );
     }
 
     #[test]
-    fn no_color_beats_explicit_theme_and_ansi16_never_emits_indexed_rgb() {
+    fn no_color_and_dumb_term_beat_explicit_theme() {
         let env = |pairs: &[(&'static str, &'static str)]| {
             let owned: Vec<(&'static str, &'static str)> = pairs.to_vec();
             move |name: &str| {
@@ -663,94 +494,36 @@ mod tests {
         };
 
         for setting in [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light] {
-            let no_color = Theme::resolve(
-                setting,
-                env(&[
-                    ("NO_COLOR", "1"),
-                    ("COLORTERM", "truecolor"),
-                    ("TERM", "xterm-256color"),
-                ]),
-            );
-            assert_eq!(no_color.color_mode(), ColorMode::Monochrome);
-            for style in [
-                no_color.base(),
-                no_color.ink(),
-                no_color.muted(),
-                no_color.line(),
-                no_color.accent(),
-                no_color.leaf(),
-                no_color.warn(),
-                no_color.danger(),
-                no_color.heading(),
-                no_color.selected(),
+            for pairs in [
+                &[("NO_COLOR", "1"), ("COLORTERM", "truecolor")][..],
+                &[("TERM", "dumb"), ("COLORTERM", "truecolor")][..],
             ] {
-                assert_eq!(style.fg, None, "NO_COLOR must not emit fg: {style:?}");
-                assert_eq!(style.bg, None, "NO_COLOR must not emit bg: {style:?}");
-            }
-
-            let ansi16 = Theme::resolve(setting, env(&[("TERM", "xterm")]));
-            assert_eq!(
-                ansi16.color_mode(),
-                ColorMode::Monochrome,
-                "mascot should not emit indexed/rgb on ANSI16"
-            );
-            for style in [
-                ansi16.base(),
-                ansi16.ink(),
-                ansi16.muted(),
-                ansi16.line(),
-                ansi16.accent(),
-                ansi16.leaf(),
-                ansi16.warn(),
-                ansi16.danger(),
-                ansi16.heading(),
-                ansi16.selected(),
-            ] {
-                assert!(
-                    !matches!(style.fg, Some(Color::Indexed(_) | Color::Rgb(_, _, _))),
-                    "ANSI16 must never emit Indexed/Rgb fg: {style:?}"
-                );
-                assert!(
-                    !matches!(style.bg, Some(Color::Indexed(_) | Color::Rgb(_, _, _))),
-                    "ANSI16 must never emit Indexed/Rgb bg: {style:?}"
-                );
+                let mono = Theme::resolve(setting, env(pairs));
+                assert_eq!(mono.color_mode(), ColorMode::Monochrome);
+                for style in [
+                    mono.base(),
+                    mono.ink(),
+                    mono.muted(),
+                    mono.line(),
+                    mono.accent(),
+                    mono.leaf(),
+                    mono.warn(),
+                    mono.danger(),
+                    mono.heading(),
+                    mono.selected(),
+                ] {
+                    assert_eq!(style.fg, None, "monochrome must not emit fg: {style:?}");
+                    assert_eq!(style.bg, None, "monochrome must not emit bg: {style:?}");
+                }
             }
         }
-        let auto_16 = Theme::resolve(ThemeSetting::Auto, env(&[("TERM", "vt100")]));
-        assert_eq!(auto_16.ink().fg, None);
-        assert!(matches!(
-            auto_16.accent().fg,
-            Some(Color::Yellow | Color::LightYellow)
-        ));
-        assert_eq!(auto_16.leaf().fg, Some(Color::Green));
-        assert_eq!(auto_16.warn().fg, Some(Color::Yellow));
-        assert!(matches!(
-            auto_16.danger().fg,
-            Some(Color::Red | Color::LightRed)
-        ));
-
-        let dark_256 = Theme::resolve(ThemeSetting::Dark, env(&[("TERM", "xterm-256color")]));
-        assert_eq!(dark_256.base().bg, Some(Color::Indexed(234)));
-        assert_eq!(dark_256.ink().fg, Some(Color::Indexed(254)));
-        assert_eq!(dark_256.supporting().fg, Some(Color::Indexed(145)));
-        assert_eq!(dark_256.action().fg, Some(Color::Indexed(179)));
-        assert_eq!(dark_256.healthy().fg, Some(Color::Indexed(108)));
-        assert_eq!(dark_256.attention().fg, Some(Color::Indexed(215)));
-        assert_eq!(dark_256.failure().fg, Some(Color::Indexed(210)));
-
-        let light_256 = Theme::resolve(ThemeSetting::Light, env(&[("TERM", "xterm-256color")]));
-        assert_eq!(light_256.base().bg, Some(Color::Indexed(230)));
-        assert_eq!(light_256.ink().fg, Some(Color::Indexed(235)));
-        assert_eq!(light_256.supporting().fg, Some(Color::Indexed(240)));
-        assert_eq!(light_256.action().fg, Some(Color::Indexed(94)));
-        assert_eq!(light_256.healthy().fg, Some(Color::Indexed(22)));
-        assert_eq!(light_256.attention().fg, Some(Color::Indexed(130)));
-        assert_eq!(light_256.failure().fg, Some(Color::Indexed(88)));
-        assert_eq!(light_256.role(ThemeRole::Paper), light_256.base());
-        assert_eq!(light_256.role(ThemeRole::Boundary), light_256.line());
         assert_eq!(
-            Theme::new(Palette::DARK, ColorMode::Ansi256).capability(),
-            ColorCapability::Ansi256
+            Theme::new(Palette::DARK, ColorMode::TrueColor).capability(),
+            ColorCapability::TrueColor
+        );
+        assert_eq!(
+            Theme::new(Palette::DARK, ColorMode::Monochrome).capability(),
+            ColorCapability::Monochrome
         );
     }
 
@@ -762,17 +535,17 @@ mod tests {
             setting_idx in 0usize..3,
             light_fgbg in proptest::bool::ANY,
             no_color in proptest::bool::ANY,
-            truecolor in proptest::bool::ANY,
+            dumb_term in proptest::bool::ANY,
         ) {
             let setting = [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light][setting_idx];
             let theme = Theme::resolve(setting, |name| match name {
                 "NO_COLOR" if no_color => Some(OsString::from("1")),
-                "COLORTERM" if truecolor => Some(OsString::from("truecolor")),
+                "TERM" if dumb_term => Some(OsString::from("dumb")),
                 "COLORFGBG" if light_fgbg => Some(OsString::from("0;15")),
                 "COLORFGBG" => Some(OsString::from("15;0")),
                 _ => None,
             });
-            if no_color {
+            if no_color || dumb_term {
                 proptest::prop_assert_eq!(theme.color_mode(), ColorMode::Monochrome);
                 proptest::prop_assert_eq!(theme.base(), Style::default());
                 proptest::prop_assert!(theme.selected().add_modifier.contains(Modifier::REVERSED));

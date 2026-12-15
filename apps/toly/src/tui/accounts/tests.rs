@@ -2231,7 +2231,7 @@ fn accounts_ansi16_and_no_color_across_tiers() {
     let state = AccountsState::default();
     let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
 
-    for cap in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+    for cap in [ColorCapability::Monochrome, ColorCapability::TrueColor] {
         let theme = cap.native_theme();
         for viewport in Viewport::TARGETS {
             let frame = RenderedFrame::draw(viewport, |frame| {
@@ -2249,7 +2249,7 @@ fn accounts_ansi16_and_no_color_across_tiers() {
             frame.assert_bounds();
             frame.assert_color_capability(cap);
             frame.assert_unique_marker(SELECTION_MARKER);
-            if cap == ColorCapability::Basic16 {
+            if cap == ColorCapability::TrueColor {
                 frame.assert_text_role("Account", &theme, ThemeRole::Supporting);
                 frame.assert_text_role("Details", &theme, ThemeRole::Action);
             }

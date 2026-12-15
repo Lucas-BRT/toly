@@ -693,7 +693,7 @@ fn responsive_sessions_goldens_cover_all_target_tiers() {
     state.set_report(populated_report(now, 32));
 
     for viewport in Viewport::TARGETS {
-        for capability in [ColorCapability::Monochrome, ColorCapability::Basic16] {
+        for capability in [ColorCapability::Monochrome, ColorCapability::TrueColor] {
             let frame = render_capability(&state, viewport, capability);
             frame.assert_bounds();
             frame.assert_color_capability(capability);
