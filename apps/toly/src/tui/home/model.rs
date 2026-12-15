@@ -6,7 +6,7 @@ pub(in crate::tui) use entry::{Action, Entry};
 mod herd;
 mod search;
 mod suggestions;
-pub(in crate::tui::home) use suggestions::provider_short_name;
+pub(in crate::tui::home) use suggestions::{provider_display_name, provider_short_name};
 
 use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::SelectionReason;
@@ -131,6 +131,7 @@ pub(in crate::tui) struct HomeData<'a> {
 /// The content of the home at one instant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::tui) struct HomeModel {
+    pub(in crate::tui::home) now: DateTime<Utc>,
     /// Counts summary retained for diagnostics/tests.
     #[allow(dead_code)]
     pub(in crate::tui::home) summary: String,
@@ -142,10 +143,47 @@ pub(in crate::tui) struct HomeModel {
     pub(in crate::tui::home) mascot: Option<LaunchMascot>,
     /// Single highest-priority issue for Row 22.
     pub(in crate::tui::home) issue: Option<HomeProblem>,
+    /// Full configured-account comparison shown beside the Launch decision.
+    pub(in crate::tui::home) account_panel: Vec<AccountPanelRow>,
     destinations: Vec<Entry>,
     accounts: Vec<Entry>,
     actions: Vec<Entry>,
     commands: Vec<Entry>,
+}
+
+/// Cached facts needed to compare and activate one configured account from Launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::home) struct AccountPanelRow {
+    pub(in crate::tui::home) id: AccountId,
+    pub(in crate::tui::home) provider: toly_core::ProviderKind,
+    pub(in crate::tui::home) health: AccountHealth,
+    pub(in crate::tui::home) status: Option<AccountStatus>,
+    pub(in crate::tui::home) checked: String,
+    pub(in crate::tui::home) repair: Option<String>,
+}
+
+impl AccountPanelRow {
+    pub(in crate::tui::home) const fn runnable(&self) -> bool {
+        matches!(
+            self.health,
+            AccountHealth::Ready | AccountHealth::Partial | AccountHealth::Unknown
+        )
+    }
+}
+
+fn account_repair(health: AccountHealth) -> Option<String> {
+    match health {
+        AccountHealth::Disabled => {
+            Some("Unavailable: account is disabled. Enable in Accounts.".to_owned())
+        }
+        AccountHealth::AuthRequired => Some("Log in to enable this account.".to_owned()),
+        AccountHealth::ProbeError => {
+            Some("Unavailable: quota check failed. Probe to retry.".to_owned())
+        }
+        AccountHealth::Cooling(_) => Some("Unavailable: account is cooling down.".to_owned()),
+        AccountHealth::Exhausted => Some("Unavailable: quota is exhausted until reset.".to_owned()),
+        AccountHealth::Ready | AccountHealth::Partial | AccountHealth::Unknown => None,
+    }
 }
 
 /// An account with what is known about it now.
@@ -161,6 +199,25 @@ impl HomeModel {
         let readings = data.readings();
         let (decision, launch_rows, mascot_account) = data.launch_plan(&readings);
         let mascot = data.mascot_for(mascot_account.as_ref(), &readings);
+        let account_panel = readings
+            .iter()
+            .map(|reading| AccountPanelRow {
+                id: reading.account.id.clone(),
+                provider: reading.account.provider,
+                health: reading.health,
+                status: reading.status.cloned(),
+                checked: reading.status.map_or_else(
+                    || "Never checked".to_owned(),
+                    |status| {
+                        status.last_probed_at.map_or_else(
+                            || "Never checked".to_owned(),
+                            |at| format!("{} ago", crate::tui::quota::span(data.now - at)),
+                        )
+                    },
+                ),
+                repair: account_repair(reading.health),
+            })
+            .collect();
         let primary_account = match &decision {
             LaunchDecision::Primary(primary) => Some(&primary.account),
             LaunchDecision::Repair(_) => None,
@@ -287,11 +344,13 @@ impl HomeModel {
         );
 
         Self {
+            now: data.now,
             summary,
             decision,
             launch_rows,
             mascot,
             issue,
+            account_panel,
             destinations: Self::destinations(),
             accounts,
             actions,

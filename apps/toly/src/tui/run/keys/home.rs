@@ -16,6 +16,7 @@ use toly_core::ResumeMode;
 /// Local key binding descriptions owned by the Launch screen.
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Run"),
+    ActionHint::new("Tab", "Accounts"),
     ActionHint::new("o", "Options"),
     ActionHint::new("c", "Continue"),
     ActionHint::new("l", "Log in"),
@@ -63,6 +64,21 @@ pub(super) fn hints(interface: &Interface, shown: Shown<'_>) -> Vec<ActionHint> 
                 ActionHint::new("Esc", "Back"),
             ],
         };
+    }
+    if interface.home.account_list_focused() {
+        return vec![
+            ActionHint::new(
+                "Enter",
+                interface
+                    .home
+                    .selected_verb(shown.model)
+                    .unwrap_or("Open account"),
+            ),
+            ActionHint::new("Up/Down", "Choose account"),
+            ActionHint::new("Tab/Esc", "Decision"),
+            ActionHint::new("/", "Menu"),
+            ActionHint::new("?", "Help"),
+        ];
     }
     let primary = ActionHint::new(
         "Enter",
