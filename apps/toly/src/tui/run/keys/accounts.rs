@@ -1,7 +1,6 @@
 //! Input routing and effect adapter for the Accounts screens.
 
 use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
-use crate::run::routing::RunRequest;
 use crate::tui::accounts::{AccountsData, AccountsEffect};
 use crate::tui::home::OptionsStart;
 use crate::tui::run::screen::{
@@ -10,7 +9,7 @@ use crate::tui::run::screen::{
 };
 use crate::tui::run::{Interface, sessions_cache_key};
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::{AccountConfig, AccountId, ResumeMode};
+use toly_core::{AccountConfig, AccountId};
 
 /// Local key binding descriptions owned by Accounts.
 const BINDINGS: &[ActionHint] = &[
@@ -58,6 +57,14 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
             ActionHint::new("Esc", "Cancel"),
         ];
     }
+    if interface.accounts.in_detail() {
+        return ordered_browse_hints(
+            ActionHint::new("Enter", interface.accounts.detail_selected_verb_hint()),
+            &[ActionHint::new("Tab", "Section")],
+            !interface.visits.is_at_root(),
+            true,
+        );
+    }
     ordered_browse_hints(
         ActionHint::new("Enter", "Details"),
         &[ActionHint::new("f", "Filters"), ActionHint::new("a", "Add")],
@@ -97,7 +104,6 @@ pub(super) fn handle_key(
         | AccountsEffect::Run(id)
         | AccountsEffect::OpenTelemetry(id)
         | AccountsEffect::Options(id)
-        | AccountsEffect::ResumeLast(id)
         | AccountsEffect::OpenSessions(id) => {
             interface.accounts_selected = Some(id.clone());
         }
@@ -133,18 +139,6 @@ pub(super) fn on_effect(
         }
         AccountsEffect::Login(account) => Step::Login(account),
         AccountsEffect::Run(id) => run_on(id, accounts),
-        AccountsEffect::ResumeLast(id) => {
-            let mut request = RunRequest::on_account(id.clone());
-            request.resume = Some(ResumeMode::Last);
-            let asked = accounts
-                .iter()
-                .find(|account| account.id == id)
-                .map_or_else(
-                    || id.to_string(),
-                    |account| format!("{} ({id})", account.provider),
-                );
-            Step::Launch(Box::new((asked, request)))
-        }
         AccountsEffect::OpenSessions(id) => {
             let provider = accounts
                 .iter()
@@ -200,17 +194,15 @@ mod tests {
     use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
     use crossterm::event::{KeyCode, KeyModifiers};
     use std::time::Duration;
-    use toly_core::{AccountConfig, AccountId, ResumeMode};
+    use toly_core::{AccountConfig, AccountId};
     use toly_store::AppConfig;
 
-    #[test]
-    fn isolated_env_account_actions_preserve_scope_through_key_adapter() {
-        let paths = IsolatedTestPaths::new();
+    fn isolated_accounts_interface(paths: &IsolatedTestPaths, fixture: &FakeAccounts) -> Interface {
         let env = paths.env_map();
-        let mut cfg = AppConfig::default();
-        let fixture = FakeAccounts::standard_mix();
-        cfg.accounts = fixture.accounts().to_vec();
-
+        let cfg = AppConfig {
+            accounts: fixture.accounts().to_vec(),
+            ..AppConfig::default()
+        };
         let options = UiOptions::resolve(&cfg, |key| {
             if key == "NO_COLOR" {
                 Some(std::ffi::OsString::from("1"))
@@ -221,7 +213,14 @@ mod tests {
         let mut iface = Interface::new(options, paths.home().to_path_buf());
         iface.screen = Screen::Accounts;
         iface.visits.sync_screen(iface.screen);
+        iface
+    }
 
+    #[test]
+    fn isolated_env_account_actions_preserve_scope_through_key_adapter() {
+        let paths = IsolatedTestPaths::new();
+        let fixture = FakeAccounts::standard_mix();
+        let mut iface = isolated_accounts_interface(&paths, &fixture);
         let model = HomeModel::new(HomeData {
             accounts: fixture.accounts(),
             statuses: fixture.statuses(),
@@ -259,19 +258,42 @@ mod tests {
         iface.accounts.open(Some(target_id.clone()));
         iface.accounts_selected = Some(target_id.clone());
 
-        // Continue last in this folder -> Step::Launch with ResumeMode::Last on claude-work.
-        for _ in 0..5 {
-            iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
-        }
+        // Tab cycles detail sections instead of linear Down because hints include `Tab Section`.
+        let hints = iface.action_hints(shown);
+        assert!(
+            hints.iter().any(|h| h.key == "Tab" && h.label == "Section"),
+            "Account detail hints must expose `Tab Section`: {hints:?}"
+        );
+        assert_eq!(
+            iface.accounts.active_detail_tab(),
+            crate::tui::accounts::DetailTab::Quota
+        );
+        iface.on_key(KeyCode::Tab, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(
+            iface.accounts.active_detail_tab(),
+            crate::tui::accounts::DetailTab::Sessions
+        );
+
+        // Inside Sessions tab, Down -> Enter opens Screen::Sessions scoped to claude-work.
+        iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
+        let sess_step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(sess_step, Step::LoadSessions);
+        assert_eq!(iface.screen, Screen::Sessions);
+        assert_eq!(iface.sessions.filter().account.as_ref(), Some(&target_id));
+
+        // Return to Account detail and verify Right/Left moves to Account actions (`Run on claude-work`).
+        iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert_eq!(iface.screen, Screen::Accounts);
+        iface.accounts.open(Some(target_id.clone()));
+        iface.on_key(KeyCode::Right, KeyModifiers::NONE, shown, Duration::ZERO);
         let step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
         assert!(
             matches!(
                 step,
                 Step::Launch(ref box_req)
                     if box_req.1.account.as_ref() == Some(&target_id)
-                    && box_req.1.resume == Some(ResumeMode::Last)
             ),
-            "expected scoped ResumeLast Launch on {target_id}, got {step:?}"
+            "expected scoped Launch on {target_id}, got {step:?}"
         );
 
         // Options ('o') opens Run Options scoped to claude-work.
@@ -286,26 +308,35 @@ mod tests {
         iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
         assert_eq!(iface.screen, Screen::Accounts);
 
-        // Sessions row -> opens Screen::Sessions scoped to claude-work.
-        iface.accounts.open(Some(target_id.clone()));
-        iface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
-        let sess_step = iface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
-        assert_eq!(sess_step, Step::LoadSessions);
-        assert_eq!(iface.screen, Screen::Sessions);
-        assert_eq!(iface.sessions.filter().account.as_ref(), Some(&target_id));
+        // Left returns from Account actions back to left column.
+        iface.on_key(KeyCode::Left, KeyModifiers::NONE, shown, Duration::ZERO);
+        assert!(
+            iface
+                .action_hints(shown)
+                .iter()
+                .any(|h| h.key == "Enter" && h.label == "Open")
+        );
 
-        // Return to Accounts and verify rendering at 80x24 and 128x38 under NO_COLOR.
+        // Return to Accounts list and verify rendering at 80x24 and 128x38 under NO_COLOR.
         iface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO);
         assert_eq!(iface.screen, Screen::Accounts);
+        assert_monochrome_viewports(&iface.accounts, data, &profile);
+    }
+
+    fn assert_monochrome_viewports(
+        state: &crate::tui::accounts::AccountsState,
+        data: AccountsData<'_>,
+        profile: &dyn Fn(&AccountConfig) -> String,
+    ) {
+        let theme = ColorCapability::Monochrome.native_theme();
         for viewport in Viewport::ALL {
             let frame = RenderedFrame::draw(viewport, |frame| {
-                let theme = ColorCapability::Monochrome.native_theme();
                 AccountsFrame {
-                    state: &iface.accounts,
+                    state,
                     data,
                     theme: &theme,
                     probed: None,
-                    profile: &profile,
+                    profile,
                     status: None,
                     telemetry: None,
                 }

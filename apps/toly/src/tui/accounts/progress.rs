@@ -110,7 +110,7 @@ fn progress_account_detail(
         } else {
             parts.push("Waiting for reading".to_owned());
         }
-        return ("Checking", ThemeRole::Attention, parts.join(" · "));
+        return ("Checking", ThemeRole::Attention, parts.join(", "));
     }
 
     if let Some(failure) = status.and_then(|s| s.last_probe_error.as_ref()) {
@@ -134,7 +134,7 @@ fn progress_account_detail(
         if wide && let Some(hint) = fix {
             parts.push(hint.to_owned());
         }
-        return ("Error", role, parts.join(" · "));
+        return ("Error", role, parts.join(", "));
     }
 
     let detail = if let Some(st) = status {
@@ -144,7 +144,7 @@ fn progress_account_detail(
             let summary = summarize_buckets(Some(st), now);
             if summary.as_slice() == ["unknown"] {
                 if st.has_confirmed_auth() {
-                    "Authenticated · quota unmeasured".to_owned()
+                    "Authenticated, quota unmeasured".to_owned()
                 } else {
                     "No quota data".to_owned()
                 }
@@ -259,7 +259,7 @@ impl AccountsFrame<'_> {
                 format!("{done} of {total} checked")
             }
         } else {
-            format!("{total} of {total} checked · Done")
+            format!("{total} of {total} checked, Done")
         }
     }
 

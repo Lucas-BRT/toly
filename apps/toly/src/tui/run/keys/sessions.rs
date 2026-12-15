@@ -12,9 +12,11 @@ pub(super) const OWNS_SLASH: bool = false;
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Resume"),
     ActionHint::new("f", "Find"),
-    ActionHint::new("a", "Folders"),
+    ActionHint::new("a", "All folders"),
+    ActionHint::new("p", "Provider"),
+    ActionHint::new("u", "Account"),
     ActionHint::new("c", "Clear scope"),
-    ActionHint::new("m", "Load more"),
+    ActionHint::new("m", "More"),
     ActionHint::new("r", "Reload"),
 ];
 
@@ -23,11 +25,11 @@ pub(super) const fn bindings() -> &'static [ActionHint] {
     BINDINGS
 }
 
-/// Classifies input ownership for Sessions (local search and Help capture browse globals).
+/// Classifies input ownership for Sessions (local search, filter pickers, and Help capture browse globals).
 pub(super) const fn capture_mode(interface: &Interface) -> CaptureMode {
     if interface.sessions.is_searching() {
         CaptureMode::TextEdit
-    } else if interface.sessions.is_help() {
+    } else if interface.sessions.is_help() || interface.sessions.is_filter_picker() {
         CaptureMode::Modal
     } else {
         CaptureMode::Browse
@@ -43,6 +45,13 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
             ActionHint::new("Esc", "Cancel"),
         ];
     }
+    if interface.sessions.is_filter_picker() {
+        return vec![
+            ActionHint::new("Up/Down", "Choose"),
+            ActionHint::new("Enter", "Apply"),
+            ActionHint::new("Esc", "Cancel"),
+        ];
+    }
     if interface.sessions.is_help() {
         return vec![
             ActionHint::new("Up/Down", "Scroll"),
@@ -54,25 +63,61 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
         ActionHint::new("Enter", interface.sessions.selected_verb()),
         &[
             ActionHint::new("f", "Find"),
-            ActionHint::new("a", "Folders"),
+            ActionHint::new("a", "All folders"),
+            ActionHint::new("p", "Provider"),
+            ActionHint::new("u", "Account"),
         ],
         !interface.visits.is_at_root(),
         true,
     )
 }
 
-/// Handles one key on Sessions via the screen's legacy handler.
+/// Handles one key on Sessions via the screen's handler.
 pub(super) fn handle_key(
     interface: &mut Interface,
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Step {
+    sync_sessions_context(interface);
     match interface.sessions.handle_key(code, modifiers) {
         SessionsEffect::None => Step::Stay,
         SessionsEffect::Back => interface.pop_visit(),
         SessionsEffect::Quit => Step::Quit,
         SessionsEffect::Reload => Step::LoadSessions,
         SessionsEffect::Launch(launch) => Step::Launch(launch),
+    }
+}
+
+fn sync_sessions_context(interface: &mut Interface) {
+    use crate::ops::sessions::SessionFilter;
+    use crate::tui::run::sessions_cache_key;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let mut accounts = interface
+        .account_telemetry
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(selected) = &interface.accounts_selected {
+        accounts.push(selected.clone());
+    }
+    for (report, _) in interface.sessions_cache.values() {
+        for item in &report.sessions {
+            accounts.push(item.account_id.clone());
+        }
+    }
+    interface.sessions.set_known_accounts(accounts);
+
+    let all_key = sessions_cache_key(&SessionFilter::for_directory(None));
+    if let Some((all_report, _)) = interface.sessions_cache.get(&all_key) {
+        let mut counts: BTreeMap<Option<PathBuf>, usize> = BTreeMap::new();
+        for item in &all_report.sessions {
+            *counts.entry(item.session.directory.clone()).or_insert(0) += 1;
+        }
+        let mut ordered: Vec<(Option<PathBuf>, usize)> = counts.into_iter().collect();
+        ordered.sort_by(|(ka, ca), (kb, cb)| cb.cmp(ca).then_with(|| ka.cmp(kb)));
+        interface.sessions.set_cached_other_folders(ordered);
     }
 }
 
@@ -264,5 +309,30 @@ mod tests {
             Some(ResumeMode::Id(codex_sid.parse().expect("sid")))
         );
         assert_eq!(req.args, vec!["--print".to_owned()]);
+    }
+
+    #[test]
+    fn p_and_u_open_filter_modals_with_modal_capture_mode() {
+        let mut interface = test_interface();
+
+        // `p` opens Provider filter picker in Modal capture mode (digits/`q`/`/` blocked).
+        assert_eq!(send_key(&mut interface, KeyCode::Char('p')), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+        assert_eq!(send_key(&mut interface, KeyCode::Char('1')), Step::Stay);
+        assert_eq!(interface.screen, Screen::Sessions);
+        assert_eq!(send_key(&mut interface, KeyCode::Down), Step::Stay);
+        assert_eq!(send_key(&mut interface, KeyCode::Enter), Step::LoadSessions);
+        assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+        assert_eq!(
+            interface.sessions.filter().provider,
+            Some(ProviderKind::Agy)
+        );
+
+        // `u` opens Account filter picker in Modal capture mode; Esc cancels cleanly.
+        assert_eq!(send_key(&mut interface, KeyCode::Char('u')), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+        assert_eq!(send_key(&mut interface, KeyCode::Esc), Step::Stay);
+        assert_eq!(capture_mode(&interface), CaptureMode::Browse);
+        assert_eq!(interface.sessions.filter().account, None);
     }
 }

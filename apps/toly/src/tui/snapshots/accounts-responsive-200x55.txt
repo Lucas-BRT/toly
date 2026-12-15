@@ -1,55 +1,55 @@
 
-    Account         Provider  State          Window      Quota left        Resets (local)       Last checked              claude-work
-    acct-06-prod    Agy       Login required --          Press l to log in --                   Probe failed · login      Claude Code    Work    Login ok
-    acct-11-prod    Copilot   Login required --          Press l to log in --                   Probe failed · login      Checked 2m ago  ·  Priority 50  ·  Enabled  ·  0 active sessions
-    acct-16-prod    Claude    Login required --          Press l to log in --                   Probe failed · login
-    acct-21-prod    Codex     Login required --          Press l to log in --                   Probe failed · login      Window         Quota left           Resets (local)
-    acct-26-prod    Agy       Login required --          Press l to log in --                   Probe failed · login      5h             [###..] 72% left     Today 16:40 (4h40m)
-    acct-31-prod    Copilot   Login required --          Press l to log in --                   Probe failed · login      Week           [#....] 38% left     Sun 17:00 (3d)
-    acct-36-prod    Claude    Login required --          Press l to log in --                   Probe failed · login
-    acct-41-prod    Codex     Login required --          Press l to log in --                   Probe failed · login      Ready
-    acct-46-prod    Agy       Login required --          Press l to log in --                   Probe failed · login      Eligible for automatic selection.
-    acct-51-prod    Copilot   Login required --          Press l to log in --                   Probe failed · login
-    acct-56-prod    Claude    Login required --          Press l to log in --                   Probe failed · login      Profile
-    claude-backup   Claude    Login required --          Press l to log in --                   Probe failed · login      profile ~/profiles/claude-work
-    acct-05-prod    Codex     Cooldown       Cooldown    Blocked           Today 12:50 (50m)    12m ago · rate limit      sharing isolated login: provider login is separate; other tools shared
-    acct-10-prod    Agy       Cooldown       Cooldown    Blocked           Today 12:55 (55m)    12m ago · rate limit      added    2026-01-14  ·  priority 50
-    acct-15-prod    Copilot   Cooldown       Cooldown    Blocked           Today 13:00 (1h00m)  12m ago · rate limit
-    acct-20-prod    Claude    Cooldown       Cooldown    Blocked           Today 13:05 (1h05m)  12m ago · rate limit      Session metrics
-    acct-25-prod    Codex     Cooldown       Cooldown    Blocked           Today 13:10 (1h10m)  12m ago · rate limit      No cached local session metrics yet (open Stats or press T).
-    acct-30-prod    Agy       Cooldown       Cooldown    Blocked           Today 13:15 (1h15m)  12m ago · rate limit
-    acct-35-prod    Copilot   Cooldown       Cooldown    Blocked           Today 13:20 (1h20m)  12m ago · rate limit      Selection & routing
-    acct-40-prod    Claude    Cooldown       Cooldown    Blocked           Today 13:25 (1h25m)  12m ago · rate limit      Priority 50 (lower runs first). Readings stay fresh for 15m; active sort
-    acct-45-prod    Codex     Cooldown       Cooldown    Blocked           Today 13:30 (1h30m)  12m ago · rate limit      is Problems first, filter is All states.
-    acct-50-prod    Agy       Cooldown       Cooldown    Blocked           Today 13:35 (1h35m)  12m ago · rate limit
-    acct-55-prod    Copilot   Cooldown       Cooldown    Blocked           Today 13:40 (1h40m)  12m ago · rate limit      Fleet
-    codex-home      Codex     Cooldown       5h          [.....] 0% left   Today 13:30 (1h30m)  12m ago · rate limit      12 ready, 11 unknown, 12 unavailable, 12 failed, 11 off
-                                             Week        [#....] 22% left  Mon 14:00 (4d)       active window
-    acct-07-prod    Copilot   Unknown        --          unknown           --                   Never checked · Pri 50    Scoped actions
-    acct-12-prod    Claude    Unknown        --          unknown           --                   Never checked · Pri 50    Enter  Open account details & subviews   f      Filters and sort order
-    acct-17-prod    Codex     Unknown        --          unknown           --                   Never checked · Pri 50    o / e  Options or edit account           a / i  Add account / Import CLIs
-    acct-22-prod    Agy       Unknown        --          unknown           --                   Never checked · Pri 50    l / r  Log in or probe all accounts      s / p  Cycle sort / provider
-    acct-27-prod    Copilot   Unknown        --          unknown           --                   Never checked · Pri 50    Space  Enable or disable in routing      / / ?  Menu search or Help
-    acct-32-prod    Claude    Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-37-prod    Codex     Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-42-prod    Agy       Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-47-prod    Copilot   Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-52-prod    Claude    Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-57-prod    Codex     Unknown        --          unknown           --                   Never checked · Pri 50
-    acct-04-prod    Claude    Ready          5h          [##...] 48% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-09-prod    Codex     Ready          5h          [####.] 83% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-14-prod    Agy       Ready          5h          [##...] 43% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-19-prod    Copilot   Ready          5h          [###..] 78% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-24-prod    Claude    Ready          5h          [#....] 38% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-29-prod    Codex     Ready          5h          [###..] 73% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-34-prod    Agy       Ready          5h          [#....] 33% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-39-prod    Copilot   Ready          5h          [###..] 68% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-44-prod    Claude    Ready          5h          [#....] 28% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-49-prod    Codex     Ready          5h          [###..] 63% left  Today 16:00 (4h00m)  12m ago · Priority 50
-    acct-54-prod    Agy       Ready          5h          [#....] 23% left  Today 16:00 (4h00m)  12m ago · Priority 50
-  > claude-work     Claude    Ready          5h          [###..] 72% left  Today 16:40 (4h40m)  2m ago · Priority 50
-                                             Week        [#....] 38% left  Sun 17:00 (3d)       active window
-    acct-08-prod    Claude    Disabled       --          Excluded          --                   Never checked · off
-    acct-13-prod    Codex     Disabled       --          Excluded          --                   Never checked · off
-    acct-18-prod    Agy       Disabled       --          Excluded          --                   Never checked · off
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help                                                                                 ~/Projects/toly-ux-X1 (ux/X1)
+    Account            Agent             State               Window                Quota left         Reset         Age
+
+    acct-55-prod       Copilot           ◷ Cooldown          —                     Unknown            13:40         12m
+
+    codex-home         Codex             ◷ Cooldown          5h                    ──────────    0%   13:30         12m
+                                                             Week                  ██▎───────   22%   Mon 14:00
+
+    acct-07-prod       Copilot           ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-12-prod       Claude Code       ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-17-prod       Codex             ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-22-prod       Antigravity       ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-27-prod       Copilot           ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-32-prod       Claude Code       ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-37-prod       Codex             ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-42-prod       Antigravity       ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-47-prod       Copilot           ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-52-prod       Claude Code       ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-57-prod       Codex             ○ Unknown           —                     Unknown            Unknown       Never
+
+    acct-04-prod       Claude Code       ● Ready             5h                    ████▊─────   48%   16:00         12m
+
+    acct-09-prod       Codex             ● Ready             5h                    ████████▎─   83%   16:00         12m
+
+    acct-14-prod       Antigravity       ● Ready             5h                    ████▎─────   43%   16:00         12m
+
+    acct-19-prod       Copilot           ● Ready             5h                    ███████▊──   78%   16:00         12m
+
+    acct-24-prod       Claude Code       ● Ready             5h                    ███▊──────   38%   16:00         12m
+
+    acct-29-prod       Codex             ● Ready             5h                    ███████▎──   73%   16:00         12m
+
+    acct-34-prod       Antigravity       ● Ready             5h                    ███▎──────   33%   16:00         12m
+
+    acct-39-prod       Copilot           ● Ready             5h                    ██████▊───   68%   16:00         12m
+
+    acct-44-prod       Claude Code       ● Ready             5h                    ██▊───────   28%   16:00         12m
+
+    acct-49-prod       Codex             ● Ready             5h                    ██████▎───   63%   16:00         12m
+
+    acct-54-prod       Antigravity       ● Ready             5h                    ██▎───────   23%   16:00         12m
+
+  > claude-work        Claude Code       ● Ready             5h                    ███████▎──   72%   16:40         2m
+                                                             Week                  ███▊──────   38%   Sun 17:00
+  Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help                                                                                                 /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)

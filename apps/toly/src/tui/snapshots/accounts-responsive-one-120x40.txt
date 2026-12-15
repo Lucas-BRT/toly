@@ -1,28 +1,28 @@
 
-    Account        Provider State           Next window                   claude-work
-  > claude-work    Claude   Ready           5h [###..] 72% left (2m)      Claude Code  ·  Work  ·  Priority 50
-                                                                          Login ok  ·  Checked 2m ago  ·  0 active
-    Filters and sort
-    Add account                                                           Quota left             Resets (local)
-    Import installed CLIs                                                 5h    [###..] 72% left Today 16:40 (4h40m)
-                                                                          Week  [#....] 38% left Sun 17:00 (3d)
+    Account            Agent             State               Window                Quota left         Reset
 
-                                                                          Ready
-                                                                          Eligible for automatic selection.
+  > claude-work        Claude Code       ● Ready             5h                    ███████▎──   72%   16:40
+                                                             Week                  ███▊──────   38%   Sun 17:00
 
-                                                                          Profile
-                                                                          profile  ~/profiles/claude-work
-                                                                          sharing isolated login: provider login is
-                                                                          separate; other tools shared
-                                                                          added    2026-01-14  ·  priority 50
+  Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help                 /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
 
-                                                                          Scoped actions
-                                                                          Enter  Open detail & subviews
-                                                                          o / e  Options or edit metadata
-                                                                          l / r  Log in or probe accounts
-                                                                          Space  Enable or disable routing
 
-  Enter Details  f Filters  a Add  i Import  l Log in  r Probe  Esc Back  / Menu  ? Help
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
