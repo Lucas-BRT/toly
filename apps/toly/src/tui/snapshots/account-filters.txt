@@ -21,4 +21,4 @@
 
 
 
-  Up/Down Choose  Enter Apply  Esc Cancel
+  Up/Down Choose  Enter Apply  Esc Cancel               ~/Projects/toly (main)

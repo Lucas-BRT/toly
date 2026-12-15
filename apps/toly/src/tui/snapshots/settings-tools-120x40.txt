@@ -11,7 +11,7 @@
                                                                           your home's servers.
 
 
-  Enter Configure  Esc Back  / Menu  ? Help                                 /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+  Enter Configure  Esc Back  / Menu  ? Help                                                     ~/Projects/toly (main)
 
 
 

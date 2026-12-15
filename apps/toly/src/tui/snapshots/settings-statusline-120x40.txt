@@ -18,7 +18,7 @@
 
     Summary format       ‹ default ›
 
-  Enter Change  Esc Back  / Menu  ? Help                                    /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+  Enter Change  Esc Back  / Menu  ? Help                                                        ~/Projects/toly (main)
 
 
 

@@ -31,7 +31,7 @@
 
     claude-7      Claude Code ● Ready          5h            ██▉─   72%
 
-  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                 /home/lucasbrt/Projects/toly-ux-X2 (ux/X2)
+  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                                     ~/Projects/toly (main)
 
 
 

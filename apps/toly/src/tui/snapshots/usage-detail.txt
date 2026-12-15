@@ -21,4 +21,4 @@
 
 
 
-  Up/Down Scroll  r Refresh  Esc Back  / Menu  ? Help
+  Up/Down Scroll  r Refresh  Esc Back  / Menu  ? Help   ~/Projects/toly (main)

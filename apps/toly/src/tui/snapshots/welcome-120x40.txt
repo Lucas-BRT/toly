@@ -12,7 +12,7 @@
 
 
 
-  Enter Import  Space Mark  s Skip step  Esc Skip                           /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+  Enter Import  Space Mark  s Skip step  Esc Skip                                               ~/Projects/toly (main)
 
 
 

@@ -21,4 +21,4 @@
 
 
 
-  Enter Back to Launch  Esc Back  / Menu  ? Help
+  Enter Back to Launch  Esc Back  / Menu  ? Help        ~/Projects/toly (main)

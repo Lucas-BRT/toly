@@ -45,10 +45,6 @@ const HELP_KEY_WIDTH: usize = 16;
 pub(super) const FRAMED_ROWS: u16 = MIN_ROWS - 4;
 /// Rows taken by a panel's top and bottom borders.
 const PANEL_BORDERS: u16 = 2;
-/// Left inset inside padded panel regions.
-const PANEL_PAD_LEFT: u16 = 2;
-/// Combined horizontal inset inside padded panel regions.
-const PANEL_PAD_HORIZONTAL: u16 = 3;
 /// Ellipsis used when trimming text to fit a column budget.
 const ELLIPSIS: &str = "...";
 /// Single-character ellipsis used for middle-truncated paths.
@@ -103,16 +99,6 @@ pub(super) fn cycled<T: Clone + PartialEq>(choices: &[T], current: &T, forward: 
 pub(super) const fn scroll_offset(cursor: usize, visible_rows: usize) -> usize {
     let rows = if visible_rows == 0 { 1 } else { visible_rows };
     cursor.saturating_sub(rows - 1)
-}
-
-/// Applies the standard horizontal padding inside a panel's inner rect.
-pub(super) const fn padded(area: Rect) -> Rect {
-    Rect::new(
-        area.x.saturating_add(PANEL_PAD_LEFT),
-        area.y,
-        area.width.saturating_sub(PANEL_PAD_HORIZONTAL),
-        area.height,
-    )
 }
 
 /// Trims the end of `text` to at most `max_chars`, appending `...` when truncated.

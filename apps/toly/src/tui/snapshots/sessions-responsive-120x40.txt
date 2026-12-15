@@ -33,7 +33,7 @@
 
       18 more
 
-  Enter Resume  f Find  a All folders  p Provider  u Account  Esc Back  / Menu  ? Help
+  Enter Resume  f Find  a All folders  p Provider  u Account  Esc Back  / Menu  ? Help          ~/Projects/toly (main)
 
 
 

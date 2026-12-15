@@ -670,9 +670,9 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"1");
     tui.wait_all(&["on claude-main", "> Run", "Enter Run"]);
     tui.send(b"5");
-    tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
+    tui.wait_all(&["Interface", "Theme", "Status line"]);
     tui.send(b"jjj\r");
-    tui.wait_all(&["Autocompact", "[ Calibrate ]"]);
+    tui.wait_all(&["Model profile", "[ Calibrate ]"]);
 
     tui.send(b"\rl\r");
     tui.wait_for("observe");

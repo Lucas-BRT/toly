@@ -2,7 +2,7 @@
 
 mod accounts;
 mod doctor;
-mod home;
+pub(in crate::tui::run) mod home;
 pub(in crate::tui::run) mod launch;
 mod options;
 mod routing;

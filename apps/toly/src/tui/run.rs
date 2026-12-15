@@ -18,7 +18,7 @@ pub(crate) use host::{DoctorJob, Host, ReleaseCheckJob, SessionsJob, Surrounding
 
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::ops::release::ReleaseCheck;
-use crate::ops::sessions::{SessionFilter, SessionScanReport};
+use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter, SessionScanReport};
 use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
@@ -316,6 +316,7 @@ impl Interface {
                     self.sessions.set_report(report);
                 }
                 self.sessions_job = None;
+                keys::home::sync_recent_sessions(self);
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
@@ -348,6 +349,15 @@ fn init_interface(
             .sessions
             .open_with(cwd, initial.filter, initial.extra_args);
         interface.start_sessions_job(host, runtime_state);
+    } else {
+        // Launch lists recent sessions for this folder, so scan them at startup.
+        let filter = SessionFilter {
+            provider: None,
+            account: None,
+            directory: Some(interface.cwd.clone()),
+            limit_per_account: DEFAULT_SESSION_LIMIT,
+        };
+        interface.start_sessions_job_with(host, runtime_state, &filter);
     }
     interface
 }

@@ -168,7 +168,7 @@ pub(super) fn open_menu(interface: &mut Interface, shown: Shown<'_>) {
 }
 
 /// Copies up to 4 cached sessions for `interface.cwd` into `HomeState` for Launch.
-fn sync_recent_sessions(interface: &mut Interface) {
+pub(in crate::tui::run) fn sync_recent_sessions(interface: &mut Interface) {
     const MAX_RECENT_CACHE: usize = 4;
     let dir_filter = SessionFilter {
         provider: None,

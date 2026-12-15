@@ -11,7 +11,7 @@
 
     Save chain
 
-  a Add  d Remove  K/J Move  Ctrl-G Save  Esc Back                          /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+  a Add  d Remove  K/J Move  Ctrl-G Save  Esc Back                                              ~/Projects/toly (main)
 
 
 

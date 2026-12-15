@@ -7,7 +7,7 @@
   Digit 2       Toly / Accounts / codex-home -> row: codex-home
   Menu /        origin: Accounts [TextEdit]
   Menu -> Doc   Toly / Accounts / codex-home / Doctor
-  Doctor keys   Enter Read   r Recheck   Esc Back   / Menu   ? Help   q Quit
+  Doctor keys   Enter Read finding   Tab Section   r Recheck   Esc Back   / Menu
 
   Esc Back      Toly / Accounts / codex-home -> Login(AccountId("codex-home"))
   Detail -> T   Toly / Accounts / codex-home / Usage

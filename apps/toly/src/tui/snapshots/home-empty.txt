@@ -21,4 +21,4 @@
 
 
 
-  Enter Import  a Add  i Import  / Menu  ? Help
+  Enter Import  a Add  i Import  / Menu  ? Help         ~/Projects/toly (main)

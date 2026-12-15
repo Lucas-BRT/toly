@@ -49,7 +49,7 @@
 
       11 more
 
-  Enter Resume  f Find  a All folders  p Provider  u Account  Esc Back  / Menu  ? Help                                                                      /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
+  Enter Resume  f Find  a All folders  p Provider  u Account  Esc Back  / Menu  ? Help                                                                                          ~/Projects/toly (main)
 
 
 

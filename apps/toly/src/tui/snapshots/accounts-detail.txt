@@ -21,4 +21,4 @@
   Pause account
 
 
-  Enter Open  Tab Section  Esc Back  / Menu  ? Help
+  Enter Open  Tab Section  Esc Back  / Menu  ? Help     ~/Projects/toly (main)

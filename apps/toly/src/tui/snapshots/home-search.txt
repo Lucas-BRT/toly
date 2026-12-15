@@ -21,4 +21,4 @@
 
 
 
-  Type Find  Up/Down Choose  Enter Open  Esc Back
+  Type Find  Up/Down Choose  Enter Open  Esc Back       ~/Projects/toly (main)

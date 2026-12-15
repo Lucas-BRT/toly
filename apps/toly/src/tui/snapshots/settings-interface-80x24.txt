@@ -21,4 +21,4 @@
 
 
 
-  Enter Change  Esc Back  / Menu  ? Help
+  Enter Change  Esc Back  / Menu  ? Help                ~/Projects/toly (main)

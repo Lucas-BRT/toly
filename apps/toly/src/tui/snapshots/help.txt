@@ -21,4 +21,4 @@
 
 
 
-  Up/Down Scroll  Esc Close  ? Close  q Close
+  Up/Down Scroll  Esc Close  ? Close  q Close           ~/Projects/toly (main)

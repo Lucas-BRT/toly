@@ -7,7 +7,7 @@
     claude-backup  claude   Login required unknown, probe failed logi…    Label: Work  Quota: [###..] 72% left
     codex-lab      codex    Disabled       unknown              exclu…    Profile path: /home/developer/workspaces/ac…
 
-  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help           ~/Projects/toly-ux-X1 (ux/X1)
+  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help                  ~/Projects/toly (main)
 
 
 

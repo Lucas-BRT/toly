@@ -21,7 +21,7 @@
     all-priority  (built-in)
     all-quota  (built-in)
 
-  Enter Change  n New chain  Esc Back  / Menu  ? Help                       /home/lucasbrt/Projects/toly-ux-X5 (ux/X5)
+  Enter Change  n New chain  Esc Back  / Menu  ? Help                                           ~/Projects/toly (main)
 
 
 

@@ -52,4 +52,4 @@
     acct-47-prod   copilot  Unknown        unknown                no saved reading, probe to measure     Workspace 47     Window #42  72% left                  Checked 12m ago  Policy priority 50
     acct-48-prod   claude   Disabled       unknown                excluded from routing, disabled        Workspace 48     Window #43  72% left                  Checked 12m ago  Policy priority 50
   codex-home Cooldown, resets in 1h30m, More accounts below
-  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help                                                                                           ~/Projects/toly-ux-X1 (ux/X1)
+  Enter Details  f Filters  a Add  i Import  r Probe  Esc Back  / Menu  ? Help                                                                                                  ~/Projects/toly (main)

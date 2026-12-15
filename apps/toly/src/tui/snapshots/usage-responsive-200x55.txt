@@ -13,7 +13,7 @@
   > claude-work                                        132.0k          $0.14           81%            2            45%    claude-sonnet-5-5                          6        82%   unknown
     codex-home                                          80.0k          $0.14           79%            2        Unknown
 
-  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                                                                                                     ~/Projects/toly-ux-X4 (ux/X4)
+  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                                                                                                            ~/Projects/toly (main)
 
 
 

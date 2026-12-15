@@ -13,7 +13,7 @@
                                                                                                                           Pause account
   Checked 2m ago                                                                                                          Remove account
 
-  Enter Open  Tab Section  Esc Back  / Menu  ? Help                                                                                                         /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
+  Enter Open  Tab Section  Esc Back  / Menu  ? Help                                                                                                                             ~/Projects/toly (main)
 
 
 

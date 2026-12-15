@@ -676,6 +676,9 @@ pub(in crate::tui) fn render_shell(
 /// Project directory and current branch, cached for the dashboard lifetime.
 fn project_context() -> Option<&'static str> {
     static CONTEXT: OnceLock<Option<String>> = OnceLock::new();
+    if cfg!(test) {
+        return Some("~/Projects/toly (main)");
+    }
     CONTEXT
         .get_or_init(|| {
             let cwd = std::env::current_dir().ok()?;

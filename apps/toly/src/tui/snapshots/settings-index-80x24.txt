@@ -21,4 +21,4 @@
     ↓ 4 more
 
 
-  Enter Open  Esc Back  / Menu  ? Help
+  Enter Open  Esc Back  / Menu  ? Help                  ~/Projects/toly (main)

@@ -52,4 +52,4 @@
     team-acc-40                                        395.0k          $0.47           84%            2            45%
     team-acc-39                                        474.0k          $0.41           84%            2            46%
   Partial scan  latest 20 sessions per account
-  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                                                                                                     ~/Projects/toly-ux-X4 (ux/X4)
+  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                                                                                                            ~/Projects/toly (main)

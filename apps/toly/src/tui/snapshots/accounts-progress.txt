@@ -21,4 +21,4 @@
 
 
 
-  Enter Back  Esc Back  ? Help      /home/lucasbrt/Projects/toly-ux-X3 (ux/X3)
+  Enter Back  Esc Back  ? Help                          ~/Projects/toly (main)

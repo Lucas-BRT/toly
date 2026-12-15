@@ -135,7 +135,7 @@ fn full_screen_uses_both_outer_tracks() {
 fn short_content_attaches_hints() {
     let theme = Theme::default();
     for (width, height) in [(120u16, 40u16), (160, 50), (200, 55), (220, 60)] {
-        // Without status: 6 content rows (y=3..9), 1 blank gap (y=9), footer attached at y=10.
+        // Without status: 6 content rows (y=1..7), 1 blank gap (y=7), footer attached at y=8.
         let spec = base_spec(
             BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
             SpanningBands::default(),
@@ -154,7 +154,7 @@ fn short_content_attaches_hints() {
         assert!(!regions.overflow);
         assert_eq!(regions.body.y, 1);
         assert_eq!(regions.body.height, 6);
-        assert_eq!(regions.footer.y, 10);
+        assert_eq!(regions.footer.y, 8);
         assert!(regions.footer.y < height - 1);
 
         // With status: status sits immediately below content, then the footer.
@@ -314,11 +314,11 @@ fn mixed_dimensions_choose_largest_fitting_tier() {
 
     // Wide/short resize sequence: FullScreen -> Laptop -> Compact -> FullScreen.
     let sequence = [
-        (200, 55, ShellTier::FullScreen, true, 51),
-        (200, 49, ShellTier::Laptop, true, 45),
-        (200, 24, ShellTier::Compact, false, 18),
-        (160, 50, ShellTier::FullScreen, true, 46),
-        (220, 60, ShellTier::FullScreen, true, 56),
+        (200, 55, ShellTier::FullScreen, true, 53),
+        (200, 49, ShellTier::Laptop, true, 47),
+        (200, 24, ShellTier::Compact, false, 20),
+        (160, 50, ShellTier::FullScreen, true, 48),
+        (220, 60, ShellTier::FullScreen, true, 58),
     ];
     for (w, h, expected_tier, expect_tracks, expected_overflow_body_h) in sequence {
         let regions = ShellLayout::compute_responsive(
@@ -421,8 +421,8 @@ fn display_cell_clipping_and_prose_wrapping_preserve_styles_and_bounds() {
         .expect("draw");
     let buf = terminal.backend().buffer();
     // Primary keeps `>` at x=2; supporting (x=74) stripped `> `.
-    assert_eq!(buf[(2, 3)].symbol(), ">");
-    assert_eq!(buf[(74, 4)].symbol(), "c");
+    assert_eq!(buf[(2, 1)].symbol(), ">");
+    assert_eq!(buf[(74, 2)].symbol(), "c");
 }
 
 fn seeded_accounts(count: usize) -> FakeAccounts {
