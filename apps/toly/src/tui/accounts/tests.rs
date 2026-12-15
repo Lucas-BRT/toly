@@ -575,11 +575,8 @@ fn editing_in_the_detail_saves_only_what_changed() {
     // Keys that act on the detail are text while the form is open.
     typed(&world, &mut state, " qejk?");
     let screen = world.screen(&state, None);
-    assert_eq!(
-        World::line_with(&screen, "label"),
-        "│ label [alpha qejk?_] │"
-    );
-    assert!(screen.contains("enter save"), "{screen}");
+    assert_eq!(World::line_with(&screen, "Label"), "▸ Label [alpha qejk?_]");
+    assert!(screen.contains("Enter Save"), "{screen}");
 
     let saved = world.press(&mut state, KeyCode::Enter);
     assert_eq!(
@@ -591,6 +588,9 @@ fn editing_in_the_detail_saves_only_what_changed() {
             priority: None,
         })
     );
+    // Edit form stays open until the host confirms persistence succeeded.
+    assert!(state.edit.is_some());
+    state.edited(&"alpha".parse().expect("id"), None);
     assert!(state.edit.is_none() && state.detail.is_some());
 }
 
@@ -782,6 +782,8 @@ fn deleting_the_profile_takes_typing_the_account_name() {
     world.press(&mut state, KeyCode::Backspace);
     typed(&world, &mut state, "a");
     assert_eq!(world.press(&mut state, KeyCode::Enter), removal(true));
+    assert!(state.removal.is_some());
+    state.removed();
     assert!(state.removal.is_none());
 }
 
@@ -823,6 +825,7 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
         world.press(&mut state, KeyCode::Char('a')),
         AccountsEffect::PreviewAdd(ProviderKind::Claude, None)
     );
+    world.press(&mut state, KeyCode::Down);
     assert_eq!(
         world.press(&mut state, KeyCode::Right),
         AccountsEffect::PreviewAdd(ProviderKind::Codex, None)
@@ -859,7 +862,8 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Char('a'));
-    // From claude back to opencode.
+    // Move to Agent, then from Claude back to OpenCode.
+    world.press(&mut state, KeyCode::Down);
     world.press(&mut state, KeyCode::Left);
     state.set_add_preview(AddPreview {
         default_id: "opencode-2".parse().expect("id"),
@@ -868,13 +872,10 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
 
     let screen = world.screen(&state, None);
 
-    assert!(screen.contains("‹ opencode ›"), "{screen}");
+    assert!(screen.contains("‹ OpenCode ›"), "{screen}");
     assert!(screen.contains("opencode-2"), "{screen}");
-    assert!(screen.contains("limit: system keyring"), "{screen}");
-    assert!(
-        screen.contains("keep existing (pick another name)"),
-        "{screen}"
-    );
+    assert!(screen.contains("Limit: system keyring"), "{screen}");
+    assert!(screen.contains("‹ Keep existing ›"), "{screen}");
 
     // Enter alone does not delete the login; only the choice about it does.
     assert_eq!(
@@ -888,6 +889,7 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
             .expect("why")
             .contains("login is saved")
     );
+    // Agent -> Account ID -> Saved login.
     press_all(&world, &mut state, &[KeyCode::Down, KeyCode::Down]);
     world.press(&mut state, KeyCode::Char(' '));
     assert!(
@@ -909,20 +911,19 @@ fn advanced_values_are_typed_in_add_form() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Char('a'));
+    // Create -> Agent (switch to OpenCode) -> Account ID.
+    world.press(&mut state, KeyCode::Down);
     world.press(&mut state, KeyCode::Left);
-    // name
     world.press(&mut state, KeyCode::Down);
     assert_eq!(
         world.press(&mut state, KeyCode::Char('m')),
         AccountsEffect::PreviewAdd(ProviderKind::Opencode, Some("m".parse().expect("id")))
     );
-    // log in, tools, advanced
+    // Log in -> Advanced (expand) -> Label.
     press_all(
         &world,
         &mut state,
         &[
-            KeyCode::Down,
-            KeyCode::Char(' '),
             KeyCode::Down,
             KeyCode::Char(' '),
             KeyCode::Down,
@@ -939,7 +940,12 @@ fn advanced_values_are_typed_in_add_form() {
     typed(&world, &mut state, "7");
     world.press(&mut state, KeyCode::Down);
     typed(&world, &mut state, "mycli");
-    world.press(&mut state, KeyCode::Down);
+    // Binary -> Isolate tools (toggle) -> Extra shared paths.
+    press_all(
+        &world,
+        &mut state,
+        &[KeyCode::Down, KeyCode::Char(' '), KeyCode::Down],
+    );
     typed(&world, &mut state, "notes");
 
     let addition = added(world.press(&mut state, KeyCode::Enter));
@@ -960,7 +966,8 @@ fn a_name_that_cannot_be_used_is_refused_and_escape_closes_the_form() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Char('a'));
-    world.press(&mut state, KeyCode::Down);
+    // Create -> Agent -> Account ID.
+    press_all(&world, &mut state, &[KeyCode::Down, KeyCode::Down]);
     typed_into_form(&world, &mut state, "no way/");
 
     assert_eq!(
@@ -1024,24 +1031,27 @@ fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
 
     let line = |text| World::line_with(&screen, text);
     assert!(
-        line("claude ").contains("● claude found 2 auth files"),
+        line("Claude Code").contains("● Claude Code found 2 auth files"),
         "{screen}"
     );
     assert!(
-        line("codex ").contains("○ codex replaces saved toly login"),
+        line("Codex").contains("○ Codex replaces saved toly login"),
         "{screen}"
     );
     assert!(
-        line("copilot ").contains("copilot already imported in toly"),
+        line("Copilot").contains("Copilot already imported in toly"),
         "{screen}"
     );
     assert!(
-        !line("copilot ").contains('●') && !line("copilot ").contains('○'),
+        !line("Copilot").contains('●') && !line("Copilot").contains('○'),
         "{screen}"
     );
-    assert!(line("agy ").contains("○ agy no local login"), "{screen}");
     assert!(
-        line("opencode ").contains("● opencode CLI exports credentials"),
+        line("Antigravity").contains("○ Antigravity no local login"),
+        "{screen}"
+    );
+    assert!(
+        line("OpenCode").contains("● OpenCode CLI exports credentials"),
         "{screen}"
     );
     assert_eq!(
@@ -1055,9 +1065,20 @@ fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
 fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
     let world = ready_and_logged_out();
     let mut state = importing(&world);
-    world.press(&mut state, KeyCode::Char(' '));
-    press_all(&world, &mut state, &[KeyCode::Up, KeyCode::Char(' ')]);
-    // Two up from the last line is the registered one.
+    // Focus starts on Import selected (2); move to Claude Code and unmark, then OpenCode and unmark.
+    press_all(&world, &mut state, &[KeyCode::Down, KeyCode::Char(' ')]);
+    press_all(
+        &world,
+        &mut state,
+        &[
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Char(' '),
+        ],
+    );
+    // Two up from OpenCode is Copilot (already imported).
     press_all(
         &world,
         &mut state,
@@ -1065,7 +1086,7 @@ fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
     );
 
     assert_eq!(
-        world.press(&mut state, KeyCode::Enter),
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, world.data()),
         AccountsEffect::None
     );
 
@@ -1088,7 +1109,7 @@ proptest::proptest! {
         keys in proptest::collection::vec(0usize..10, 0..32),
         viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport, assert_frame_invariants};
+        use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport};
 
         let world = ready_and_logged_out();
         let mut state = AccountsState::default();
@@ -1111,39 +1132,29 @@ proptest::proptest! {
         let theme = ColorCapability::Monochrome.native_theme();
         let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
         let viewport = Viewport::ALL[viewport_idx];
-        if state.has_open_form() {
-            assert_frame_invariants(viewport.columns, viewport.rows, &["Accounts"], |frame| {
-                AccountsFrame {
-                    state: &state,
-                    data: world.data(),
-                    theme: &theme,
-                    probed: None,
-                    profile: &profile,
-                    status: None,
-                    telemetry: None,
-                }
-                .render(frame, frame.area());
-            });
+        let captured = RenderedFrame::draw(viewport, |frame| {
+            AccountsFrame {
+                state: &state,
+                data: world.data(),
+                theme: &theme,
+                probed: None,
+                profile: &profile,
+                status: None,
+                telemetry: None,
+            }
+            .render(frame, frame.area());
+        });
+        captured.assert_bounds();
+        captured.assert_monochrome();
+        let footer_y = if state.has_open_form() {
+            viewport.footer_row()
         } else {
-            let captured = RenderedFrame::draw(viewport, |frame| {
-                AccountsFrame {
-                    state: &state,
-                    data: world.data(),
-                    theme: &theme,
-                    probed: None,
-                    profile: &profile,
-                    status: None,
-                    telemetry: None,
-                }
-                .render(frame, frame.area());
-            });
-            captured.assert_bounds();
-            captured.assert_monochrome();
-            let footer_y = last_non_blank_row(&captured);
-            captured.assert_footer_at(footer_y, &["Esc"]);
-            let text = captured.single_spaced_text();
-            proptest::prop_assert!(!text.contains('·'), "no middot allowed:\n{text}");
-        }
+            last_non_blank_row(&captured)
+        };
+        captured.assert_footer_at(footer_y, &["Esc"]);
+        let text = captured.single_spaced_text();
+        proptest::prop_assert!(!text.contains('·'), "no middot allowed:\n{text}");
+        proptest::prop_assert!(!text.contains('╭'), "no legacy panel border:\n{text}");
     }
 
     #[test]
@@ -2695,5 +2706,307 @@ fn accounts_table_of_sizes_invariants() {
                 "Account detail should split side-by-side at {w}x{h}:\n{quota_hdr}"
             );
         }
+    }
+}
+
+#[test]
+fn default_create_names_id_then_logs_in() {
+    use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('a')),
+        AccountsEffect::PreviewAdd(ProviderKind::Claude, None)
+    );
+    state.set_add_preview(AddPreview {
+        default_id: "claude-2".parse().expect("id"),
+        saved_login: false,
+    });
+
+    let theme = ColorCapability::TrueColor.native_theme();
+    let profile = |account: &AccountConfig| format!("~/.local/share/toly/profiles/{}", account.id);
+    let frame = RenderedFrame::draw(Viewport::COMPACT, |frame| {
+        AccountsFrame {
+            state: &state,
+            data: world.data(),
+            theme: &theme,
+            probed: None,
+            profile: &profile,
+            status: None,
+            telemetry: None,
+        }
+        .render(frame, frame.area());
+    });
+    let text = frame.single_spaced_text();
+    assert!(
+        text.contains("▸ Create claude-2 and log in"),
+        "expected focused Create with suggested ID:\n{text}"
+    );
+    assert!(
+        text.contains("Agent")
+            && text.contains("Account ID")
+            && text.contains("Log in after creating")
+            && text.contains("●")
+            && text.contains("Advanced"),
+        "missing required Add fields:\n{text}"
+    );
+    frame.assert_unique_marker(SELECTION_MARKER);
+
+    // Pressing Enter right away (2 keys from Launch/Accounts) creates and logs in.
+    let addition = added(world.press(&mut state, KeyCode::Enter));
+    assert_eq!(addition.account.provider, ProviderKind::Claude);
+    assert_eq!(addition.account.id, None);
+    assert!(addition.log_in);
+}
+
+#[test]
+fn unchecking_login_keeps_profile_only() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Char('a'));
+    state.set_add_preview(AddPreview {
+        default_id: "claude-2".parse().expect("id"),
+        saved_login: false,
+    });
+    // Move Create -> Agent -> Account ID -> Log in after creating.
+    press_all(
+        &world,
+        &mut state,
+        &[KeyCode::Down, KeyCode::Down, KeyCode::Down],
+    );
+    world.press(&mut state, KeyCode::Char(' '));
+    let screen = world.screen(&state, None);
+    assert!(
+        screen.contains("Create claude-2") && !screen.contains("Create claude-2 and log in"),
+        "expected Create label without login when unchecked:\n{screen}"
+    );
+    assert!(screen.contains("○"), "expected unchecked glyph:\n{screen}");
+
+    let addition = added(state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, world.data()));
+    assert!(!addition.log_in);
+    assert_eq!(addition.account.provider, ProviderKind::Claude);
+}
+
+#[test]
+fn changed_id_invalidates_consent() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Char('a'));
+    state.set_add_preview(AddPreview {
+        default_id: "claude-2".parse().expect("id"),
+        saved_login: true,
+    });
+    // Move Create -> Agent -> Account ID -> Saved login, then consent to replace.
+    press_all(
+        &world,
+        &mut state,
+        &[KeyCode::Down, KeyCode::Down, KeyCode::Down],
+    );
+    world.press(&mut state, KeyCode::Char(' '));
+    assert_eq!(
+        state.add.as_ref().expect("form").old_login,
+        super::add::OldLogin::Delete
+    );
+
+    // Changing Account ID clears preview and invalidates replacement consent.
+    world.press(&mut state, KeyCode::Up);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('x')),
+        AccountsEffect::PreviewAdd(ProviderKind::Claude, Some("x".parse().expect("id")))
+    );
+    let form = state.add.as_ref().expect("form");
+    assert!(form.preview.is_none());
+    assert_eq!(form.old_login, super::add::OldLogin::Keep);
+
+    // If the new target also has a saved login, Ctrl-G is refused until re-consented.
+    state.set_add_preview(AddPreview {
+        default_id: "claude-2".parse().expect("id"),
+        saved_login: true,
+    });
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, world.data()),
+        AccountsEffect::None
+    );
+    assert!(state.add.is_some());
+    assert!(state.notice.as_deref().is_some_and(|n| n.contains("login")));
+}
+
+#[test]
+fn unsafe_import_is_unchecked() {
+    let world = ready_and_logged_out();
+    let mut state = importing(&world);
+    let screen = world.screen(&state, None);
+    assert!(
+        screen.contains("▸ Import selected (2)"),
+        "expected focused Import selected (2):\n{screen}"
+    );
+    let line = |needle: &str| World::line_with(&screen, needle);
+    assert!(line("Claude Code").contains("●"), "{screen}");
+    assert!(
+        line("Codex").contains("○") && screen.contains("eplaces saved"),
+        "{screen}"
+    );
+    assert!(line("OpenCode").contains("●"), "{screen}");
+    assert!(line("Copilot").contains("already imported"), "{screen}");
+
+    // Ctrl-G from anywhere submits only safe checked candidates (not Codex).
+    world.press(&mut state, KeyCode::Down);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, world.data()),
+        AccountsEffect::Import(vec![ProviderKind::Claude, ProviderKind::Opencode])
+    );
+}
+
+#[test]
+fn remove_defaults_cancel_and_purge_is_exact() {
+    let world = ready_and_logged_out();
+    let mut state = removing(&world);
+    let screen = world.screen(&state, None);
+    assert!(
+        screen.contains("▸ Cancel"),
+        "Remove must default to Cancel:\n{screen}"
+    );
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.removal.is_none());
+
+    let mut state = removing(&world);
+    world.press(&mut state, KeyCode::Down);
+    world.press(&mut state, KeyCode::Down);
+    world.press(&mut state, KeyCode::Enter);
+    let purge_screen = world.screen(&state, None);
+    assert!(purge_screen.contains("alpha"), "{purge_screen}");
+
+    // Case mismatch or partial ID keeps prompt open.
+    typed(&world, &mut state, "ALPHA");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.removal.is_some());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Nothing was removed"))
+    );
+
+    for _ in 0..5 {
+        world.press(&mut state, KeyCode::Backspace);
+    }
+    typed(&world, &mut state, "alpha");
+    assert_eq!(world.press(&mut state, KeyCode::Enter), removal(true));
+}
+
+#[test]
+fn account_forms_responsive_and_goldens() {
+    use crate::tui::testing::fixtures::FakeAccounts;
+    use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let fixture = FakeAccounts::standard_mix();
+    let theme = ColorCapability::TrueColor.native_theme();
+    let mono = ColorCapability::Monochrome.native_theme();
+    let profile = |account: &AccountConfig| {
+        format!(
+            "~/.local/share/toly/profiles/{}/{}",
+            account.provider, account.id
+        )
+    };
+    let data = AccountsData {
+        accounts: fixture.accounts(),
+        statuses: fixture.statuses(),
+        now: fixture.now(),
+    };
+    let draw = |state: &AccountsState, viewport: Viewport, t: &Theme| {
+        RenderedFrame::draw(viewport, |frame| {
+            AccountsFrame {
+                state,
+                data,
+                theme: t,
+                probed: None,
+                profile: &profile,
+                status: None,
+                telemetry: None,
+            }
+            .render(frame, frame.area());
+        })
+    };
+
+    let mut add_state = AccountsState::default();
+    add_state.start_add();
+    add_state.set_add_preview(AddPreview {
+        default_id: "claude-2".parse().expect("id"),
+        saved_login: false,
+    });
+
+    let mut edit_state = AccountsState::default();
+    edit_state.open(Some(fixture.accounts()[0].id.clone()));
+    edit_state.start_edit(&fixture.accounts()[0]);
+
+    let mut import_state = AccountsState::default();
+    import_state.start_import();
+    import_state.set_import_candidates(vec![
+        candidate(ProviderKind::Claude, ImportSource::Files(2), false),
+        candidate(ProviderKind::Codex, ImportSource::Files(1), true),
+        candidate(ProviderKind::Copilot, ImportSource::Registered, false),
+        candidate(ProviderKind::Agy, ImportSource::Nothing, false),
+    ]);
+
+    let mut remove_state = AccountsState::default();
+    remove_state.open(Some(fixture.accounts()[0].id.clone()));
+    remove_state.handle_key(KeyCode::Char('x'), KeyModifiers::NONE, data);
+    remove_state.set_profile_size(
+        &fixture.accounts()[0].id,
+        FolderSize {
+            bytes: 1_572_864,
+            partial: false,
+        },
+    );
+
+    let mut purge_state = remove_state.clone();
+    purge_state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    purge_state.handle_key(KeyCode::Down, KeyModifiers::NONE, data);
+    purge_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, data);
+
+    for (golden, state, marker) in [
+        ("account-add", &add_state, Some(SELECTION_MARKER)),
+        ("account-edit", &edit_state, Some(SELECTION_MARKER)),
+        ("account-import", &import_state, Some(SELECTION_MARKER)),
+        ("account-remove", &remove_state, Some(SELECTION_MARKER)),
+        ("account-purge", &purge_state, None),
+    ] {
+        for (w, h) in [
+            (80u16, 24u16),
+            (100, 30),
+            (120, 40),
+            (140, 45),
+            (200, 55),
+            (235, 55),
+            (300, 60),
+        ] {
+            let vp = Viewport::new(w, h);
+            let tc = draw(state, vp, &theme);
+            tc.assert_bounds();
+            tc.assert_footer_at(h - 1, &["Esc"]);
+            assert!(
+                !tc.text().contains('\u{00b7}'),
+                "middot in {golden} at {w}x{h}"
+            );
+            assert!(
+                !tc.text().contains('╭'),
+                "legacy panel border in {golden} at {w}x{h}"
+            );
+            if let Some(m) = marker {
+                tc.assert_unique_marker(m);
+            }
+            let nc = draw(state, vp, &mono);
+            nc.assert_bounds();
+            nc.assert_monochrome();
+            nc.assert_footer_at(h - 1, &["Esc"]);
+        }
+        draw(state, Viewport::LAPTOP, &theme).assert_snapshot(golden);
     }
 }

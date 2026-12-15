@@ -230,6 +230,12 @@ impl AccountsState {
         self.notice = Some(notice.into());
     }
 
+    /// Current status/validation notice, if any.
+    #[cfg(test)]
+    pub(in crate::tui) fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// Whether a form, overlay, filter sheet, or probe screen currently owns digit keys.
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
         self.has_open_form() || self.filters.is_some() || self.help || self.progress
@@ -267,13 +273,17 @@ impl AccountsState {
         data: AccountsData<'_>,
     ) -> AccountsEffect {
         if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                AccountsEffect::Quit
-            } else {
-                AccountsEffect::None
-            };
+            if code == KeyCode::Char('c') {
+                return AccountsEffect::Quit;
+            }
+            if code == KeyCode::Char('g')
+                && let Some(effect) = self.handle_form_key(code, modifiers)
+            {
+                return effect;
+            }
+            return AccountsEffect::None;
         }
-        if let Some(effect) = self.handle_form_key(code) {
+        if let Some(effect) = self.handle_form_key(code, modifiers) {
             return effect;
         }
         if self.help {

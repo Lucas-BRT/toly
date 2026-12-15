@@ -339,6 +339,19 @@ pub(super) fn fit_with_pad(text: &str, width: usize) -> String {
     }
 }
 
+/// Horizontal section heading followed by a hairline rule filling `width` display cells.
+pub(super) fn rule_heading(title: &str, width: usize, theme: &Theme) -> Line<'static> {
+    let prefix = format!("{title}  ");
+    let rule_len = width.saturating_sub(display_width(&prefix));
+    Line::from(vec![
+        Span::styled(
+            prefix,
+            theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("─".repeat(rule_len), theme.role(ThemeRole::Supporting)),
+    ])
+}
+
 /// Windows `lines` to `height` keeping `focus_line` inside the viewport.
 pub(super) fn render_scrollable_lines(
     lines: Vec<Line<'static>>,

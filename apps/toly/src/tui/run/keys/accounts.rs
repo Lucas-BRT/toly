@@ -46,8 +46,8 @@ pub(super) fn capture_mode(interface: &Interface) -> CaptureMode {
 pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
     if interface.accounts.is_text_edit() {
         return vec![
-            ActionHint::new("Type", "Edit"),
             ActionHint::new("Enter", "Save"),
+            ActionHint::new("Ctrl-G", "Submit"),
             ActionHint::new("Esc", "Cancel"),
         ];
     }

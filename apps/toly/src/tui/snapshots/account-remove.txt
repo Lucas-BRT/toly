@@ -1,0 +1,40 @@
+
+    Remove claude-work?                           Profile & consequences  ────────────────────────────────────────────
+
+  ▸ Cancel                                        claude-work  (Claude Code)
+    Remove registration (keep profile files)      Profile ~/.local/share/toly/profiles/claude/claude-work
+    Remove and purge profile...                   Size     1.5 MiB
+
+                                                  Removing registration deletes this entry from config.toml and keeps
+                                                  the profile folder on disk.
+
+                                                  Purging also deletes the profile folder and its saved login after
+                                                  typing the exact account ID.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Cancel  Esc Back                                                                        ~/Projects/toly (main)

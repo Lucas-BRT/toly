@@ -4,7 +4,9 @@ use super::edit::{EditForm, Field};
 use super::list::prototype_window_label;
 use super::modes::provider_display_name;
 use super::remove::{Choice, FolderSize, RemoveForm};
-use super::view::{AccountsFrame, format_prototype_reset, render_scrollable_lines};
+use super::view::{
+    AccountsFrame, fit_with_pad, format_prototype_reset, render_scrollable_lines, rule_heading,
+};
 use super::{AccountsData, AccountsEffect, AccountsState};
 use crate::tui::quota::{
     QuotaFreshness, QuotaReading, health_style, model_scopes, model_visible, quota_view_lines,
@@ -25,7 +27,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use toly_core::{AccountConfig, AccountStatus, ModelBucket, ProviderKind, WindowPeriod};
 
 /// Which column has keyboard focus on Account detail.
@@ -127,12 +129,12 @@ impl DetailAction {
     }
 }
 
-/// Columns of an edit field line that its value cannot use.
-const FIELD_MARGIN: usize = 16;
 /// Bytes of one size unit in the next one.
 const BYTES_PER_STEP: u64 = 1024;
 /// Lines scrolled per PageUp/PageDown in long tab lists (e.g. Models).
 const SUBVIEW_PAGE_STEP: usize = 6;
+/// Maximum label column width in the Edit form.
+const EDIT_LABEL_WIDTH: usize = 14;
 
 /// A folder size in the largest unit that keeps it at least 1.
 fn size_text(size: FolderSize) -> String {
@@ -200,18 +202,6 @@ fn checked_age_line(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Strin
         }
         None => "No quota reading yet.".to_owned(),
     }
-}
-
-fn rule_heading(title: &str, width: usize, theme: &crate::tui::theme::Theme) -> Line<'static> {
-    let prefix = format!("{title}  ");
-    let rule_len = width.saturating_sub(display_width(&prefix));
-    Line::from(vec![
-        Span::styled(
-            prefix,
-            theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("─".repeat(rule_len), theme.role(ThemeRole::Supporting)),
-    ])
 }
 
 fn left_pane_action_count(tab: DetailTab) -> usize {
@@ -964,7 +954,7 @@ impl AccountsFrame<'_> {
         lines
     }
 
-    /// Legacy Edit form renderer kept intact for M.
+    /// Renders the responsive Edit account form.
     pub(super) fn render_edit(
         &self,
         frame: &mut Frame<'_>,
@@ -972,42 +962,178 @@ impl AccountsFrame<'_> {
         account: &AccountConfig,
         form: &EditForm,
     ) {
-        let width = usize::from(area.width).saturating_sub(FIELD_MARGIN);
-        let field = |name: &str, value: &str, field: Field| {
-            let typing = form.field == field;
-            let skipped = value.chars().count().saturating_sub(width);
-            let shown: String = value.chars().skip(skipped).collect();
-            let cursor = if typing { "_" } else { "" };
-            let line = Line::raw(format!("{name:<10}[{shown}{cursor}]"));
-            if typing {
-                line.style(self.theme.selected())
-            } else {
-                line
-            }
+        let status = self
+            .state
+            .notice
+            .as_deref()
+            .or(self.status)
+            .map(|text| ShellStatus {
+                text,
+                role: ThemeRole::Attention,
+            });
+        let spec = ResponsiveShellSpec {
+            title: "Accounts / Edit",
+            title_right: None,
+            context: "Local profile",
+            selected_action: Some(form.field.verb()),
+            hints: ShellHints {
+                esc_label: Some("Cancel"),
+                menu: false,
+                help: false,
+                secondary: &[("Ctrl-G", "Save")],
+                override_mode: None,
+            },
+            status,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 10 },
         };
-        let mut lines = vec![
-            Line::styled(
-                format!("{} ({})", account.id, account.provider),
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-            field("name", &form.name, Field::Name),
-            field("label", &form.label, Field::Label),
-            field("priority", &form.priority, Field::Priority),
-            Line::styled("A lower priority is preferred first.", self.theme.muted()),
-            Line::raw(""),
-        ];
-        lines.extend(sharing_lines(account).into_iter().map(Line::raw));
-        let padded = Rect::new(
-            area.x + 2,
-            area.y,
-            area.width.saturating_sub(3),
-            area.height,
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
+        let left_area = regions.tracks.map_or(regions.primary, |t| t.left);
+        let left_lines = self.build_edit_left_lines(
+            account,
+            form,
+            usize::from(left_area.width),
+            regions.tracks.is_none(),
         );
-        frame.render_widget(Paragraph::new(lines), padded);
+        let left_vis: Vec<Line<'static>> = left_lines
+            .into_iter()
+            .take(usize::from(left_area.height))
+            .collect();
+        frame.render_widget(Paragraph::new(left_vis), left_area);
+
+        if let Some(tracks) = regions.tracks {
+            let right_lines =
+                self.build_edit_right_lines(account, form, usize::from(tracks.right.width));
+            let right_vis: Vec<Line<'static>> = right_lines
+                .into_iter()
+                .take(usize::from(tracks.right.height))
+                .collect();
+            frame.render_widget(Paragraph::new(right_vis), tracks.right);
+        }
     }
 
-    /// Legacy Removal confirmation renderer kept intact for M.
+    fn build_edit_left_lines(
+        &self,
+        account: &AccountConfig,
+        form: &EditForm,
+        left_w: usize,
+        single_column: bool,
+    ) -> Vec<Line<'static>> {
+        let val_w = left_w.saturating_sub(2 + EDIT_LABEL_WIDTH + 5).max(8);
+        let field_line = |name: &str, value: &str, field: Field| {
+            let here = form.field == field;
+            let prefix = if here {
+                SELECTION_PREFIX
+            } else {
+                UNSELECTED_PREFIX
+            };
+            let skipped = value.chars().count().saturating_sub(val_w);
+            let shown: String = value.chars().skip(skipped).collect();
+            let cursor = if here { "_" } else { "" };
+            let formatted = format!("[{shown}{cursor}]");
+            if here {
+                Line::styled(
+                    format!(
+                        "{prefix}{}  {formatted}",
+                        fit_with_pad(name, EDIT_LABEL_WIDTH)
+                    ),
+                    self.theme.role(ThemeRole::Selection),
+                )
+            } else {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{prefix}{}  ", fit_with_pad(name, EDIT_LABEL_WIDTH)),
+                        self.theme.role(ThemeRole::Supporting),
+                    ),
+                    Span::styled(formatted, self.theme.role(ThemeRole::Ink)),
+                ])
+            }
+        };
+
+        let mut left_lines = vec![
+            field_line("Account ID", &form.name, Field::Name),
+            field_line("Label", &form.label, Field::Label),
+            field_line("Priority", &form.priority, Field::Priority),
+            group_gap(),
+            action_line(
+                self.theme,
+                form.field == Field::Save,
+                "Save changes",
+                left_w,
+            ),
+            action_line(self.theme, form.field == Field::Cancel, "Cancel", left_w),
+        ];
+        if single_column {
+            left_lines.push(group_gap());
+            left_lines.push(Line::styled(
+                format!("{UNSELECTED_PREFIX}A lower priority is preferred first."),
+                self.theme.role(ThemeRole::Supporting),
+            ));
+            for line in sharing_lines(account) {
+                for chunk in wrap_cells(&line, left_w.saturating_sub(2)) {
+                    left_lines.push(Line::styled(
+                        format!("{UNSELECTED_PREFIX}{chunk}"),
+                        self.theme.role(ThemeRole::Supporting),
+                    ));
+                }
+            }
+        }
+        left_lines
+    }
+
+    fn build_edit_right_lines(
+        &self,
+        account: &AccountConfig,
+        form: &EditForm,
+        right_w: usize,
+    ) -> Vec<Line<'static>> {
+        let mut right_lines = vec![
+            rule_heading("Profile", right_w, self.theme),
+            group_gap(),
+            Line::styled(
+                provider_display_name(account.provider),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let trimmed = form.name.trim();
+        if !trimmed.is_empty() && trimmed != account.id.as_str() {
+            right_lines.push(Line::styled(
+                fit_cells(&format!("Rename: {} -> {trimmed}", account.id), right_w),
+                self.theme.role(ThemeRole::Attention),
+            ));
+            for chunk in wrap_cells(
+                "Moves profile directory; refused if an active session is running.",
+                right_w,
+            ) {
+                right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Supporting)));
+            }
+        } else {
+            right_lines.push(Line::styled(
+                fit_cells(&format!("Account ID  {}", account.id), right_w),
+                self.theme.role(ThemeRole::Ink),
+            ));
+        }
+        for chunk in wrap_cells(&(self.profile)(account), right_w) {
+            right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Supporting)));
+        }
+        right_lines.push(group_gap());
+        right_lines.push(Line::styled(
+            fit_cells("A lower priority is preferred first.", right_w),
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        for line in sharing_lines(account) {
+            for chunk in wrap_cells(&line, right_w) {
+                right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Supporting)));
+            }
+        }
+        right_lines
+    }
+
+    /// Renders the responsive Remove / Purge confirmation sheet.
     pub(super) fn render_removal(
         &self,
         frame: &mut Frame<'_>,
@@ -1015,53 +1141,230 @@ impl AccountsFrame<'_> {
         account: &AccountConfig,
         form: &RemoveForm,
     ) {
+        let in_purge = form.typed.is_some();
+        let selected_verb = if in_purge {
+            "Purge"
+        } else {
+            match Choice::ALL.get(form.choice) {
+                Some(Choice::Cancel) | None => "Cancel",
+                Some(Choice::Keep) => "Remove",
+                Some(Choice::Delete) => "Continue",
+            }
+        };
+        let status = self
+            .state
+            .notice
+            .as_deref()
+            .or(self.status)
+            .map(|text| ShellStatus {
+                text,
+                role: ThemeRole::Failure,
+            });
+        let spec = ResponsiveShellSpec {
+            title: if in_purge {
+                "Accounts / Purge"
+            } else {
+                "Accounts / Remove"
+            },
+            title_right: None,
+            context: account.id.as_str(),
+            selected_action: Some(selected_verb),
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: None,
+            },
+            status,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 12 },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
         let size = form
             .size
             .map_or_else(|| "measuring...".to_owned(), size_text);
-        let mut lines = vec![
-            Line::styled(
-                format!("Remove account: {} ({})", account.id, account.provider),
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-            Line::raw(format!("profile  {}", (self.profile)(account))),
-            Line::raw(format!("size     {size}")),
-            Line::raw(""),
-        ];
-        if let Some(typed) = &form.typed {
-            lines.extend([
-                Line::styled(
-                    "Deleting the folder cannot be undone. It holds this account's login",
-                    self.theme.danger(),
-                ),
-                Line::styled(
-                    "and whatever else was saved only there. Links in it are removed,",
-                    self.theme.danger(),
-                ),
-                Line::styled("not what they point to.", self.theme.danger()),
-                Line::raw(""),
-                Line::raw(format!("Type {} to delete it:", account.id)),
-                Line::raw(format!("[{typed}_]")).style(self.theme.selected()),
-            ]);
-        } else {
-            lines.extend(Choice::ALL.iter().enumerate().map(|(index, choice)| {
-                let selected = index == form.choice;
-                let marker = if selected { "▸ " } else { "  " };
-                let line = Line::raw(format!("{marker}{}", choice.label()));
-                if selected {
-                    line.style(self.theme.selected())
-                } else {
-                    line
-                }
-            }));
-        }
-        let padded = Rect::new(
-            area.x + 2,
-            area.y,
-            area.width.saturating_sub(3),
-            area.height,
+        let profile_path = (self.profile)(account);
+        let left_area = regions.tracks.map_or(regions.primary, |t| t.left);
+        let left_lines = self.build_removal_left_lines(
+            account,
+            form,
+            &profile_path,
+            &size,
+            usize::from(left_area.width),
+            regions.tracks.is_none(),
         );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+        let left_vis: Vec<Line<'static>> = left_lines
+            .into_iter()
+            .take(usize::from(left_area.height))
+            .collect();
+        frame.render_widget(Paragraph::new(left_vis), left_area);
+
+        if let Some(tracks) = regions.tracks {
+            let right_lines = self.build_removal_right_lines(
+                account,
+                in_purge,
+                &profile_path,
+                &size,
+                usize::from(tracks.right.width),
+            );
+            let right_vis: Vec<Line<'static>> = right_lines
+                .into_iter()
+                .take(usize::from(tracks.right.height))
+                .collect();
+            frame.render_widget(Paragraph::new(right_vis), tracks.right);
+        }
+    }
+
+    fn build_removal_left_lines(
+        &self,
+        account: &AccountConfig,
+        form: &RemoveForm,
+        profile_path: &str,
+        size: &str,
+        left_w: usize,
+        single_column: bool,
+    ) -> Vec<Line<'static>> {
+        let mut left_lines = Vec::new();
+        if let Some(typed) = &form.typed {
+            for chunk in wrap_cells(
+                &format!("Purge profile for {}", account.id),
+                left_w.saturating_sub(2),
+            ) {
+                left_lines.push(Line::styled(
+                    format!("{UNSELECTED_PREFIX}{chunk}"),
+                    self.theme
+                        .role(ThemeRole::Failure)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            left_lines.push(group_gap());
+            if single_column {
+                for line in [
+                    format!("Profile: {profile_path}"),
+                    format!("Size:    {size}"),
+                    "Deleting the profile folder cannot be undone.".to_owned(),
+                ] {
+                    for chunk in wrap_cells(&line, left_w.saturating_sub(2)) {
+                        left_lines.push(Line::styled(
+                            format!("{UNSELECTED_PREFIX}{chunk}"),
+                            self.theme.role(ThemeRole::Supporting),
+                        ));
+                    }
+                }
+                left_lines.push(group_gap());
+            }
+            for chunk in wrap_cells(
+                &format!("Type {} to delete it:", account.id),
+                left_w.saturating_sub(2),
+            ) {
+                left_lines.push(Line::styled(
+                    format!("{UNSELECTED_PREFIX}{chunk}"),
+                    self.theme.role(ThemeRole::Ink),
+                ));
+            }
+            let input_w = left_w.saturating_sub(4);
+            let skipped = typed.chars().count().saturating_sub(input_w);
+            let shown: String = typed.chars().skip(skipped).collect();
+            left_lines.push(Line::styled(
+                format!("{UNSELECTED_PREFIX}[{shown}_]"),
+                self.theme.role(ThemeRole::Selection),
+            ));
+            return left_lines;
+        }
+
+        for chunk in wrap_cells(&format!("Remove {}?", account.id), left_w.saturating_sub(2)) {
+            left_lines.push(Line::styled(
+                format!("{UNSELECTED_PREFIX}{chunk}"),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+            ));
+        }
+        left_lines.push(group_gap());
+        if single_column {
+            for line in [
+                format!("Profile: {profile_path}"),
+                format!("Size:    {size}"),
+                "Removing registration keeps this account's profile on disk.".to_owned(),
+                "Purging also deletes the profile and its saved login.".to_owned(),
+            ] {
+                for chunk in wrap_cells(&line, left_w.saturating_sub(2)) {
+                    left_lines.push(Line::styled(
+                        format!("{UNSELECTED_PREFIX}{chunk}"),
+                        self.theme.role(ThemeRole::Supporting),
+                    ));
+                }
+            }
+            left_lines.push(group_gap());
+        }
+        for (index, choice) in Choice::ALL.iter().enumerate() {
+            left_lines.push(action_line(
+                self.theme,
+                index == form.choice,
+                choice.label(),
+                left_w,
+            ));
+        }
+        left_lines
+    }
+
+    fn build_removal_right_lines(
+        &self,
+        account: &AccountConfig,
+        in_purge: bool,
+        profile_path: &str,
+        size: &str,
+        right_w: usize,
+    ) -> Vec<Line<'static>> {
+        let mut right_lines = vec![
+            rule_heading("Profile & consequences", right_w, self.theme),
+            group_gap(),
+            Line::styled(
+                fit_cells(
+                    &format!(
+                        "{}  ({})",
+                        account.id,
+                        provider_display_name(account.provider)
+                    ),
+                    right_w,
+                ),
+                self.theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        for chunk in wrap_cells(&format!("Profile  {profile_path}"), right_w) {
+            right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Supporting)));
+        }
+        right_lines.push(Line::styled(
+            fit_cells(&format!("Size     {size}"), right_w),
+            self.theme.role(ThemeRole::Supporting),
+        ));
+        right_lines.push(group_gap());
+        if in_purge {
+            for chunk in wrap_cells(
+                "Deleting the profile folder cannot be undone. It holds this account's saved login and local state. Symlinks inside it are removed, not what they point to.",
+                right_w,
+            ) {
+                right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Failure)));
+            }
+        } else {
+            for chunk in wrap_cells(
+                "Removing registration deletes this entry from config.toml and keeps the profile folder on disk.",
+                right_w,
+            ) {
+                right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Ink)));
+            }
+            right_lines.push(group_gap());
+            for chunk in wrap_cells(
+                "Purging also deletes the profile folder and its saved login after typing the exact account ID.",
+                right_w,
+            ) {
+                right_lines.push(Line::styled(chunk, self.theme.role(ThemeRole::Attention)));
+            }
+        }
+        right_lines
     }
 }
 
