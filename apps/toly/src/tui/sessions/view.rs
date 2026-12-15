@@ -21,6 +21,8 @@ use toly_providers::SessionState;
 const OWNER_MIN_WIDTH: usize = 8;
 /// Maximum width reserved for the owning account column.
 const OWNER_MAX_WIDTH: usize = 18;
+/// Maximum columns reserved for the provider on full-screen rows.
+const PROVIDER_WIDTH: usize = 16;
 /// Minimum width reserved for the formatted time column.
 const TIME_MIN_WIDTH: usize = 6;
 /// Maximum width reserved for the formatted time column.
@@ -479,19 +481,44 @@ impl SessionsFrame<'_> {
             .as_deref()
             .unwrap_or_else(|| item.session.id.as_str());
         let owner_raw = item.account_id.as_str();
+        let provider_raw = item.provider.to_string();
         let time_raw = format_session_time(now, item.session.updated_at, item.state());
+        let show_provider = width >= 100;
 
-        let reserved = SESSION_PREFIX_WIDTH + owner_width + time_width + COLUMN_GAP * 2;
+        let provider_width = if show_provider {
+            display_width(&provider_raw).min(PROVIDER_WIDTH)
+        } else {
+            0
+        };
+        let column_gaps = if show_provider { 3 } else { 2 };
+        let reserved = SESSION_PREFIX_WIDTH
+            + owner_width
+            + time_width
+            + provider_width
+            + COLUMN_GAP * column_gaps;
         let title_width = width.saturating_sub(reserved).max(MIN_TITLE_WIDTH);
         // Re-balance owner/time if the panel is narrow so total stays <= `width`.
         let actual_owner_w = owner_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + COLUMN_GAP * 2 + TIME_MIN_WIDTH,
+            SESSION_PREFIX_WIDTH
+                + MIN_TITLE_WIDTH
+                + COLUMN_GAP * column_gaps
+                + TIME_MIN_WIDTH
+                + provider_width,
         ));
         let actual_time_w = time_width.min(width.saturating_sub(
-            SESSION_PREFIX_WIDTH + MIN_TITLE_WIDTH + actual_owner_w + COLUMN_GAP * 2,
+            SESSION_PREFIX_WIDTH
+                + MIN_TITLE_WIDTH
+                + actual_owner_w
+                + COLUMN_GAP * column_gaps
+                + provider_width,
         ));
-        let actual_title_w = width
-            .saturating_sub(SESSION_PREFIX_WIDTH + actual_owner_w + actual_time_w + COLUMN_GAP * 2);
+        let actual_title_w = width.saturating_sub(
+            SESSION_PREFIX_WIDTH
+                + actual_owner_w
+                + actual_time_w
+                + provider_width
+                + COLUMN_GAP * column_gaps,
+        );
 
         let title_fit = fit_cells(
             title_raw,
@@ -500,12 +527,20 @@ impl SessionsFrame<'_> {
         let title_pad = " ".repeat(actual_title_w.saturating_sub(display_width(&title_fit)));
         let owner_fit = fit_cells(owner_raw, actual_owner_w);
         let owner_pad = " ".repeat(actual_owner_w.saturating_sub(display_width(&owner_fit)));
+        let provider_fit = fit_cells(&provider_raw, provider_width);
+        let provider_pad = " ".repeat(provider_width.saturating_sub(display_width(&provider_fit)));
         let time_fit = fit_cells(&time_raw, actual_time_w);
         let gap = " ".repeat(COLUMN_GAP);
 
         if selected {
-            let combined =
-                format!("{indent}{title_fit}{title_pad}{gap}{owner_fit}{owner_pad}{gap}{time_fit}");
+            let provider = if show_provider {
+                format!("{gap}{provider_fit}{provider_pad}")
+            } else {
+                String::new()
+            };
+            let combined = format!(
+                "{indent}{title_fit}{title_pad}{gap}{owner_fit}{owner_pad}{provider}{gap}{time_fit}"
+            );
             return Line::styled(
                 fit_cells(&combined, width),
                 self.theme.role(ThemeRole::Selection),
@@ -525,6 +560,16 @@ impl SessionsFrame<'_> {
             Span::styled(gap.clone(), self.theme.role(ThemeRole::Ink)),
             Span::styled(owner_fit, self.theme.role(ThemeRole::Action)),
             Span::styled(owner_pad, self.theme.role(ThemeRole::Ink)),
+            Span::styled(
+                if show_provider {
+                    gap.clone()
+                } else {
+                    String::new()
+                },
+                self.theme.role(ThemeRole::Ink),
+            ),
+            Span::styled(provider_fit, self.theme.role(ThemeRole::Heading)),
+            Span::styled(provider_pad, self.theme.role(ThemeRole::Ink)),
             Span::styled(gap, self.theme.role(ThemeRole::Ink)),
             Span::styled(time_fit, time_style),
         ])

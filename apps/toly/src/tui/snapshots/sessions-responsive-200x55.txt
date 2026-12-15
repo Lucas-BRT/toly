@@ -1,0 +1,55 @@
+  Toly / Sessions                                                                                                                                                                          32 sessions
+  All folders    Updated 12s ago
+
+    [-] /repo/folder-00 (current) · 8                                                                                     Selected session
+  >   Cached conversation 000                                                               codex-work  codex  0s ago     Title: Cached conversation 000
+      Cached conversation 001                                                               codex-work  codex  1m ago     Owner: codex-work (codex)
+      Cached conversation 002                                                               codex-work  codex  2m ago     State: Saved
+      Cached conversation 003                                                               codex-work  codex  3m ago     Folder: /repo/folder-00
+      Cached conversation 004                                                               codex-work  codex  4m ago     Updated: 0s ago (2026-01-15 12:00 UTC)
+      Cached conversation 005                                                               codex-work  codex  5m ago     Session ID: 00000000-0000-0000-0000-000000000000
+      Cached conversation 006                                                               codex-work  codex  6m ago     Forwarded args: --model opus
+      Cached conversation 007                                                               codex-work  codex  7m ago
+    [-] /repo/folder-01 · 8
+      Cached conversation 008                                                               codex-work  codex  8m ago
+      Cached conversation 009                                                               codex-work  codex  9m ago
+      Cached conversation 010                                                               codex-work  codex  10m ago
+      Cached conversation 011                                                               codex-work  codex  11m ago
+      Cached conversation 012                                                               codex-work  codex  12m ago
+      Cached conversation 013                                                               codex-work  codex  13m ago
+      Cached conversation 014                                                               codex-work  codex  14m ago
+      Cached conversation 015                                                               codex-work  codex  15m ago
+    [-] /repo/folder-02 · 8
+      Cached conversation 016                                                               codex-work  codex  16m ago
+      Cached conversation 017                                                               codex-work  codex  17m ago
+      Cached conversation 018                                                               codex-work  codex  18m ago
+      Cached conversation 019                                                               codex-work  codex  19m ago
+      Cached conversation 020                                                               codex-work  codex  20m ago
+      Cached conversation 021                                                               codex-work  codex  21m ago
+      Cached conversation 022                                                               codex-work  codex  22m ago
+      Cached conversation 023                                                               codex-work  codex  23m ago
+    [-] /repo/folder-03 · 8
+      Cached conversation 024                                                               codex-work  codex  24m ago
+      Cached conversation 025                                                               codex-work  codex  25m ago
+      Cached conversation 026                                                               codex-work  codex  26m ago
+      Cached conversation 027                                                               codex-work  codex  27m ago
+      Cached conversation 028                                                               codex-work  codex  28m ago
+      Cached conversation 029                                                               codex-work  codex  29m ago
+      Cached conversation 030                                                               codex-work  codex  30m ago
+      Cached conversation 031                                                               codex-work  codex  31m ago
+
+    Find in list
+    Show current folder
+    Load more
+    Reload
+
+
+
+
+
+
+
+
+
+
+  Enter Resume  f Find  a Folders  m More  r Reload  Esc Back  / Menu  ? Help

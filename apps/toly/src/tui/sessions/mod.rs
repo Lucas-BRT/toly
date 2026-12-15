@@ -483,7 +483,6 @@ impl SessionsState {
                     .then_with(|| ka.cmp(kb))
             });
 
-            let group_count = ordered.len();
             let searching = !self.query.is_empty();
             for (key, items) in ordered {
                 let is_current = key.as_deref() == Some(self.cwd.as_path());
@@ -492,7 +491,7 @@ impl SessionsState {
                 } else if let Some(&override_val) = self.folder_toggles.get(&key) {
                     override_val
                 } else {
-                    is_current || group_count == 1
+                    true
                 };
                 let count = items.len();
                 rows.push(DisplayRow::Folder {
