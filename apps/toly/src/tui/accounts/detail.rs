@@ -1062,21 +1062,19 @@ impl AccountsFrame<'_> {
 
     fn render_models_subview(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
         let status = self.data.status(account);
-        let scopes = status.map(model_scopes).unwrap_or_default();
+        let scopes = status.map_or_default(model_scopes);
         let active_scope = scopes
             .get(self.state.scope_index % scopes.len().max(1))
             .cloned();
-        let models: Vec<&ModelBucket> = status
-            .map(|st| {
-                st.model_buckets
-                    .iter()
-                    .filter(|(model, scope)| {
-                        active_scope.as_ref() == Some(*scope) && model_visible(st, model)
-                    })
-                    .map(|(model, _)| model)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let models: Vec<&ModelBucket> = status.map_or_default(|st| {
+            st.model_buckets
+                .iter()
+                .filter(|(model, scope)| {
+                    active_scope.as_ref() == Some(*scope) && model_visible(st, model)
+                })
+                .map(|(model, _)| model)
+                .collect()
+        });
 
         let title = format!("Toly / Accounts / {} / Models", account.id);
         let scope_label = active_scope
@@ -1676,7 +1674,7 @@ impl AccountsState {
             KeyCode::Enter => match subview {
                 DetailSubview::Quota => return AccountsEffect::Probe,
                 DetailSubview::Models => {
-                    let scopes = status.map(model_scopes).unwrap_or_default();
+                    let scopes = status.map_or_default(model_scopes);
                     if scopes.len() > 1 {
                         self.scope_index = self.scope_index.wrapping_add(1);
                         self.subview_scroll = 0;
