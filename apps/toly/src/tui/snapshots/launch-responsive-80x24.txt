@@ -1,17 +1,17 @@
-  Toly / Launch
-  ~/Projects/demo · main · policy most-quota (project)
 
-  Claude Code on claude-0
-  Highest-ranked available account.
+                                                                  ▄▄█▜▛█▜█▄
+  Claude Code on claude-0                                       █▄█▌█▐▌█▐███▄
+                                                              ▄▀███▙█▟▙█▟████▄
+  > Run Claude Code                                          ▀▀▀ ▄█▀     ██▄ ▀
 
-  5h 72% left · week 72% left · Checked 12m ago
-
-  > Run Claude Code
-    Continue last on claude-0 in demo
+    Continue last on claude-0
     Run with options
 
-    Accounts (8)
-    Sessions in demo
+  Checked 12m ago
+
+  Quota left   5h                  ███████▎──   72%
+
+    Accounts (8)                         Sessions
 
 
 

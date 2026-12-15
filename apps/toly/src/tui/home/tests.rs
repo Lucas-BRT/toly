@@ -25,7 +25,7 @@ const LOW: u8 = 8;
 /// Minutes since the fixture accounts were last probed.
 const PROBE_AGE_MINUTES: i64 = 12;
 /// The project line of the fixtures.
-const PROJECT: &str = "~/Projects/demo · main · policy most-quota (project)";
+const PROJECT: &str = "~/Projects/demo, main, policy most-quota (project)";
 
 fn now() -> DateTime<Utc> {
     NOW.parse().expect("instant")
@@ -260,11 +260,22 @@ fn panel_lists_blocked_and_all_windows() {
     ] {
         assert!(text.contains(id), "missing account {id}:\n{text}");
     }
-    assert!(
-        text.contains("5h") && text.contains("week"),
-        "missing quota windows:\n{text}"
-    );
+    assert!(text.contains("5h"), "missing primary window:\n{text}");
     assert!(text.contains("Disabled"), "missing blocked state:\n{text}");
+
+    // With <= 4 accounts, all quota windows are expanded in the Launch Accounts table.
+    let four = many_accounts(4).model();
+    let four_text = screen_at(
+        &HomeState::default(),
+        &four,
+        Viewport::LAPTOP,
+        ColorCapability::Monochrome,
+    )
+    .single_spaced_text();
+    assert!(
+        four_text.contains("5h") && four_text.contains("wk"),
+        "expected expanded windows for <= 4 accounts:\n{four_text}"
+    );
 }
 
 #[test]
@@ -280,10 +291,14 @@ fn launch_responsive_targets_keep_content_visible() {
             text.contains("> Run Claude Code"),
             "Run lost initial focus at {viewport}:\n{text}"
         );
+        assert!(
+            !text.contains('\u{00b7}'),
+            "middle dot forbidden at {viewport}:\n{text}"
+        );
         if viewport == Viewport::COMPACT {
             assert!(
-                text.contains("Accounts (8)"),
-                "compact lost Accounts access:\n{text}"
+                text.contains("Accounts (8)") && text.contains("Sessions"),
+                "compact lost Accounts/Sessions access:\n{text}"
             );
         } else {
             for id in 0..8 {
@@ -293,11 +308,13 @@ fn launch_responsive_targets_keep_content_visible() {
                 );
             }
             assert!(
-                text.contains("Recommended account quota"),
-                "quota detail missing at {viewport}:\n{text}"
+                text.contains("Recent sessions") && text.contains("All ›"),
+                "Recent sessions header missing at {viewport}:\n{text}"
             );
+        }
+        if viewport == Viewport::FULL_SCREEN {
             assert!(
-                text.contains("Reset unknown"),
+                text.contains("Unknown"),
                 "unknown reset not labelled at {viewport}:\n{text}"
             );
         }
@@ -350,8 +367,8 @@ fn blocked_panel_row_repairs_and_does_not_launch() {
     let text = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::Monochrome)
         .single_spaced_text();
     assert!(
-        text.contains("Unavailable: account is disabled"),
-        "repair absent:\n{text}"
+        text.contains("– Disabled"),
+        "disabled state absent:\n{text}"
     );
     assert_eq!(
         press(&mut home, &model, KeyCode::Enter),
@@ -505,23 +522,17 @@ fn panel_renders_stale_reset_and_unknown_window_states_in_text() {
     let text = screen_at(
         &HomeState::default(),
         &model,
-        Viewport::LAPTOP,
+        Viewport::FULL_SCREEN,
         ColorCapability::Monochrome,
     )
     .single_spaced_text();
+    assert!(!text.contains('\u{00b7}'), "middle dot forbidden:\n{text}");
+    assert!(text.contains("12m (stale)"), "stale age missing:\n{text}");
     assert!(
-        text.contains("12m ago (stale)"),
-        "stale age missing:\n{text}"
-    );
-    assert!(
-        text.contains("reset expected · unverified"),
+        text.contains("Reset expected"),
         "elapsed reset missing:\n{text}"
     );
-    assert!(text.contains("Resets"), "future reset missing:\n{text}");
-    assert!(
-        text.contains("Quota unavailable · Reset unknown"),
-        "unknown quota missing:\n{text}"
-    );
+    assert!(text.contains("Unknown"), "unknown quota missing:\n{text}");
 }
 
 #[test]
@@ -555,12 +566,12 @@ fn home_primary_uses_actual_route() {
 
     let rendered = screen(&home, &model);
     assert!(
-        rendered.contains("Codex on codex-b"),
+        rendered.contains("Codex on codex-b (chain work)"),
         "expected routed provider+id:\n{rendered}"
     );
     assert!(
-        rendered.contains("Project preference"),
-        "expected actual selection reason:\n{rendered}"
+        !rendered.contains("Project preference"),
+        "runnable subtext must be removed:\n{rendered}"
     );
     assert_eq!(
         press(&mut home, &model, KeyCode::Enter),
@@ -593,20 +604,18 @@ fn eligible_unknown_never_claims_measured_quota() {
         });
         captured.assert_monochrome();
         let text = captured.single_spaced_text();
-        assert!(text.contains("Toly / Launch"));
+        assert!(!text.contains("Toly / Launch"));
         assert!(text.contains("Claude Code on claude-new"));
-        assert!(text.contains("Quota unknown"));
         if viewport == Viewport::COMPACT {
+            assert!(text.contains("Quota unknown"));
             captured.assert_layout_invariants(
                 ColorCapability::Monochrome,
                 &["Enter Run", "/ Menu", "? Help"],
                 SELECTION_MARKER,
-                &[
-                    "Toly / Launch",
-                    "Claude Code on claude-new",
-                    "Quota unknown",
-                ],
+                &["Claude Code on claude-new", "Quota unknown"],
             );
+        } else {
+            assert!(text.contains("Unknown"));
         }
         assert!(
             !text.contains('%') && !text.contains("[#") && !text.contains("[."),
@@ -678,7 +687,7 @@ fn one_key_continues_only_displayed_owner() {
 
     let rendered = screen(&home, &model);
     assert!(
-        rendered.contains("Continue last on codex-main in demo"),
+        rendered.contains("Continue last on codex-main"),
         "expected scoped continue row:\n{rendered}"
     );
     assert_eq!(
@@ -768,13 +777,9 @@ fn text_only_keeps_target_and_reason() {
             "missing target in text-only at {viewport}:\n{text}"
         );
         assert!(
-            text.contains("Project preference"),
-            "missing reason in text-only at {viewport}:\n{text}"
-        );
-        assert!(
             !text
                 .chars()
-                .any(|ch| ('\u{2580}'..='\u{259f}').contains(&ch)),
+                .any(|ch| matches!(ch, '▀' | '▄') || ('\u{2596}'..='\u{259f}').contains(&ch)),
             "text-only must not draw mascot block quadrants at {viewport}:\n{text}"
         );
     }
@@ -840,9 +845,15 @@ fn launch_ready_snapshot_and_window_labels() {
         for (window, name) in world.statuses[0].windows.iter_mut().zip(names) {
             name.clone_into(&mut window.window_name);
         }
-        let rendered = screen(&HomeState::default(), &world.model());
+        let rendered = screen_at(
+            &HomeState::default(),
+            &world.model(),
+            Viewport::LAPTOP,
+            ColorCapability::Monochrome,
+        )
+        .single_spaced_text();
         assert!(
-            rendered.contains("5h 72% left") && rendered.contains("week 72% left"),
+            rendered.contains("5h") && rendered.contains("wk"),
             "normalized window labels missing for {names:?}:\n{rendered}"
         );
     }
@@ -862,7 +873,7 @@ fn launch_alert_snapshot_keeps_runnable_primary_and_issue_line() {
         )
         .route(ProviderKind::Codex, None);
     let model = world.model();
-    assert_eq!(model.summary, "1 of 2 ready · 1 needs login");
+    assert_eq!(model.summary, "1 of 2 ready, 1 needs login");
     assert_eq!(
         model.issue.as_ref().map(|i| i.text.as_str()),
         Some("codex-home needs login.  l Log in")
@@ -1003,11 +1014,20 @@ fn navigation_clamps_and_tab_is_never_search() {
     press(&mut home, &model, KeyCode::Down);
     assert_eq!(home.selected, 1);
 
-    // Down clamps at the last row instead of wrapping.
+    // Down moves through Decision rows, then enters Accounts.
+    for _ in 0..3 {
+        press(&mut home, &model, KeyCode::Down);
+    }
+    assert!(home.account_list_focused());
+    // Further Down clamps at last account.
     for _ in 0..10 {
         press(&mut home, &model, KeyCode::Down);
     }
-    assert_eq!(home.selected, model.launch_rows.len() - 1);
+    assert!(home.account_list_focused());
+    assert_eq!(
+        home.focused_account.as_ref().map(AccountId::as_str),
+        Some("codex-main")
+    );
 
     // Slash opens Menu; literal shortcut letters type into the query.
     press(&mut home, &model, KeyCode::Char('/'));
@@ -1069,8 +1089,9 @@ fn home_preserves_selected_action_across_refresh() {
     let mut world = two_accounts();
     let model = world.model();
     let mut home = HomeState::default();
+    let _ = screen(&home, &model);
 
-    // Highlight `Accounts (2)` (index 3).
+    // Highlight `Accounts (2)` (index 3) in Compact mode.
     for _ in 0..3 {
         press(&mut home, &model, KeyCode::Down);
     }
@@ -1118,7 +1139,8 @@ fn mascot_suppresses_before_truncating_long_identity_and_idles_only_on_full_moti
     assert!(
         !text
             .chars()
-            .any(|ch| ('\u{2580}'..='\u{259f}').contains(&ch)),
+            .any(|ch| ('\u{2580}'..='\u{2587}').contains(&ch)
+                || ('\u{2590}'..='\u{259f}').contains(&ch)),
         "mascot should be suppressed when identity exceeds text column:\n{text}"
     );
 
@@ -1167,7 +1189,6 @@ fn help_lists_here_and_everywhere_and_closes_on_esc_q_or_question() {
     press(&mut home, &model, KeyCode::Char('?'));
     assert!(home.is_help());
     let rendered = screen(&home, &model);
-    assert!(rendered.contains("Toly / Launch / Help"), "{rendered}");
     assert!(rendered.contains("Here"), "{rendered}");
     assert!(rendered.contains("Everywhere"), "{rendered}");
 
@@ -1207,16 +1228,11 @@ fn viewports_80x24_and_128x38_no_color_hold_layout_invariants() {
         });
         captured.assert_monochrome();
         let text = captured.single_spaced_text();
+        assert!(!text.contains('\u{00b7}'), "middle dot forbidden:\n{text}");
         for expected in [
-            "Toly / Launch",
             "Claude Code on claude-work",
-            "Project preference for Claude",
-            "in demo.",
-            "5h 72% left",
             "Run Claude Code",
-            "Continue last on claude-work in demo",
-            "Accounts (2)",
-            "Sessions in demo",
+            "Continue last on claude-work",
         ] {
             assert!(
                 text.contains(expected),
@@ -1224,17 +1240,18 @@ fn viewports_80x24_and_128x38_no_color_hold_layout_invariants() {
             );
         }
         if viewport == Viewport::COMPACT {
+            assert!(
+                text.contains("Accounts (2)") && text.contains("Sessions"),
+                "missing compact links at {viewport}:\n{text}"
+            );
             captured.assert_layout_invariants(
                 ColorCapability::Monochrome,
                 &["Enter Run", "o Options", "c Continue", "/ Menu", "? Help"],
                 SELECTION_MARKER,
-                &[
-                    "Toly / Launch",
-                    "Claude Code on claude-work",
-                    "Run Claude Code",
-                ],
+                &["Claude Code on claude-work", "Run Claude Code"],
             );
         } else {
+            assert!(text.contains("Recent sessions") && text.contains("All ›"));
             assert!(text.contains("Enter Run") && text.contains("/ Menu"));
         }
     }
@@ -1252,6 +1269,154 @@ fn low_quota_surfaces_issue_on_row_22() {
         rendered.contains("claude-low low quota: 8% left."),
         "expected low quota issue on row 22:\n{rendered}"
     );
+}
+
+#[test]
+fn prototype_launch_layout_and_column_navigation() {
+    let world = many_accounts(8);
+    let model = world.model();
+    let mut home = HomeState::default();
+
+    // Compact (80x24): no title row, no subtext, no middle dot, Accounts (8) & Sessions on same row.
+    let compact = screen_at(&home, &model, Viewport::COMPACT, ColorCapability::TrueColor);
+    let compact_text = compact.text();
+    assert!(
+        !compact_text.contains("Toly /"),
+        "title row must be absent:\n{compact_text}"
+    );
+    assert!(
+        !compact_text.contains('\u{00b7}'),
+        "middle dot forbidden:\n{compact_text}"
+    );
+    assert!(
+        !compact_text.contains("Highest-ranked"),
+        "runnable subtext forbidden:\n{compact_text}"
+    );
+    assert!(
+        !compact_text.contains("Sessions in"),
+        "Sessions label must not include folder:\n{compact_text}"
+    );
+    let compact_row = compact_text
+        .lines()
+        .find(|line| line.contains("Accounts (8)"))
+        .expect("Accounts (8) row in compact");
+    assert!(
+        compact_row.contains("Sessions"),
+        "Compact must place Sessions beside Accounts (8) on same row:\n{compact_text}"
+    );
+
+    // Compact ← / → between Accounts (8) and Sessions.
+    for _ in 0..3 {
+        press(&mut home, &model, KeyCode::Down);
+    }
+    assert_eq!(press(&mut home, &model, KeyCode::Right), HomeEffect::None);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Sessions(None)
+    );
+    assert_eq!(press(&mut home, &model, KeyCode::Left), HomeEffect::None);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Accounts(None)
+    );
+
+    // Laptop (120x40) and FullScreen (200x55): Accounts table + Recent sessions with All ›.
+    let mut home = HomeState::default();
+    for viewport in [Viewport::LAPTOP, Viewport::FULL_SCREEN] {
+        let rendered = screen_at(&home, &model, viewport, ColorCapability::TrueColor).text();
+        assert!(
+            !rendered.contains("Toly /")
+                && !rendered.contains('\u{00b7}')
+                && !rendered.contains("Highest-ranked")
+                && !rendered.contains("Recommended account quota")
+                && !rendered.contains("All accounts"),
+            "unexpected legacy chrome/subtext at {viewport}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Recent sessions") && rendered.contains("All ›"),
+            "missing Recent sessions header with All › at {viewport}:\n{rendered}"
+        );
+    }
+
+    // ← / → between Accounts and Recent sessions columns at Laptop/FullScreen.
+    press(&mut home, &model, KeyCode::Tab);
+    assert!(home.account_list_focused());
+    press(&mut home, &model, KeyCode::Right);
+    assert!(!home.account_list_focused());
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Sessions(None)
+    );
+    press(&mut home, &model, KeyCode::Left);
+    assert!(home.account_list_focused());
+}
+
+#[test]
+fn recent_sessions_and_up_reaches_all_link() {
+    use crate::ops::sessions::ListedSession;
+    use toly_providers::{ProviderSession, SessionState};
+
+    let world = many_accounts(4);
+    let model = world.model();
+    let mut home = HomeState::default();
+    let sessions: Vec<ListedSession> = [
+        ("Review the routing queue", "claude-0", 1),
+        ("Fix the probe timer", "claude-1", 25),
+        ("Quota window parsing", "claude-2", 72),
+        ("Trim stale snapshots", "claude-3", 120),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (title, owner, hours))| ListedSession {
+        account_id: owner.parse().expect("id"),
+        provider: ProviderKind::Claude,
+        session: ProviderSession {
+            id: format!("sess-{i}").parse().expect("session id"),
+            title: Some(title.to_owned()),
+            directory: None,
+            updated_at: now() - TimeDelta::hours(hours),
+            state: SessionState::Saved,
+        },
+        account_active_pids: 0,
+    })
+    .collect();
+    home.set_recent_sessions(sessions.clone());
+
+    let laptop = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::TrueColor).text();
+    assert!(laptop.contains("Review the routing queue"));
+    assert!(laptop.contains("Fix the probe timer"));
+    assert!(laptop.contains("Quota window parsing"));
+    assert!(!laptop.contains("Trim stale snapshots"));
+
+    let full = screen_at(
+        &home,
+        &model,
+        Viewport::FULL_SCREEN,
+        ColorCapability::TrueColor,
+    )
+    .text();
+    assert!(full.contains("Trim stale snapshots"));
+
+    // Move to Accounts -> Right into Recent sessions -> Up from first recent session reaches All ›.
+    press(&mut home, &model, KeyCode::Tab);
+    assert!(home.account_list_focused());
+    press(&mut home, &model, KeyCode::Right);
+    assert_eq!(home.launch_focus(), LaunchFocus::RecentSession);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::ResumeSession(sessions[0].clone())
+    );
+    press(&mut home, &model, KeyCode::Up);
+    assert_eq!(home.launch_focus(), LaunchFocus::RecentAll);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Sessions(None)
+    );
+    // Down from All › returns to first recent session; Left returns to Accounts.
+    press(&mut home, &model, KeyCode::Down);
+    assert_eq!(home.launch_focus(), LaunchFocus::RecentSession);
+    press(&mut home, &model, KeyCode::Left);
+    assert!(home.account_list_focused());
 }
 
 #[test]
@@ -1312,9 +1477,10 @@ proptest::proptest! {
                 captured.assert_reserved_footer(&["/ Menu", "? Help"]);
             }
         } else {
-            proptest::prop_assert!(text.contains("Menu") || state.is_help());
+            proptest::prop_assert!(text.contains("Menu") || state.is_help() || state.is_typing());
         }
-        proptest::prop_assert!(text.contains("Toly /"));
+        let has_middle_dot = text.contains('\u{00b7}');
+        proptest::prop_assert!(!has_middle_dot);
     }
 
     #[test]
