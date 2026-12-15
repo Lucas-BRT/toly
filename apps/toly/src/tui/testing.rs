@@ -1,7 +1,7 @@
 //! `TestBackend` drawing, cell/style assertions, viewport fixtures, and deterministic text output
 //! for TUI screen tests.
 
-use super::theme::Theme;
+use super::theme::{Theme, ThemeRole};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -11,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use std::ffi::OsString;
 use std::fmt;
+use std::path::PathBuf;
 use toly_store::ThemeSetting;
 
 pub(super) mod fixtures;
@@ -24,11 +25,31 @@ pub(super) const ROWS: u16 = 24;
 pub(super) const WIDE_COLUMNS: u16 = 128;
 /// Wide split-pane terminal rows (`128x38`).
 pub(super) const WIDE_ROWS: u16 = 38;
+/// Compact target viewport columns (`80x24`).
+pub(super) const COMPACT_COLUMNS: u16 = 80;
+/// Compact target viewport rows (`80x24`).
+pub(super) const COMPACT_ROWS: u16 = 24;
+/// Laptop target viewport columns (`120x40`).
+pub(super) const LAPTOP_COLUMNS: u16 = 120;
+/// Laptop target viewport rows (`120x40`).
+pub(super) const LAPTOP_ROWS: u16 = 40;
+/// Full-screen target viewport columns (`200x55`).
+pub(super) const FULL_SCREEN_COLUMNS: u16 = 200;
+/// Full-screen target viewport rows (`200x55`).
+pub(super) const FULL_SCREEN_ROWS: u16 = 55;
 /// Default ASCII selection prefix reserved at the start of an active row.
 pub(super) const SELECTION_MARKER: &str = "> ";
 
 /// Standard terminal viewports exercising stacked (`80x24`) and split-pane (`128x38`) layouts.
 pub(super) const VIEWPORTS: [(u16, u16); 2] = [(COLUMNS, ROWS), (WIDE_COLUMNS, WIDE_ROWS)];
+
+/// Section 5 target viewports (`80x24`, `120x40`, `200x55`).
+#[allow(dead_code)]
+pub(super) const TARGET_VIEWPORTS: [(u16, u16); 3] = [
+    (COMPACT_COLUMNS, COMPACT_ROWS),
+    (LAPTOP_COLUMNS, LAPTOP_ROWS),
+    (FULL_SCREEN_COLUMNS, FULL_SCREEN_ROWS),
+];
 
 /// Named viewport dimensions for minimum (`80x24`) and wide (`128x38`) layout tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +69,25 @@ impl Viewport {
         columns: WIDE_COLUMNS,
         rows: WIDE_ROWS,
     };
-    /// Both standard layout viewports in `[MINIMUM, WIDE]` order.
+    /// Compact tier target viewport (`80x24`).
+    pub(super) const COMPACT: Self = Self {
+        columns: COMPACT_COLUMNS,
+        rows: COMPACT_ROWS,
+    };
+    /// Laptop tier target viewport (`120x40`).
+    pub(super) const LAPTOP: Self = Self {
+        columns: LAPTOP_COLUMNS,
+        rows: LAPTOP_ROWS,
+    };
+    /// Full-screen tier target viewport (`200x55`).
+    pub(super) const FULL_SCREEN: Self = Self {
+        columns: FULL_SCREEN_COLUMNS,
+        rows: FULL_SCREEN_ROWS,
+    };
+    /// Both legacy layout viewports in `[MINIMUM, WIDE]` order.
     pub(super) const ALL: [Self; 2] = [Self::MINIMUM, Self::WIDE];
+    /// Three Section 5 target viewports in `[COMPACT, LAPTOP, FULL_SCREEN]` order.
+    pub(super) const TARGETS: [Self; 3] = [Self::COMPACT, Self::LAPTOP, Self::FULL_SCREEN];
 
     /// Constructs a custom viewport of `columns` by `rows`.
     pub(super) const fn new(columns: u16, rows: u16) -> Self {
@@ -185,6 +223,91 @@ pub(super) fn buffer_to_text(buffer: &Buffer) -> String {
     format!("{}\n", trimmed.join("\n"))
 }
 
+/// Recorded useful content spans within a frame body, used to verify Section 5 density
+/// and non-overlapping bounds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::tui) struct RecordedExtents {
+    rects: Vec<Rect>,
+}
+
+impl RecordedExtents {
+    /// Creates an empty extent recorder.
+    pub(in crate::tui) const fn new() -> Self {
+        Self { rects: Vec::new() }
+    }
+
+    /// Records a rendered content rectangle (ignoring empty rects).
+    pub(in crate::tui) fn record(&mut self, rect: Rect) {
+        if rect.width > 0 && rect.height > 0 {
+            self.rects.push(rect);
+        }
+    }
+
+    /// Records a single-row horizontal span `(x..x+width)` at row `y`.
+    pub(in crate::tui) fn record_span(&mut self, x: u16, y: u16, width: u16) {
+        self.record(Rect::new(x, y, width, 1));
+    }
+
+    /// All recorded content rectangles.
+    pub(in crate::tui) fn rects(&self) -> &[Rect] {
+        &self.rects
+    }
+
+    /// Whether `(x, y)` falls inside at least one recorded extent.
+    pub(in crate::tui) fn contains_cell(&self, x: u16, y: u16) -> bool {
+        self.rects.iter().any(|rect| {
+            x >= rect.left() && x < rect.right() && y >= rect.top() && y < rect.bottom()
+        })
+    }
+}
+
+/// Measured body occupancy metrics for the Section 5 density check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui) struct BodyDensity {
+    pub(in crate::tui) available_cells: usize,
+    pub(in crate::tui) occupied_cells: usize,
+    pub(in crate::tui) available_rows: usize,
+    pub(in crate::tui) occupied_rows: usize,
+    pub(in crate::tui) usable_width: usize,
+    pub(in crate::tui) max_used_width: usize,
+}
+
+impl BodyDensity {
+    /// Empty cells in the available body (excluding unused gutters).
+    pub(in crate::tui) const fn empty_cells(&self) -> usize {
+        self.available_cells.saturating_sub(self.occupied_cells)
+    }
+
+    /// Verifies Section 5 density: when applicable data is available (`has_more_data`),
+    /// neither the whole body nor either axis leaves more than one third empty.
+    pub(in crate::tui) fn check(&self, has_more_data: bool) -> Result<(), String> {
+        if !has_more_data || self.available_cells == 0 {
+            return Ok(());
+        }
+        if self.available_rows > 0 && self.occupied_rows * 3 < self.available_rows * 2 {
+            return Err(format!(
+                "vertical body density too low: occupied {}/{} rows (< 2/3)",
+                self.occupied_rows, self.available_rows
+            ));
+        }
+        if self.usable_width > 0 && self.max_used_width * 3 < self.usable_width * 2 {
+            return Err(format!(
+                "horizontal body density too low: used {}/{} columns (< 2/3)",
+                self.max_used_width, self.usable_width
+            ));
+        }
+        if self.occupied_cells * 3 < self.available_cells * 2 {
+            return Err(format!(
+                "body density too low: occupied {}/{} cells ({} empty > 1/3)",
+                self.occupied_cells,
+                self.available_cells,
+                self.empty_cells()
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Captured `TestBackend` frame supporting exact cell/style, viewport bounds, footer, and
 /// selection-marker assertions.
 #[derive(Debug, Clone)]
@@ -210,7 +333,7 @@ impl RenderedFrame {
         Self::draw(Viewport::new(columns, rows), draw)
     }
 
-    /// Draws the same render closure across both standard viewports (`80x24` and `128x38`).
+    /// Draws the same render closure across both legacy viewports (`80x24` and `128x38`).
     pub(super) fn draw_both_viewports(
         mut draw: impl FnMut(Viewport, &mut Frame<'_>),
     ) -> [(Viewport, Self); 2] {
@@ -222,6 +345,28 @@ impl RenderedFrame {
             (
                 Viewport::WIDE,
                 Self::draw(Viewport::WIDE, |frame| draw(Viewport::WIDE, frame)),
+            ),
+        ]
+    }
+
+    /// Draws the same render closure across all three Section 5 target viewports (`80x24`, `120x40`, `200x55`).
+    pub(super) fn draw_target_viewports(
+        mut draw: impl FnMut(Viewport, &mut Frame<'_>),
+    ) -> [(Viewport, Self); 3] {
+        [
+            (
+                Viewport::COMPACT,
+                Self::draw(Viewport::COMPACT, |frame| draw(Viewport::COMPACT, frame)),
+            ),
+            (
+                Viewport::LAPTOP,
+                Self::draw(Viewport::LAPTOP, |frame| draw(Viewport::LAPTOP, frame)),
+            ),
+            (
+                Viewport::FULL_SCREEN,
+                Self::draw(Viewport::FULL_SCREEN, |frame| {
+                    draw(Viewport::FULL_SCREEN, frame);
+                }),
             ),
         ]
     }
@@ -411,6 +556,92 @@ impl RenderedFrame {
         }
     }
 
+    /// Verifies that every cell covering `needle` matches the semantic `role` under `theme`.
+    pub(super) fn check_text_role(
+        &self,
+        needle: &str,
+        theme: &Theme,
+        role: ThemeRole,
+    ) -> Result<(), String> {
+        let Some((start_x, y, cells)) = self.cells_for_text(needle) else {
+            return Err(format!(
+                "missing text `{needle}` when checking role {role:?} at {}:\n{}",
+                self.viewport,
+                self.text()
+            ));
+        };
+        let expected = theme.role(role);
+        let want_foreground = expected.fg.unwrap_or(Color::Reset);
+        let want_background = expected.bg.unwrap_or(Color::Reset);
+        for (idx, cell) in cells.iter().enumerate() {
+            if cell.fg != want_foreground
+                || cell.bg != want_background
+                || !cell.modifier.contains(expected.add_modifier)
+            {
+                return Err(format!(
+                    "semantic role {role:?} mismatch for `{needle}` cell #{idx} at ({}, {y}) in {}: expected fg={want_foreground:?} bg={want_background:?} mods>={:?}, got fg={:?} bg={:?} mods={:?}",
+                    usize::from(start_x) + idx,
+                    self.viewport,
+                    expected.add_modifier,
+                    cell.fg,
+                    cell.bg,
+                    cell.modifier
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Asserts that every cell covering `needle` matches the semantic `role` under `theme`.
+    #[track_caller]
+    pub(super) fn assert_text_role(&self, needle: &str, theme: &Theme, role: ThemeRole) {
+        if let Err(err) = self.check_text_role(needle, theme, role) {
+            panic!("{err}");
+        }
+    }
+
+    /// Verifies that every cell covering `needle` includes `modifier`.
+    pub(super) fn check_text_has_modifier(
+        &self,
+        needle: &str,
+        modifier: Modifier,
+    ) -> Result<(), String> {
+        let Some((start_x, y, cells)) = self.cells_for_text(needle) else {
+            return Err(format!(
+                "missing text `{needle}` when checking modifier {modifier:?} at {}:\n{}",
+                self.viewport,
+                self.text()
+            ));
+        };
+        for (idx, cell) in cells.iter().enumerate() {
+            if !cell.modifier.contains(modifier) {
+                return Err(format!(
+                    "missing modifier {modifier:?} for `{needle}` cell #{idx} at ({}, {y}) in {} (actual: {:?})",
+                    usize::from(start_x) + idx,
+                    self.viewport,
+                    cell.modifier
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Asserts that every cell covering `needle` includes `modifier`.
+    #[track_caller]
+    pub(super) fn assert_text_has_modifier(&self, needle: &str, modifier: Modifier) {
+        if let Err(err) = self.check_text_has_modifier(needle, modifier) {
+            panic!("{err}");
+        }
+    }
+
+    /// Asserts multiple `(text, ThemeRole)` semantic colour expectations on this frame.
+    #[track_caller]
+    pub(super) fn assert_theme_roles(&self, theme: &Theme, checks: &[(&str, ThemeRole)]) {
+        for &(needle, role) in checks {
+            self.assert_text_role(needle, theme, role);
+        }
+    }
+
     /// Verifies that every cell in the buffer conforms to `capability`.
     pub(super) fn check_color_capability(&self, capability: ColorCapability) -> Result<(), String> {
         capability.check_buffer(&self.buffer)
@@ -495,11 +726,14 @@ impl RenderedFrame {
         }
     }
 
-    /// Verifies that the reserved bottom footer row (`y = rows - 1`) is non-empty and contains all
-    /// `required_hints`.
-    pub(super) fn check_reserved_footer(&self, required_hints: &[&str]) -> Result<(), String> {
+    /// Verifies that footer row `footer_y` is non-empty and contains all `required_hints`.
+    pub(super) fn check_footer_at(
+        &self,
+        footer_y: u16,
+        required_hints: &[&str],
+    ) -> Result<(), String> {
         let rows = self.rows();
-        let footer_idx = usize::from(self.viewport.footer_row());
+        let footer_idx = usize::from(footer_y);
         let Some(raw_footer) = rows.get(footer_idx) else {
             return Err(format!(
                 "missing footer row {footer_idx} for viewport {}",
@@ -522,6 +756,157 @@ impl RenderedFrame {
             }
         }
         Ok(())
+    }
+
+    /// Asserts that footer row `footer_y` contains every hint in `required_hints`.
+    #[track_caller]
+    pub(super) fn assert_footer_at(&self, footer_y: u16, required_hints: &[&str]) {
+        if let Err(err) = self.check_footer_at(footer_y, required_hints) {
+            panic!("{err}");
+        }
+    }
+
+    /// Verifies that the reserved bottom footer row (`y = rows - 1`) is non-empty and contains all
+    /// `required_hints`.
+    pub(super) fn check_reserved_footer(&self, required_hints: &[&str]) -> Result<(), String> {
+        self.check_footer_at(self.viewport.footer_row(), required_hints)
+    }
+
+    /// Verifies that every recorded extent fits inside `body` and never overlaps `gutter`.
+    pub(super) fn check_recorded_extents(
+        &self,
+        body: Rect,
+        gutter: Option<Rect>,
+        recorded: &RecordedExtents,
+    ) -> Result<(), String> {
+        for rect in recorded.rects() {
+            if rect.left() < body.left()
+                || rect.right() > body.right()
+                || rect.top() < body.top()
+                || rect.bottom() > body.bottom()
+            {
+                return Err(format!(
+                    "recorded extent {rect:?} escapes body {body:?} at {}",
+                    self.viewport
+                ));
+            }
+            if let Some(g) = gutter
+                && rect.intersects(g)
+            {
+                return Err(format!(
+                    "recorded extent {rect:?} overlaps gutter {g:?} at {}",
+                    self.viewport
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Measures occupied body cells, rows, and columns from non-whitespace rendered cells
+    /// (excluding unused gutters, empty rows, and unrecorded padding).
+    pub(super) fn measure_density(
+        &self,
+        body: Rect,
+        gutter: Option<Rect>,
+        recorded: Option<&RecordedExtents>,
+    ) -> BodyDensity {
+        let mut available_cells = 0usize;
+        let mut occupied_cells = 0usize;
+        let mut occupied_rows = 0usize;
+        let mut max_used_width = 0usize;
+        let gutter_w = gutter.map_or(0usize, |g| usize::from(g.width));
+        let usable_width = usize::from(body.width).saturating_sub(gutter_w);
+
+        for y in body.top()..body.bottom() {
+            let gutter_active = gutter
+                .filter(|g| y >= g.top() && y < g.bottom() && g.width > 0)
+                .filter(|g| g.left() >= body.left() && g.right() <= body.right());
+            let segments: [(u16, u16); 2] = match gutter_active {
+                Some(g) => [(body.left(), g.left()), (g.right(), body.right())],
+                None => [(body.left(), body.right()), (body.right(), body.right())],
+            };
+            let row_capacity = usize::from(body.width)
+                .saturating_sub(gutter_active.map_or(0usize, |g| usize::from(g.width)));
+            available_cells += row_capacity;
+
+            let mut row_occupied = 0usize;
+            for (seg_left, seg_right) in segments {
+                if seg_left >= seg_right {
+                    continue;
+                }
+                let mut leftmost: Option<u16> = None;
+                let mut rightmost: Option<u16> = None;
+                for x in seg_left..seg_right {
+                    let Some(cell) = self.cell(x, y) else {
+                        continue;
+                    };
+                    if cell.symbol().trim().is_empty() {
+                        continue;
+                    }
+                    if let Some(extents) = recorded
+                        && !extents.contains_cell(x, y)
+                    {
+                        continue;
+                    }
+                    leftmost = Some(leftmost.map_or(x, |min_x| min_x.min(x)));
+                    rightmost = Some(rightmost.map_or(x, |max_x| max_x.max(x)));
+                }
+                if let (Some(l), Some(r)) = (leftmost, rightmost) {
+                    row_occupied += usize::from(r - l + 1);
+                }
+            }
+            if row_occupied > 0 {
+                occupied_rows += 1;
+                occupied_cells += row_occupied;
+                max_used_width = max_used_width.max(row_occupied);
+            }
+        }
+
+        BodyDensity {
+            available_cells,
+            occupied_cells,
+            available_rows: usize::from(body.height),
+            occupied_rows,
+            usable_width,
+            max_used_width,
+        }
+    }
+
+    /// Checks recorded extent bounds and Section 5 body density across both axes.
+    pub(super) fn check_body_density(
+        &self,
+        body: Rect,
+        gutter: Option<Rect>,
+        recorded: Option<&RecordedExtents>,
+        has_more_data: bool,
+    ) -> Result<BodyDensity, String> {
+        if let Some(extents) = recorded {
+            self.check_recorded_extents(body, gutter, extents)?;
+        }
+        let density = self.measure_density(body, gutter, recorded);
+        density.check(has_more_data)?;
+        Ok(density)
+    }
+
+    /// Asserts recorded extent bounds and Section 5 body density across both axes.
+    #[track_caller]
+    pub(super) fn assert_body_density(
+        &self,
+        body: Rect,
+        gutter: Option<Rect>,
+        recorded: Option<&RecordedExtents>,
+        has_more_data: bool,
+    ) -> BodyDensity {
+        match self.check_body_density(body, gutter, recorded, has_more_data) {
+            Ok(density) => density,
+            Err(err) => panic!("{} at {}", err, self.viewport),
+        }
+    }
+
+    /// Compares this frame's deterministic text output against `src/tui/snapshots/<name>.txt`.
+    #[track_caller]
+    pub(super) fn assert_snapshot(&self, name: &str) {
+        assert_local_snapshot(name, &self.text());
     }
 
     /// Asserts that the reserved bottom footer row contains every hint in `required_hints`.
@@ -592,6 +977,26 @@ impl RenderedFrame {
         }
         text
     }
+}
+
+/// Compares `actual` against `src/tui/snapshots/<name>.txt` (writing when `UPDATE_SNAPSHOTS=1`).
+///
+/// Screen test modules call this helper so each PR owns its own golden registrations without
+/// modifying `snapshots.rs`.
+#[track_caller]
+pub(in crate::tui) fn assert_local_snapshot(name: &str, actual: &str) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tui/snapshots")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create snapshot directory");
+        }
+        std::fs::write(&path, actual).expect("write snapshot");
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("read snapshot {}: {err}", path.display()));
+    assert_eq!(actual, expected, "snapshot {name} changed");
 }
 
 /// The rows of a screen of size `columns`x`rows` after `draw`, with every cell.

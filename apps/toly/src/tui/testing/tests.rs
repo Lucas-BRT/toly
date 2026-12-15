@@ -487,9 +487,125 @@ fn fake_clock_data_and_isolated_paths_are_deterministic_and_sandboxed() {
 
     // Legacy helpers remain usable across `VIEWPORTS`.
     assert_eq!(VIEWPORTS, [(80, 24), (128, 38)]);
+    assert_eq!(TARGET_VIEWPORTS, [(80, 24), (120, 40), (200, 55)]);
+    assert_eq!(
+        Viewport::TARGETS,
+        [Viewport::COMPACT, Viewport::LAPTOP, Viewport::FULL_SCREEN]
+    );
     let legacy_rows = rows_drawn(|frame| {
         frame.render_widget(Paragraph::new("hello   world"), frame.area());
     });
     assert_eq!(legacy_rows.len(), usize::from(ROWS));
     assert!(with_single_spaces(&legacy_rows).starts_with("hello world"));
+}
+
+#[test]
+fn target_viewports_semantic_roles_and_density_helpers_work_and_catch_regressions() {
+    let theme = ColorCapability::Basic16.native_theme();
+    let targets = RenderedFrame::draw_target_viewports(|viewport, frame| {
+        let area = viewport.area();
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::styled(
+                    "  Toly / Launch",
+                    theme.role(ThemeRole::Ink).add_modifier(Modifier::BOLD),
+                ),
+                Line::styled("  Ready", theme.role(ThemeRole::Healthy)),
+                Line::styled("  Cooldown", theme.role(ThemeRole::Attention)),
+                Line::styled("  Error", theme.role(ThemeRole::Failure)),
+                Line::styled("  > Run", theme.role(ThemeRole::Selection)),
+            ]),
+            area,
+        );
+        let footer_y = if viewport == Viewport::COMPACT {
+            viewport.footer_row()
+        } else {
+            6
+        };
+        frame.render_widget(
+            Paragraph::new("  Enter Run  / Menu  ? Help"),
+            Rect::new(0, footer_y, viewport.columns, 1),
+        );
+    });
+
+    assert_eq!(targets[0].0, Viewport::COMPACT);
+    assert_eq!(targets[1].0, Viewport::LAPTOP);
+    assert_eq!(targets[2].0, Viewport::FULL_SCREEN);
+
+    for (viewport, frame) in &targets {
+        frame.assert_bounds();
+        frame.assert_color_capability(ColorCapability::Basic16);
+        frame.assert_theme_roles(
+            &theme,
+            &[
+                ("Ready", ThemeRole::Healthy),
+                ("Cooldown", ThemeRole::Attention),
+                ("Error", ThemeRole::Failure),
+                ("> Run", ThemeRole::Selection),
+            ],
+        );
+        frame.assert_text_has_modifier("Toly / Launch", Modifier::BOLD);
+        assert!(
+            frame
+                .check_text_role("Ready", &theme, ThemeRole::Failure)
+                .is_err(),
+            "mismatched semantic role must fail"
+        );
+        let expected_footer_y = if *viewport == Viewport::COMPACT {
+            viewport.footer_row()
+        } else {
+            6
+        };
+        frame.assert_footer_at(expected_footer_y, &["Enter Run", "/ Menu", "? Help"]);
+    }
+
+    // Density check: passes when >= 2/3 filled on both axes, fails on narrow column, short height,
+    // or empty paragraph allocation.
+    let body = Rect::new(2, 3, 96, 12);
+    let gutter = Rect::new(58, 3, 4, 12);
+    let dense = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        for y in body.top()..body.bottom() {
+            let left = "A".repeat(50);
+            let right = "B".repeat(32);
+            frame.render_widget(Paragraph::new(left), Rect::new(2, y, 56, 1));
+            frame.render_widget(Paragraph::new(right), Rect::new(62, y, 36, 1));
+        }
+    });
+    let mut extents = RecordedExtents::new();
+    extents.record(Rect::new(2, 3, 56, 12));
+    for y in body.top()..body.bottom() {
+        extents.record_span(62, y, 36);
+    }
+    let measured = dense.assert_body_density(body, Some(gutter), Some(&extents), true);
+    assert_eq!(measured.available_cells, 92 * 12);
+    assert_eq!(measured.occupied_cells, 82 * 12);
+
+    // Narrow-column regression (uses only 30 of 92 usable columns) must fail horizontal density.
+    let narrow_only = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        for y in body.top()..body.bottom() {
+            frame.render_widget(Paragraph::new("X".repeat(30)), Rect::new(2, y, 30, 1));
+        }
+    });
+    let narrow_err = narrow_only
+        .check_body_density(body, Some(gutter), None, true)
+        .expect_err("narrow column leaving > 1/3 empty must fail");
+    assert!(narrow_err.contains("horizontal"), "{narrow_err}");
+
+    // Empty paragraph allocation inside recorded extents must not count as occupied cells.
+    let empty_para = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        frame.render_widget(Paragraph::new("   "), Rect::new(2, 3, 56, 12));
+    });
+    let empty_err = empty_para
+        .check_body_density(body, Some(gutter), Some(&extents), true)
+        .expect_err("empty paragraph must count 0 occupied cells");
+    assert!(empty_err.contains("body density too low"), "{empty_err}");
+
+    // Out-of-bounds or gutter-overlapping recorded extent must fail.
+    let mut bad_extents = RecordedExtents::new();
+    bad_extents.record(Rect::new(57, 3, 4, 2));
+    assert!(
+        dense
+            .check_recorded_extents(body, Some(gutter), &bad_extents)
+            .is_err()
+    );
 }
