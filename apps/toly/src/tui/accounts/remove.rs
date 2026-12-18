@@ -29,8 +29,8 @@ impl Choice {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Cancel => "Cancel",
-            Self::Keep => "Remove, keep the profile folder",
-            Self::Delete => "Remove and delete the profile folder",
+            Self::Keep => "Remove registration (keep profile files)",
+            Self::Delete => "Remove and purge profile...",
         }
     }
 }
@@ -131,7 +131,8 @@ impl AccountsState {
                 return AccountsEffect::None;
             }
             Answered::Cancelled => AccountsEffect::None,
-            Answered::Remove(removal) => AccountsEffect::Remove(removal),
+            // Keep removal prompt open until host confirms (live-session refusal preserves form).
+            Answered::Remove(removal) => return AccountsEffect::Remove(removal),
         };
         self.removal = None;
         self.notice = None;
@@ -149,6 +150,7 @@ impl AccountsState {
 
     /// Leaves the detail of an account that is gone.
     pub(in crate::tui) fn removed(&mut self) {
+        self.removal = None;
         self.detail = None;
         self.selected = None;
     }

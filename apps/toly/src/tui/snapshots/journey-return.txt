@@ -1,0 +1,40 @@
+
+
+  ●  Run completed                                Quota windows  ─────────────────────────────────────────────────────
+
+  codex    Exit 0   0s                            No quota reading yet.
+
+
+  ▸ Back to Launch
+
+    Run Codex again on work
+    View accounts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Back to Launch  Esc Back  / Menu  ? Help                                                ~/Projects/toly (main)

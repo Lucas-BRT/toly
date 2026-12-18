@@ -1,5 +1,6 @@
 //! The event loop of the dashboard.
 
+mod account_reads;
 mod accounts;
 mod appearance;
 mod draw;
@@ -8,8 +9,10 @@ mod host;
 mod keys;
 mod maintenance;
 mod preferences;
+mod preflight;
 mod screen;
 mod sessions;
+mod settings_jobs;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +21,8 @@ pub(crate) use host::{DoctorJob, Host, ReleaseCheckJob, SessionsJob, Surrounding
 
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::ops::release::ReleaseCheck;
-use crate::ops::sessions::{SessionFilter, SessionScanReport};
+use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter, SessionScanReport};
+use crate::run::routing::measured::{MeasuredQuery, MeasuredReadings};
 use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
@@ -26,7 +30,9 @@ use crate::tui::launch::flow::Handoff;
 use crate::tui::options::OptionsState;
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
-use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
+use crate::tui::run::screen::{
+    Ended, InputOwner, MenuOrigin, Preview, Screen, Shown, Step, VisitStack, is_quit, key_of,
+};
 use crate::tui::sessions::SessionsState;
 use crate::tui::settings::SettingsState;
 use crate::tui::telemetry::TelemetryState;
@@ -75,8 +81,14 @@ type TelemetryPayload = (
 /// The open screen and what each screen remembers.
 struct Interface {
     screen: Screen,
-    /// When true, Level 1 (the top tab bar) owns navigation (`←→` switches tab, `↓/enter` enters).
-    tab_focus: bool,
+    /// Single navigation stack recording each visit and its invoking subject.
+    visits: VisitStack,
+    /// Transient origin captured while `/` Menu (legacy palette) is open.
+    menu_origin: Option<MenuOrigin>,
+    /// Current terminal keyboard ownership (`Dashboard` or `Child`).
+    input_owner: InputOwner,
+    /// Legacy draw flag kept at `false` while F1/F2 migrate view callers; never activated by input.
+    legacy_tab_focus: bool,
     theme: Theme,
     /// Progress or result of a probe.
     status: String,
@@ -96,34 +108,52 @@ struct Interface {
     welcome: WelcomeState,
     /// The release search that has not ended.
     searching: Option<Receiver<Result<ReleaseCheck, String>>>,
+    /// Latest newer release tag discovered during the session (persisted across screen exits).
+    discovered_update: Option<String>,
     /// A saved preference changed how the interface looks or behaves.
     restyled: Option<UiOptions>,
     /// The settings behind [`Surroundings`] changed.
     redescribe: bool,
     accounts: AccountsState,
+    /// Stable mirror of the selected account ID in Accounts for visit/breadcrumb identity.
+    accounts_selected: Option<AccountId>,
     /// The choices of the options screen, while it is open.
     options: Option<OptionsState>,
+    /// Baseline request captured on entering Options to detect dirty unsaved drafts.
+    options_baseline: Option<Result<crate::run::routing::RunRequest, String>>,
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
+    account_reads: account_reads::AccountReads,
+    settings_jobs: settings_jobs::SettingsJobs,
+    preflight: Option<(Handoff, preflight::Preflight<preflight::MeasuredResult>)>,
+    measured_ready: Option<(Handoff, MeasuredQuery, MeasuredReadings)>,
+    displayed_launch: Option<(crate::run::routing::RunRequest, AccountId)>,
+    recheck: Option<Handoff>,
+    recheck_reason: Option<String>,
 }
 
 impl Interface {
     fn new(options: UiOptions, cwd: std::path::PathBuf) -> Self {
         let mut accounts = AccountsState::default();
         accounts.set_show_telemetry(options.telemetry_panel);
+        let screen = if options.first_run {
+            Screen::Welcome
+        } else {
+            Screen::Home
+        };
         Self {
-            screen: if options.first_run {
-                Screen::Welcome
-            } else {
-                Screen::Home
-            },
-            tab_focus: !options.first_run,
+            screen,
+            visits: VisitStack::new(screen),
+            menu_origin: None,
+            input_owner: InputOwner::Dashboard,
+            legacy_tab_focus: false,
             welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),
             home: HomeState::default(),
             accounts,
+            accounts_selected: None,
             routing: RoutingState::default(),
             settings: SettingsState::default(),
             restyled: None,
@@ -138,10 +168,19 @@ impl Interface {
             account_telemetry: BTreeMap::new(),
             cwd,
             searching: None,
+            discovered_update: None,
             redescribe: false,
             options: None,
+            options_baseline: None,
             mascot: options.mascot(),
             ended: None,
+            account_reads: account_reads::AccountReads::default(),
+            settings_jobs: settings_jobs::SettingsJobs::default(),
+            preflight: None,
+            measured_ready: None,
+            displayed_launch: None,
+            recheck: None,
+            recheck_reason: None,
         }
     }
     pub(in crate::tui::run) fn has_background_job(&self) -> bool {
@@ -149,6 +188,9 @@ impl Interface {
             || self.telemetry_job.is_some()
             || self.doctor_job.is_some()
             || self.searching.is_some()
+            || self.account_reads.has_pending()
+            || self.settings_jobs.has_pending()
+            || self.preflight.is_some()
     }
 
     fn start_sessions_job_with(
@@ -174,11 +216,17 @@ impl Interface {
     /// Loads Usage telemetry asynchronously off the UI thread, keeping any cached view visible.
     fn load_telemetry(
         &mut self,
-        host: &impl Host,
+        host: &mut impl Host,
         runtime_state: &RuntimeState,
         focus: Option<&AccountId>,
     ) {
-        self.telemetry.set_autocompact(host.autocompact_settings());
+        if let Some(prefs) = host.cached_preferences() {
+            self.telemetry.set_autocompact(prefs.autocompact);
+        } else if host.preferences_job().is_none()
+            && let Ok(prefs) = host.preferences()
+        {
+            self.telemetry.set_autocompact(prefs.autocompact);
+        }
         self.telemetry.set_refreshing(true);
         self.start_telemetry_job(host, focus.cloned());
         if self.sessions_job.is_none() {
@@ -273,12 +321,15 @@ impl Interface {
         }
     }
 
-    fn poll_background(&mut self, host: &impl Host) {
+    fn poll_background(&mut self, host: &mut impl Host) {
         self.receive_release();
         self.receive_sessions();
         self.receive_doctor();
         let _ = self.receive_telemetry();
         self.maybe_refresh_telemetry(host);
+        self.account_reads
+            .poll(self.screen, &mut self.welcome, &mut self.accounts);
+        self.poll_settings_jobs(host);
     }
 
     fn receive_sessions(&mut self) {
@@ -296,6 +347,7 @@ impl Interface {
                     self.sessions.set_report(report);
                 }
                 self.sessions_job = None;
+                keys::home::sync_recent_sessions(self);
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
@@ -316,15 +368,27 @@ fn init_interface(
     let cwd = host.cwd().to_path_buf();
     let mut interface = Interface::new(options, cwd.clone());
     if interface.screen == Screen::Welcome {
-        // The first step lists the logins already on this computer.
-        interface.welcome.found(host.import_candidates());
+        // The first step scans installed logins off the input thread.
+        interface.account_reads.start_welcome_import(host);
     }
     if let Some(initial) = initial_sessions {
         interface.screen = Screen::Sessions;
         interface
+            .visits
+            .jump_from_root(crate::tui::run::screen::Visit::new(Screen::Sessions, None));
+        interface
             .sessions
             .open_with(cwd, initial.filter, initial.extra_args);
         interface.start_sessions_job(host, runtime_state);
+    } else {
+        // Launch lists recent sessions for this folder, so scan them at startup.
+        let filter = SessionFilter {
+            provider: None,
+            account: None,
+            directory: Some(interface.cwd.clone()),
+            limit_per_account: DEFAULT_SESSION_LIMIT,
+        };
+        interface.start_sessions_job_with(host, runtime_state, &filter);
     }
     interface
 }
@@ -358,6 +422,7 @@ pub(crate) fn run_with_sessions(
             break;
         }
         interface.poll_background(host);
+        interface.receive_preflight();
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -399,6 +464,7 @@ pub(crate) fn run_with_sessions(
             profile: &profile,
         };
         let (area, wait) = interface.draw(&mut guard.terminal, shown, elapsed)?;
+        interface.displayed_launch = interface.displayed_decision(shown, elapsed);
 
         if !event::poll(wait).context("failed to poll terminal events")? {
             continue;
@@ -415,40 +481,109 @@ pub(crate) fn run_with_sessions(
             }
             continue;
         }
-        match interface.on_key(code, modifiers, shown, opened.elapsed()) {
+        if interface.preflight.is_some()
+            || interface.measured_ready.is_some()
+            || interface.recheck.is_some()
+        {
+            if interface.preflight_key(
+                code,
+                modifiers,
+                &mut guard,
+                host,
+                &mut feed,
+                runtime_state,
+            )? == Some(true)
+            {
+                break;
+            }
+            continue;
+        }
+        let step = interface.on_key(code, modifiers, shown, opened.elapsed());
+        if interface.dispatch_step(&mut guard, host, &mut feed, runtime_state, step)? {
+            break;
+        }
+    }
+
+    interface.account_reads.cancel_all();
+    interface.flush_settings_mutations(host);
+    Ok(())
+}
+
+impl Interface {
+    fn dispatch_step(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed,
+        runtime_state: &mut RuntimeState,
+        step: Step,
+    ) -> Result<bool> {
+        match step {
             Step::Stay => {}
-            Step::Quit => break,
-            Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
+            Step::Quit => return Ok(true),
+            Step::LoadSessions => self.start_sessions_job(host, runtime_state),
             Step::LoadTelemetry(focus) => {
-                interface.load_telemetry(host, runtime_state, focus.as_ref());
+                self.load_telemetry(host, runtime_state, focus.as_ref());
             }
-            Step::Update(tag) => {
-                if interface.update(&mut guard, host, &tag)? {
-                    break;
-                }
-            }
+            Step::Update(tag) => return self.update(guard, host, &tag),
             Step::UpdateProviders(provider) => {
-                interface.update_providers(&mut guard, host, provider)?;
+                self.update_providers(guard, host, provider)?;
             }
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
                 let handoff = Handoff::planned(host, runtime_state, asked, request);
-                interface.launch(&mut guard, host, &mut feed, runtime_state, handoff)?;
+                if handoff.request.require_quota {
+                    if let Some(job) = host.measured_job(&handoff.request, runtime_state) {
+                        self.preflight = Some((handoff, preflight::Preflight::start(job)));
+                    } else {
+                        "Quota check is unavailable".clone_into(&mut self.status);
+                    }
+                } else {
+                    let changed = self
+                        .displayed_launch
+                        .as_ref()
+                        .is_some_and(|(request, owner)| {
+                            request == &handoff.request && handoff.account.as_ref() != Some(owner)
+                        });
+                    if changed {
+                        self.recheck_reason = host
+                            .plan(&handoff.request, runtime_state)
+                            .ok()
+                            .map(|plan| plan.decision.selection.reason.to_string());
+                        self.recheck = Some(handoff);
+                    } else {
+                        self.launch_checked(guard, host, feed, runtime_state, handoff)?;
+                    }
+                }
             }
             Step::Login(account) => {
-                interface.sign_in(&mut guard, host, &mut feed, runtime_state, &account)?;
+                self.sign_in(guard, host, feed, runtime_state, &account)?;
             }
             Step::Probe => {
                 if feed.probe(host, None, runtime_state) {
-                    "Probing all accounts...".clone_into(&mut interface.status);
+                    "Probing all accounts...".clone_into(&mut self.status);
                 }
             }
-            Step::Manage(change) => interface.manage(host, runtime_state, change),
+            Step::Manage(change) => self.manage(host, runtime_state, change),
             Step::Add(addition) => {
-                interface.add(&mut guard, host, &mut feed, runtime_state, *addition)?;
+                self.add_checked(guard, host, feed, runtime_state, *addition)?;
             }
         }
+        Ok(false)
     }
 
-    Ok(())
+    fn add_checked(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed,
+        runtime_state: &mut RuntimeState,
+        addition: crate::tui::accounts::Addition,
+    ) -> Result<()> {
+        if let Err(why) = self.account_reads.can_dispatch_add(&addition.account) {
+            self.accounts.set_notice(why);
+            return Ok(());
+        }
+        self.add(guard, host, feed, runtime_state, addition)
+    }
 }

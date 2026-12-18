@@ -115,7 +115,7 @@ impl FromStr for StatuslineDirection {
 pub enum StatuslineStyle {
     #[default]
     Percent,
-    Ascii,
+    #[serde(alias = "ascii")]
     Blocks,
     Compact,
 }
@@ -126,7 +126,6 @@ impl StatuslineStyle {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Percent => "percent",
-            Self::Ascii => "ascii",
             Self::Blocks => "blocks",
             Self::Compact => "compact",
         }
@@ -145,11 +144,10 @@ impl FromStr for StatuslineStyle {
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "percent" => Ok(Self::Percent),
-            "ascii" => Ok(Self::Ascii),
             "blocks" => Ok(Self::Blocks),
             "compact" => Ok(Self::Compact),
             _ => Err(format!(
-                "invalid statusline style '{raw}'; expected percent, ascii, blocks or compact"
+                "invalid statusline style '{raw}'; expected percent, blocks or compact"
             )),
         }
     }
@@ -300,7 +298,7 @@ pub enum StatuslineTelemetryStyle {
     #[default]
     Inherit,
     Percent,
-    Ascii,
+    #[serde(alias = "ascii")]
     Blocks,
     Compact,
 }
@@ -312,7 +310,6 @@ impl StatuslineTelemetryStyle {
         match self {
             Self::Inherit => "inherit",
             Self::Percent => "percent",
-            Self::Ascii => "ascii",
             Self::Blocks => "blocks",
             Self::Compact => "compact",
         }
@@ -324,7 +321,6 @@ impl StatuslineTelemetryStyle {
         match self {
             Self::Inherit => base,
             Self::Percent => StatuslineStyle::Percent,
-            Self::Ascii => StatuslineStyle::Ascii,
             Self::Blocks => StatuslineStyle::Blocks,
             Self::Compact => StatuslineStyle::Compact,
         }
@@ -344,11 +340,10 @@ impl FromStr for StatuslineTelemetryStyle {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inherit" => Ok(Self::Inherit),
             "percent" => Ok(Self::Percent),
-            "ascii" => Ok(Self::Ascii),
             "blocks" => Ok(Self::Blocks),
             "compact" => Ok(Self::Compact),
             _ => Err(format!(
-                "invalid statusline telemetry style '{raw}'; expected inherit, percent, ascii, blocks or compact"
+                "invalid statusline telemetry style '{raw}'; expected inherit, percent, blocks or compact"
             )),
         }
     }

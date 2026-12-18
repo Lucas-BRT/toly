@@ -34,8 +34,7 @@ struct Cli {
     /// otherwise full].
     #[arg(long)]
     motion: Option<Motion>,
-    /// Color mode: truecolor, 256, or none [default: from `NO_COLOR`,
-    /// `COLORTERM`, and `TERM`].
+    /// Color mode: truecolor or none [default: from `NO_COLOR` and `TERM`].
     #[arg(long)]
     color: Option<ColorMode>,
     /// Show states in words, without the mascot.
@@ -71,7 +70,6 @@ impl Cli {
 fn title(mascot: Mascot) -> String {
     let color = match mascot.color {
         ColorMode::TrueColor => "truecolor",
-        ColorMode::Ansi256 => "256",
         ColorMode::Monochrome => "none",
     };
     format!(

@@ -1,286 +1,194 @@
-//! What each key and each effect of a screen leads to.
+//! Centralized input routing and visit-stack transitions across screen adapters.
 
+mod accounts;
+mod doctor;
+#[allow(dead_code)]
+pub(in crate::tui::run) mod home;
+pub(in crate::tui::run) mod launch;
+mod menu;
+mod options;
+mod routing;
+mod sessions;
+mod settings;
+mod telemetry;
 #[cfg(test)]
 mod tests;
+mod welcome;
 
 use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
-use crate::run::agents::AgentTarget;
-use crate::run::routing::RunRequest;
-use crate::tui::accounts::AccountsEffect;
-use crate::tui::doctor::DoctorEffect;
-use crate::tui::home::{HomeEffect, OptionsStart};
-use crate::tui::launch::SummaryAction;
-use crate::tui::launch::view::SummaryFrame;
 use crate::tui::maintenance::MaintenanceStart;
-use crate::tui::options::{OptionsEffect, OptionsState};
-use crate::tui::routing::RoutingEffect;
-use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
+use crate::tui::run::screen::{
+    ActionHint, CaptureMode, InputOwner, Manage, Screen, Shown, Step, SubjectId, Visit,
+};
 use crate::tui::run::{Interface, sessions_cache_key};
-use crate::tui::sessions::SessionsEffect;
-use crate::tui::settings::{SettingsEffect, Tab as SettingsTab};
-use crate::tui::telemetry::TelemetryEffect;
+#[cfg(test)]
+use crate::tui::settings::SettingsEffect;
 use crate::tui::view::MainTab;
-use crate::tui::welcome::WelcomeEffect;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::Duration;
-use toly_core::{AccountConfig, ResumeMode, StatusLookup};
 
 impl Interface {
-    fn open_options(&mut self, start: OptionsStart, shown: Shown<'_>) {
-        let recommended = || shown.routes.first().map(|route| route.target.clone());
-        let (asked, account) = match start {
-            OptionsStart::Recommended => (recommended(), None),
-            OptionsStart::Agent(target) => (Some(target), None),
-            OptionsStart::Account(id) => {
-                let account = shown.data.accounts.iter().find(|a| a.id == id);
-                (account.map(|a| AgentTarget::Provider(a.provider)), Some(id))
-            }
-        };
-        match OptionsState::open(asked.as_ref(), shown.options_data()) {
-            Some(mut options) => {
-                if let Some(account) = account {
-                    options.choose_account(account);
-                }
-                self.options = Some(options);
-                self.screen = Screen::Options;
-            }
-            None => self.home.set_notice("No enabled account to run on yet."),
-        }
-    }
-
-    /// Launches what the options ask for, or says why they cannot.
-    fn launch_options(&mut self, preview: &Preview) -> Step {
-        let Some(options) = &mut self.options else {
-            return Step::Stay;
-        };
-        match preview.launchable() {
-            Ok(request) => Step::Launch(Box::new((options.asked(), request))),
-            Err(reason) => {
-                options.set_notice(reason);
-                self.screen = Screen::Options;
-                Step::Stay
-            }
-        }
-    }
-
-    fn on_options_key(&mut self, code: KeyCode, modifiers: KeyModifiers, shown: Shown<'_>) -> Step {
-        let (Some(options), Some(preview)) = (&mut self.options, shown.preview) else {
-            self.screen = Screen::Home;
-            return Step::Stay;
-        };
-        match options.handle_key(code, modifiers, shown.options_data()) {
-            OptionsEffect::None => Step::Stay,
-            OptionsEffect::Quit => Step::Quit,
-            OptionsEffect::Back => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
-            OptionsEffect::Launch => self.launch_options(preview),
-            OptionsEffect::Login(id) => Step::Login(id),
-        }
-    }
-
-    pub(in crate::tui::run) fn summary<'a>(
-        &'a self,
-        ended: &'a Ended,
-        shown: Shown<'a>,
-        elapsed: Duration,
-    ) -> SummaryFrame<'a> {
-        let account = ended.end.record.account();
-        SummaryFrame {
-            state: &ended.choice,
-            end: &ended.end,
-            theme: &self.theme,
-            mascot: self.mascot,
-            status: account.and_then(|id| shown.data.statuses.status_for(id)),
-            checking: shown
-                .probed
-                .zip(account)
-                .is_some_and(|(done, id)| !done.contains(id)),
-            now: shown.data.now,
-            elapsed,
-        }
-    }
-
-    fn on_summary_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Step {
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                Step::Quit
+    /// Classifies the active screen's input capture mode.
+    pub(in crate::tui::run) fn capture_mode(&self) -> CaptureMode {
+        if self.menu_origin.is_some() {
+            return if self.home.is_help() {
+                CaptureMode::Modal
             } else {
-                Step::Stay
+                CaptureMode::TextEdit
             };
         }
-        let Some(ended) = &mut self.ended else {
-            self.screen = Screen::Home;
-            return Step::Stay;
-        };
-        // As on the accounts screens, `q` goes back.
-        let code = if code == KeyCode::Char('q') {
-            KeyCode::Esc
-        } else {
-            code
-        };
-        match ended.choice.handle_key(code, &ended.end) {
-            None => Step::Stay,
-            Some(SummaryAction::Home) => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
-            Some(SummaryAction::RunAgain) => {
-                Step::Launch(Box::new((ended.end.asked.clone(), ended.request.clone())))
-            }
-            Some(SummaryAction::Accounts(account)) => {
-                self.accounts.open(account);
-                self.screen = Screen::Accounts;
-                Step::Stay
-            }
+        match self.screen {
+            Screen::Home => home::capture_mode(self),
+            Screen::Accounts => accounts::capture_mode(self),
+            Screen::Options => options::capture_mode(self),
+            Screen::Sessions => sessions::capture_mode(self),
+            Screen::Telemetry => telemetry::capture_mode(self),
+            Screen::Settings => settings::capture_mode(self),
+            Screen::Routing => routing::capture_mode(self),
+            Screen::Doctor => doctor::capture_mode(self),
+            Screen::Welcome => welcome::capture_mode(self),
+            Screen::Summary => launch::capture_mode(self),
         }
     }
 
-    /// What the event loop is asked for by the accounts screens.
-    fn on_accounts_effect(&mut self, effect: AccountsEffect, accounts: &[AccountConfig]) -> Step {
-        match effect {
-            AccountsEffect::None => Step::Stay,
-            AccountsEffect::Back => self.focus_tabs(),
-            AccountsEffect::Quit => Step::Quit,
-            AccountsEffect::Probe => {
-                self.accounts.show_progress();
-                Step::Probe
-            }
-            AccountsEffect::Login(account) => Step::Login(account),
-            AccountsEffect::Run(id) => run_on(id, accounts),
-            AccountsEffect::SetEnabled(account, enabled) => {
-                Step::Manage(Manage::SetEnabled(account, enabled))
-            }
-            AccountsEffect::Edit(change) => Step::Manage(Manage::Edit(change)),
-            AccountsEffect::MeasureProfile(account) => {
-                Step::Manage(Manage::MeasureProfile(account))
-            }
-            AccountsEffect::Remove(removal) => Step::Manage(Manage::Remove(removal)),
-            AccountsEffect::PreviewAdd(provider, id) => {
-                Step::Manage(Manage::PreviewAdd(provider, id))
-            }
-            AccountsEffect::ReadImport => Step::Manage(Manage::ReadImport),
-            AccountsEffect::Import(providers) => Step::Manage(Manage::Import(providers)),
-            AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
-            AccountsEffect::LoadTelemetry(account) => Step::LoadTelemetry(Some(account)),
-            AccountsEffect::OpenTelemetry(account) => {
-                self.tab_focus = false;
-                self.screen = Screen::Telemetry;
-                Step::LoadTelemetry(Some(account))
-            }
+    /// Returns ordered contextual action hints for the currently active screen.
+    #[allow(dead_code)]
+    pub(in crate::tui::run) fn action_hints(&self, shown: Shown<'_>) -> Vec<ActionHint> {
+        if self.screen == Screen::Home
+            && self.home.is_help()
+            && let Some(origin) = &self.menu_origin
+        {
+            return vec![
+                ActionHint::new(
+                    "Enter",
+                    origin
+                        .saved_home
+                        .selected_verb(shown.model)
+                        .unwrap_or("Open"),
+                ),
+                ActionHint::new("Up/Down", "Choose"),
+                ActionHint::new("/", "Menu"),
+                ActionHint::new("?", "Help"),
+                ActionHint::new("q", "Quit"),
+            ];
         }
-    }
-
-    /// What the event loop is asked for by the home.
-    fn on_home_effect(&mut self, effect: HomeEffect, shown: Shown<'_>) -> Step {
-        match effect {
-            HomeEffect::None => Step::Stay,
-            HomeEffect::FocusTabs => self.focus_tabs(),
-            HomeEffect::Quit => Step::Quit,
-            HomeEffect::Probe => Step::Probe,
-            HomeEffect::Add => {
-                self.screen = Screen::Accounts;
-                self.accounts.open(None);
-                let effect = self.accounts.start_add();
-                self.on_accounts_effect(effect, shown.data.accounts)
-            }
-            HomeEffect::Maintenance(start) => self.open_maintenance_in_settings(start),
-            HomeEffect::Doctor => {
-                self.screen = Screen::Doctor;
-                self.doctor.open();
-                Step::Manage(Manage::Check)
-            }
-            HomeEffect::Settings => {
-                self.screen = Screen::Settings;
-                self.settings.open();
-                Step::Manage(Manage::ReadPreferences)
-            }
-            HomeEffect::Routing => {
-                self.screen = Screen::Routing;
-                self.routing.open();
-                Step::Manage(Manage::ReadRouting)
-            }
-            HomeEffect::Import => {
-                self.screen = Screen::Accounts;
-                self.accounts.open(None);
-                let effect = self.accounts.start_import();
-                self.on_accounts_effect(effect, shown.data.accounts)
-            }
-            HomeEffect::Accounts(account) => {
-                self.accounts.open(account.clone());
-                self.screen = Screen::Accounts;
-                if account.is_some() {
-                    Step::LoadTelemetry(account)
-                } else {
-                    Step::Stay
-                }
-            }
-            HomeEffect::Telemetry(account) => {
-                self.tab_focus = false;
-                self.screen = Screen::Telemetry;
-                Step::LoadTelemetry(account)
-            }
-            HomeEffect::Run(target) => launch_of(&target),
-            HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
-            HomeEffect::Sessions(account) => {
-                let provider = account
-                    .as_ref()
-                    .and_then(|id| shown.data.accounts.iter().find(|a| &a.id == id))
-                    .map(|a| a.provider);
-                let filter = SessionFilter {
-                    provider,
-                    account,
-                    directory: Some(self.cwd.clone()),
-                    limit_per_account: DEFAULT_SESSION_LIMIT,
+        let mut hints = match self.screen {
+            Screen::Home => home::hints(self, shown),
+            Screen::Accounts => accounts::hints(self),
+            Screen::Options => options::hints(self),
+            Screen::Sessions => sessions::hints(self),
+            Screen::Telemetry => telemetry::hints(self),
+            Screen::Settings => settings::hints(self),
+            Screen::Routing => routing::hints(self),
+            Screen::Doctor => doctor::hints(self),
+            Screen::Welcome => welcome::hints(self),
+            Screen::Summary => launch::hints(self),
+        };
+        if self.screen == Screen::Home {
+            for hint in &mut hints {
+                *hint = match hint.key {
+                    "Tab" => ActionHint::new("→", "Accounts"),
+                    "Tab/Esc" => ActionHint::new("←/Esc", "Decision"),
+                    _ => *hint,
                 };
-                let key = sessions_cache_key(&filter);
-                let cached = self.sessions_cache.get(&key).cloned();
-                self.sessions
-                    .open_cached(self.cwd.clone(), filter, vec![], cached);
-                self.screen = Screen::Sessions;
-                Step::LoadSessions
             }
-            HomeEffect::ResumeLast(id) => {
-                let mut request = RunRequest::on_account(id.clone());
-                request.resume = Some(ResumeMode::Last);
-                let asked = shown
-                    .data
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == id)
-                    .map_or_else(|| id.to_string(), |a| format!("{} ({id})", a.provider));
-                Step::Launch(Box::new((asked, request)))
-            }
-            HomeEffect::Options(start) => {
-                self.open_options(start, shown);
-                Step::Stay
-            }
-            HomeEffect::Login(account) => Step::Login(account),
+        }
+        hints
+    }
+
+    /// Returns local key binding descriptions for the active screen.
+    pub(in crate::tui::run) const fn local_bindings(&self) -> &'static [ActionHint] {
+        match self.screen {
+            Screen::Home => home::bindings(),
+            Screen::Accounts => accounts::bindings(),
+            Screen::Options => options::bindings(),
+            Screen::Sessions => sessions::bindings(),
+            Screen::Telemetry => telemetry::bindings(),
+            Screen::Settings => settings::bindings(),
+            Screen::Routing => routing::bindings(),
+            Screen::Doctor => doctor::bindings(),
+            Screen::Welcome => welcome::bindings(),
+            Screen::Summary => launch::bindings(),
         }
     }
 
-    fn open_maintenance_in_settings(&mut self, start: MaintenanceStart) -> Step {
-        self.tab_focus = false;
-        self.screen = Screen::Settings;
-        match start {
-            MaintenanceStart::Setup => self.settings.open_tab(SettingsTab::Background),
-            MaintenanceStart::Menu => self.settings.open_tab(SettingsTab::Updates),
+    /// Bindings available at the saved origin, including shortcuts omitted from its footer.
+    pub(in crate::tui::run) fn help_bindings(&self, shown: Shown<'_>) -> Vec<ActionHint> {
+        let mut hints = self.action_hints(shown);
+        for hint in self.local_bindings() {
+            let available = match self.screen {
+                Screen::Home => match hint.key {
+                    "a" | "i" | "r" | "o" => true,
+                    "c" => self.menu_origin.as_ref().is_some_and(|origin| {
+                        origin.saved_home.launch_focus() == crate::tui::home::LaunchFocus::Decision
+                            && shown.model.displayed_account().is_some()
+                    }),
+                    "l" => self.menu_origin.as_ref().is_some_and(|origin| {
+                        origin.saved_home.launch_focus() == crate::tui::home::LaunchFocus::Decision
+                            && shown.model.login_problem_account().is_some()
+                    }),
+                    _ => false,
+                },
+                Screen::Sessions => true,
+                Screen::Telemetry => self.telemetry.in_overview(),
+                Screen::Accounts if self.accounts.in_detail() => {
+                    matches!(hint.key, "l" | "r" | "Space" | "o" | "e" | "x" | "T")
+                }
+                Screen::Accounts => {
+                    matches!(hint.key, "f" | "a" | "i" | "r")
+                        || (matches!(hint.key, "l" | "Space")
+                            && accounts::selected_subject(self, shown.data).is_some())
+                }
+                _ => false,
+            };
+            if available && !hints.iter().any(|item| item.key == hint.key) {
+                hints.push(*hint);
+            }
         }
-        Step::Manage(Manage::ReadPreferences)
+        if self.screen != Screen::Options || !options::capture_mode(self).blocks_jumps() {
+            hints.push(ActionHint::new("1-6", "Jump to a destination"));
+        }
+        hints.push(ActionHint::new("Ctrl-C", "Quit"));
+        hints
     }
 
-    /// Leaves the open screen for the home.
-    fn go_home(&mut self) -> Step {
-        self.tab_focus = false;
-        self.screen = Screen::Home;
+    /// Pushes a destination visit onto the focus stack and enters its screen.
+    pub(in crate::tui::run) fn push_visit(
+        &mut self,
+        origin_subject: Option<SubjectId>,
+        screen: Screen,
+        subject: Option<SubjectId>,
+    ) {
+        if self.menu_origin.is_none() {
+            self.visits.sync_screen(self.screen);
+        }
+        self.visits
+            .push(origin_subject, Visit::new(screen, subject));
+        self.screen = screen;
+    }
+
+    /// Pops one visit off the focus stack, or stays put when already at root.
+    pub(in crate::tui::run) fn pop_visit(&mut self) -> Step {
+        if self.menu_origin.is_none() {
+            self.visits.sync_screen(self.screen);
+        }
+        if let Some(parent) = self.visits.pop() {
+            self.screen = parent.screen;
+        }
         Step::Stay
     }
 
-    /// Moves focus up to Level 1 (the top tab bar) without leaving the current screen.
-    fn focus_tabs(&mut self) -> Step {
-        self.tab_focus = true;
-        Step::Stay
+    /// Opens Settings directly on a maintenance category (`Setup` or `Updates`).
+    pub(in crate::tui::run) fn open_maintenance_in_settings(
+        &mut self,
+        start: MaintenanceStart,
+    ) -> Step {
+        settings::open_maintenance(self, start)
+    }
+
+    #[cfg(test)]
+    pub(in crate::tui::run::keys) fn on_settings_effect(&mut self, effect: SettingsEffect) -> Step {
+        settings::on_effect(self, effect)
     }
 
     /// Active or parent top-level tab for the current screen.
@@ -295,111 +203,26 @@ impl Interface {
         }
     }
 
-    fn on_home_key(
-        &mut self,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-        shown: Shown<'_>,
-        elapsed: Duration,
-    ) -> Step {
-        let animate = self.mascot.motion.animates();
-        let effect = self
-            .home
-            .handle_key(code, modifiers, shown.model, elapsed, animate);
-        self.on_home_effect(effect, shown)
+    /// Whether the active screen currently owns `/` locally instead of opening Menu.
+    const fn adapter_owns_slash(&self) -> bool {
+        matches!(self.screen, Screen::Sessions if sessions::OWNS_SLASH)
     }
 
-    /// What the event loop is asked for by the routing screen.
-    fn on_routing_effect(&mut self, effect: RoutingEffect) -> Step {
-        match effect {
-            RoutingEffect::None => Step::Stay,
-            RoutingEffect::Back => self.go_home(),
-            RoutingEffect::Quit => Step::Quit,
-            RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
+    /// Jumps directly to one of the six top-level destinations with Launch (`Home`) as parent.
+    fn jump_to_tab(&mut self, tab: MainTab) -> Step {
+        self.options = None;
+        self.options_baseline = None;
+        self.menu_origin = None;
+        if self.screen == Screen::Telemetry || tab == MainTab::Usage {
+            telemetry::reset_to_overview(self);
         }
-    }
-
-    /// What the event loop is asked for by the settings.
-    fn on_settings_effect(&mut self, effect: SettingsEffect) -> Step {
-        match effect {
-            SettingsEffect::None => Step::Stay,
-            SettingsEffect::Back => self.focus_tabs(),
-            SettingsEffect::Quit => Step::Quit,
-            SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
-            SettingsEffect::CalibrateAutocompact(preset) => {
-                Step::Manage(Manage::CalibrateAutocompact(preset))
-            }
-            SettingsEffect::OpenTelemetry => {
-                self.tab_focus = false;
-                self.screen = Screen::Telemetry;
-                Step::LoadTelemetry(None)
-            }
-            SettingsEffect::OpenRouting => {
-                self.tab_focus = false;
-                self.screen = Screen::Routing;
-                self.routing.open();
-                Step::Manage(Manage::ReadRouting)
-            }
-            SettingsEffect::CheckRelease => Step::Manage(Manage::SearchRelease),
-            SettingsEffect::UpdateToly(tag) => Step::Update(tag),
-            SettingsEffect::UpdateProviders => Step::UpdateProviders(None),
-            SettingsEffect::ApplySetup(op) => Step::Manage(Manage::ApplySetup(op)),
-            SettingsEffect::Tool(change) => Step::Manage(Manage::Tool(change)),
-        }
-    }
-
-    /// What the event loop is asked for by the doctor.
-    fn on_doctor_effect(&mut self, effect: DoctorEffect) -> Step {
-        match effect {
-            DoctorEffect::None => Step::Stay,
-            DoctorEffect::Back => self.focus_tabs(),
-            DoctorEffect::Quit => Step::Quit,
-            DoctorEffect::Check => Step::Manage(Manage::Check),
-        }
-    }
-
-    /// What the event loop is asked for by the setup.
-    fn on_welcome_effect(&mut self, effect: WelcomeEffect) -> Step {
-        match effect {
-            WelcomeEffect::None => Step::Stay,
-            WelcomeEffect::Quit => Step::Quit,
-            WelcomeEffect::Login(id) => {
-                self.screen = Screen::Home;
-                Step::Login(id)
-            }
-            effect => Step::Manage(Manage::Welcome(effect)),
-        }
-    }
-
-    /// Whether global `1`-`6` tab keys should switch screens right now.
-    fn accepts_tab_digits(&self) -> bool {
-        match self.screen {
-            Screen::Welcome => false,
-            Screen::Home => !self.home.captures_digits(),
-            Screen::Accounts => !self.accounts.captures_digits(),
-            Screen::Sessions => !self.sessions.captures_digits(),
-            Screen::Telemetry => !self.telemetry.captures_digits(),
-            Screen::Settings => !self.settings.captures_digits(),
-            Screen::Doctor => !self.doctor.captures_digits(),
-            Screen::Routing => !self.routing.captures_digits(),
-            Screen::Options => !self
-                .options
-                .as_ref()
-                .is_some_and(OptionsState::captures_digits),
-            Screen::Summary => true,
-        }
-    }
-
-    /// Switches directly to one of the six top-level tabs.
-    fn open_tab(&mut self, tab: MainTab, keep_tab_focus: bool) -> Step {
-        self.tab_focus = keep_tab_focus;
         match tab {
-            MainTab::Home => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
+            MainTab::Home => home::enter_root(self),
             MainTab::Accounts => {
+                self.accounts_selected = None;
                 self.accounts.open(None);
+                self.visits
+                    .jump_from_root(Visit::new(Screen::Accounts, None));
                 self.screen = Screen::Accounts;
                 Step::Stay
             }
@@ -414,72 +237,38 @@ impl Interface {
                 let cached = self.sessions_cache.get(&key).cloned();
                 self.sessions
                     .open_cached(self.cwd.clone(), filter, vec![], cached);
+                self.visits
+                    .jump_from_root(Visit::new(Screen::Sessions, None));
                 self.screen = Screen::Sessions;
                 Step::LoadSessions
             }
             MainTab::Usage => {
+                self.visits
+                    .jump_from_root(Visit::new(Screen::Telemetry, None));
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(None)
             }
             MainTab::Settings => {
                 self.settings.open();
+                self.visits
+                    .jump_from_root(Visit::new(Screen::Settings, None));
                 self.screen = Screen::Settings;
                 Step::Manage(Manage::ReadPreferences)
             }
             MainTab::Doctor => {
                 self.doctor.open();
+                self.visits.jump_from_root(Visit::new(Screen::Doctor, None));
                 self.screen = Screen::Doctor;
                 Step::Manage(Manage::Check)
             }
         }
     }
 
-    /// Handles a key while Level 1 (the top tab bar) has focus.
-    fn on_tab_bar_key(
-        &mut self,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-        shown: Shown<'_>,
-        elapsed: Duration,
-    ) -> Step {
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                Step::Quit
-            } else {
-                Step::Stay
-            };
-        }
-        match code {
-            KeyCode::Char('q') => Step::Quit,
-            KeyCode::Right | KeyCode::Char('l') => {
-                self.open_tab(self.active_tab().step(true), true)
-            }
-            KeyCode::Left | KeyCode::Char('h') => {
-                self.open_tab(self.active_tab().step(false), true)
-            }
-            // Space activates the tab like Enter: passed on, it would toggle the first
-            // account in Accounts while the focus still looks like the tab bar's.
-            KeyCode::Down | KeyCode::Char('j' | ' ') | KeyCode::Enter | KeyCode::Tab => {
-                self.tab_focus = false;
-                Step::Stay
-            }
-            KeyCode::Char('/') => {
-                self.tab_focus = false;
-                self.screen = Screen::Home;
-                self.home.open_palette();
-                Step::Stay
-            }
-            KeyCode::Char('k') => Step::Stay,
-            // Help and screen shortcuts such as `o` or `r` keep working from the tab bar.
-            KeyCode::Char(_) => {
-                self.tab_focus = false;
-                self.dispatch_screen_key(code, modifiers, shown, elapsed)
-            }
-            _ => Step::Stay,
-        }
-    }
-
-    /// Gives one key to the open screen.
+    /// Routes one key through the centralized ownership order:
+    /// 1. Terminal owner (`Ctrl-C`; small-terminal gate lives in the event loop).
+    /// 2. Modal / `TextEdit` (literal `q`, digits, `/`, `?`) and dirty-draft jump blocks.
+    /// 3. Browse globals (`1`-`6` direct jumps, `/` Menu, `q` quit).
+    /// 4. Local screen actions via the single active destination adapter.
     pub(in crate::tui::run) fn on_key(
         &mut self,
         code: KeyCode,
@@ -487,32 +276,94 @@ impl Interface {
         shown: Shown<'_>,
         elapsed: Duration,
     ) -> Step {
-        if modifiers.is_empty()
-            && let KeyCode::Char(ch) = code
-            && let Some(tab) = MainTab::from_digit(ch)
-            && (self.tab_focus || self.accepts_tab_digits())
-        {
-            return self.open_tab(tab, true);
-        }
-        if self.tab_focus && self.screen != Screen::Welcome {
-            return self.on_tab_bar_key(code, modifiers, shown, elapsed);
-        }
-        // Global `/` opens the command palette from any screen that does not own `/` itself.
-        if modifiers.is_empty()
-            && code == KeyCode::Char('/')
-            && !matches!(
-                self.screen,
-                Screen::Welcome | Screen::Home | Screen::Sessions
-            )
-            && self.accepts_tab_digits()
-        {
-            self.screen = Screen::Home;
-            self.home.open_palette();
+        if self.input_owner == InputOwner::Child {
             return Step::Stay;
         }
+
+        if self.menu_origin.is_some() {
+            return menu::handle_key(self, code, modifiers, shown, elapsed);
+        }
+
+        if self.menu_origin.is_none() {
+            self.visits.sync_screen(self.screen);
+        }
+
+        if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
+            return Step::Quit;
+        }
+
+        let mode = self.capture_mode();
+        if mode.captures_browse_globals() {
+            return self.dispatch_screen_key(code, modifiers, shown, elapsed);
+        }
+
+        if mode.blocks_jumps() {
+            if modifiers.is_empty() && code == KeyCode::Char('?') {
+                menu::open(self, shown, true);
+                return Step::Stay;
+            }
+            if modifiers.is_empty()
+                && (matches!(code, KeyCode::Char('q' | '/'))
+                    || matches!(code, KeyCode::Char(ch) if MainTab::from_digit(ch).is_some()))
+            {
+                if let Some(options) = &mut self.options
+                    && self.screen == Screen::Options
+                {
+                    options.set_notice("Unsaved draft: press Esc to discard or Enter to edit.");
+                }
+                return Step::Stay;
+            }
+            return self.dispatch_screen_key(code, modifiers, shown, elapsed);
+        }
+
+        if modifiers.is_empty() {
+            if self.screen == Screen::Home && !self.home.is_typing() && !self.home.is_help() {
+                let horizontal = match code {
+                    KeyCode::Right if !self.home.account_list_focused() => Some(KeyCode::Tab),
+                    KeyCode::Left if self.home.account_list_focused() => Some(KeyCode::BackTab),
+                    _ => None,
+                };
+                if let Some(key) = horizontal {
+                    return self.dispatch_screen_key(key, modifiers, shown, elapsed);
+                }
+            }
+            if matches!(code, KeyCode::Tab | KeyCode::BackTab) && !self.tab_cycles_sections(shown) {
+                let linear = if code == KeyCode::Tab {
+                    KeyCode::Down
+                } else {
+                    KeyCode::Up
+                };
+                return self.dispatch_screen_key(linear, modifiers, shown, elapsed);
+            }
+            if let KeyCode::Char(ch) = code
+                && let Some(tab) = MainTab::from_digit(ch)
+            {
+                return self.jump_to_tab(tab);
+            }
+            if code == KeyCode::Char('/') && !self.adapter_owns_slash() {
+                menu::open(self, shown, false);
+                return Step::Stay;
+            }
+            if code == KeyCode::Char('?') {
+                menu::open(self, shown, true);
+                return Step::Stay;
+            }
+            if code == KeyCode::Char('q') {
+                return Step::Quit;
+            }
+        }
+
         self.dispatch_screen_key(code, modifiers, shown, elapsed)
     }
 
+    /// Lets an adapter opt into Tab for section cycling; other screens use linear row order.
+    fn tab_cycles_sections(&self, shown: Shown<'_>) -> bool {
+        self.action_hints(shown).iter().any(|hint| {
+            hint.key.starts_with("Tab") && hint.label.to_ascii_lowercase().contains("section")
+        })
+    }
+
+    /// Hands an unconsumed key to the single active screen adapter.
     fn dispatch_screen_key(
         &mut self,
         code: KeyCode,
@@ -521,42 +372,16 @@ impl Interface {
         elapsed: Duration,
     ) -> Step {
         match self.screen {
-            Screen::Home => self.on_home_key(code, modifiers, shown, elapsed),
-            Screen::Accounts => {
-                let effect = self.accounts.handle_key(code, modifiers, shown.data);
-                self.on_accounts_effect(effect, shown.data.accounts)
-            }
-            Screen::Options => self.on_options_key(code, modifiers, shown),
-            Screen::Routing => {
-                let effect = self.routing.handle_key(code, modifiers);
-                self.on_routing_effect(effect)
-            }
-            Screen::Settings => {
-                let effect = self.settings.handle_key(code, modifiers);
-                self.on_settings_effect(effect)
-            }
-            Screen::Doctor => {
-                let effect = self.doctor.handle_key(code, modifiers);
-                self.on_doctor_effect(effect)
-            }
-            Screen::Sessions => match self.sessions.handle_key(code, modifiers) {
-                SessionsEffect::None => Step::Stay,
-                SessionsEffect::Back => self.focus_tabs(),
-                SessionsEffect::Quit => Step::Quit,
-                SessionsEffect::Reload => Step::LoadSessions,
-                SessionsEffect::Launch(launch) => Step::Launch(launch),
-            },
-            Screen::Telemetry => match self.telemetry.handle_key(code, modifiers) {
-                TelemetryEffect::None => Step::Stay,
-                TelemetryEffect::Back => self.focus_tabs(),
-                TelemetryEffect::Quit => Step::Quit,
-                TelemetryEffect::Refresh => Step::LoadTelemetry(None),
-            },
-            Screen::Welcome => {
-                let effect = self.welcome.handle_key(code, modifiers);
-                self.on_welcome_effect(effect)
-            }
-            Screen::Summary => self.on_summary_key(code, modifiers),
+            Screen::Home => home::handle_key(self, code, modifiers, shown, elapsed),
+            Screen::Accounts => accounts::handle_key(self, code, modifiers, shown),
+            Screen::Options => options::handle_key(self, code, modifiers, shown),
+            Screen::Routing => routing::handle_key(self, code, modifiers),
+            Screen::Settings => settings::handle_key(self, code, modifiers),
+            Screen::Doctor => doctor::handle_key(self, code, modifiers),
+            Screen::Sessions => sessions::handle_key(self, code, modifiers),
+            Screen::Telemetry => telemetry::handle_key(self, code, modifiers),
+            Screen::Welcome => welcome::handle_key(self, code, modifiers),
+            Screen::Summary => launch::handle_key(self, code, modifiers),
         }
     }
 }

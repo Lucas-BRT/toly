@@ -117,10 +117,20 @@ pub(crate) fn discover_update_targets(
     app: &App,
     provider_filter: Option<ProviderKind>,
 ) -> Vec<ProviderUpdateTarget> {
+    discover_update_targets_for(&app.paths.home_dir, &app.config.accounts, provider_filter)
+}
+
+/// Discovers installed provider CLI binaries from owned home path and account configs.
+#[must_use]
+pub(crate) fn discover_update_targets_for(
+    home_dir: &std::path::Path,
+    accounts: &[toly_core::AccountConfig],
+    provider_filter: Option<ProviderKind>,
+) -> Vec<ProviderUpdateTarget> {
     let mut targets = Vec::new();
     let mut seen_binaries = BTreeSet::new();
 
-    for agent in HostDiscovery.discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref()) {
+    for agent in HostDiscovery.discover_all(home_dir, env::var_os("PATH").as_deref()) {
         if provider_filter.is_none_or(|p| agent.provider == p)
             && seen_binaries.insert(agent.binary_path.clone())
         {
@@ -132,11 +142,11 @@ pub(crate) fn discover_update_targets(
             });
         }
     }
-    for account in &app.config.accounts {
+    for account in accounts {
         if account.binary_override.is_some()
             && provider_filter.is_none_or(|p| account.provider == p)
         {
-            let bin = account_executable(account, &app.paths.home_dir);
+            let bin = account_executable(account, home_dir);
             if bin.is_file() && seen_binaries.insert(bin.clone()) {
                 let adapter = AdapterRegistry.adapter_for(account.provider);
                 targets.push(ProviderUpdateTarget {

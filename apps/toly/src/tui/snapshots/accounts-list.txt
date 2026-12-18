@@ -1,24 +1,24 @@
-╭ Accounts ──────────────────────────────────────────────────────── 2 accounts ╮
-│ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│ 1 ready | 0 partial | 0 not measured | 1 unavailable | 0 failed              │
-│   ACCOUNT         STATE         5H LEFT  RESETS  WEEK LEFT RESETS  CHECKED   │
-│ > codex-home      cooling down  -                -                 -         │
-│   claude-work     ready         47%              -                 0m ago    │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│ sort ‹ state ›   show ‹ all ›   provider ‹ all ›                             │
-│                                                                              │
-│ codex-home, codex, priority 50, "Home", 0 active sessions                    │
-│ default:unknown(1h30m)                                                       │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ enter details  a add  i import  l login  r probe  ? help  esc tabs           │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+    Account           Agent       State            Window      Quota left
+
+  ▸ codex-home        Codex       ◷ Cooldown       —                   Unknown
+    Checked never    Next reset 13:30
+
+
+    claude-work       Claude Code ● Ready          5h          ━━━━─────   47%
+    Checked 0m ago    Next reset Unknown
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Details  f Filters  a Add  Esc Back  / Menu  ? Help

@@ -7,9 +7,74 @@ use toly_store::ThemeSetting;
 
 /// Variable in which some terminals report their colours as `foreground;background`.
 const COLORFGBG_VAR: &str = "COLORFGBG";
+/// Variable that disables all colour output when set to a non-empty value.
+const NO_COLOR_VAR: &str = "NO_COLOR";
+/// Variable advertising terminal capabilities.
+const TERM_VAR: &str = "TERM";
+/// `TERM` value for dumb terminals without colour support.
+const DUMB_TERM: &str = "dumb";
 
 /// `COLORFGBG` background indexes that stand for a light background.
 const LIGHT_BACKGROUNDS: [&str; 2] = ["7", "15"];
+
+/// Terminal colour depth supported by the current session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColorCapability {
+    TrueColor,
+    Monochrome,
+}
+
+impl ColorCapability {
+    /// Detects colour capability from environment variables.
+    ///
+    /// Non-empty `NO_COLOR` or `TERM=dumb` forces [`Self::Monochrome`];
+    /// otherwise [`Self::TrueColor`] is assumed.
+    pub(super) fn detect(env: impl Fn(&str) -> Option<OsString>) -> Self {
+        if env(NO_COLOR_VAR).is_some_and(|value| !value.is_empty()) {
+            return Self::Monochrome;
+        }
+        let dumb = env(TERM_VAR)
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|name| name.eq_ignore_ascii_case(DUMB_TERM));
+        if dumb {
+            Self::Monochrome
+        } else {
+            Self::TrueColor
+        }
+    }
+
+    #[allow(dead_code)]
+    const fn from_mascot_mode(mode: ColorMode) -> Self {
+        match mode {
+            ColorMode::TrueColor => Self::TrueColor,
+            ColorMode::Monochrome => Self::Monochrome,
+        }
+    }
+
+    /// Maps this capability to the mascot crate's `ColorMode`.
+    pub(super) const fn mascot_mode(self) -> ColorMode {
+        match self {
+            Self::TrueColor => ColorMode::TrueColor,
+            Self::Monochrome => ColorMode::Monochrome,
+        }
+    }
+}
+
+/// Semantic UI roles mapped uniformly across `TrueColor` and `NO_COLOR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum ThemeRole {
+    Paper,
+    Ink,
+    Supporting,
+    Boundary,
+    Action,
+    Heading,
+    Healthy,
+    Attention,
+    Failure,
+    Selection,
+}
 
 /// The colours of one theme, by role.
 #[derive(Debug, Clone, Copy)]
@@ -65,29 +130,59 @@ enum Surface {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Theme {
     palette: Palette,
-    mode: ColorMode,
+    capability: ColorCapability,
     surface: Surface,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::native(Palette::DARK, ColorMode::TrueColor)
+        Self::native(Palette::DARK, ColorCapability::TrueColor)
     }
 }
 
 impl Theme {
+    #[allow(dead_code)]
     pub(super) const fn new(palette: Palette, mode: ColorMode) -> Self {
         Self {
             palette,
-            mode,
+            capability: ColorCapability::from_mascot_mode(mode),
             surface: Surface::Filled,
         }
     }
 
-    const fn native(palette: Palette, mode: ColorMode) -> Self {
+    /// Constructs a theme for an explicit [`ColorCapability`] and light/dark preference.
+    #[allow(dead_code)]
+    pub(super) const fn with_capability(
+        setting: ThemeSetting,
+        capability: ColorCapability,
+        light_background: bool,
+    ) -> Self {
+        match setting {
+            ThemeSetting::Light => Self {
+                palette: Palette::LIGHT,
+                capability,
+                surface: Surface::Filled,
+            },
+            ThemeSetting::Dark => Self {
+                palette: Palette::DARK,
+                capability,
+                surface: Surface::Filled,
+            },
+            ThemeSetting::Auto => Self::native(
+                if light_background {
+                    Palette::LIGHT
+                } else {
+                    Palette::DARK
+                },
+                capability,
+            ),
+        }
+    }
+
+    const fn native(palette: Palette, capability: ColorCapability) -> Self {
         Self {
             palette,
-            mode,
+            capability,
             surface: Surface::Native,
         }
     }
@@ -96,26 +191,25 @@ impl Theme {
     ///
     /// `ThemeSetting::Auto` leaves the terminal's native background and foreground untouched
     /// while adapting semantic accents to `COLORFGBG`. Explicit `Dark` and `Light` paint the
-    /// full Mata palettes.
+    /// full Mata palettes. `NO_COLOR` overrides every setting and degrades to monochrome.
     pub(super) fn resolve(setting: ThemeSetting, env: impl Fn(&str) -> Option<OsString>) -> Self {
-        let mode = ColorMode::detect(&env);
-        match setting {
-            ThemeSetting::Light => Self::new(Palette::LIGHT, mode),
-            ThemeSetting::Dark => Self::new(Palette::DARK, mode),
-            ThemeSetting::Auto => {
-                let light = env(COLORFGBG_VAR)
-                    .and_then(|value| value.into_string().ok())
-                    .and_then(|value| value.rsplit(';').next().map(str::to_owned))
-                    .is_some_and(|background| LIGHT_BACKGROUNDS.contains(&background.as_str()));
-                let palette = if light { Palette::LIGHT } else { Palette::DARK };
-                Self::native(palette, mode)
-            }
-        }
+        let capability = ColorCapability::detect(&env);
+        let light = env(COLORFGBG_VAR)
+            .and_then(|value| value.into_string().ok())
+            .and_then(|value| value.rsplit(';').next().map(str::to_owned))
+            .is_some_and(|background| LIGHT_BACKGROUNDS.contains(&background.as_str()));
+        Self::with_capability(setting, capability, light)
     }
 
-    /// How much colour the terminal gets.
+    /// How much colour the mascot gets.
     pub(super) const fn color_mode(&self) -> ColorMode {
-        self.mode
+        self.capability.mascot_mode()
+    }
+
+    /// The resolved terminal colour capability.
+    #[allow(dead_code)]
+    pub(super) const fn capability(&self) -> ColorCapability {
+        self.capability
     }
 
     /// Whether the theme keeps the terminal's own surface instead of filling a background.
@@ -124,11 +218,33 @@ impl Theme {
         matches!(self.surface, Surface::Native)
     }
 
-    /// A style with `color` as foreground, or a plain one without colour.
-    fn foreground(&self, color: Rgb) -> Style {
-        self.mode
-            .paint(color)
-            .map_or_else(Style::default, |color| Style::default().fg(color))
+    const fn to_rgb_color(rgb: Rgb) -> Color {
+        Color::Rgb(rgb.red(), rgb.green(), rgb.blue())
+    }
+
+    /// Resolves a semantic [`ThemeRole`] to a ratatui [`Style`].
+    #[allow(dead_code)]
+    pub(super) fn role(&self, role: ThemeRole) -> Style {
+        match role {
+            ThemeRole::Paper => self.base(),
+            ThemeRole::Ink => self.ink(),
+            ThemeRole::Supporting => self.muted(),
+            ThemeRole::Boundary => self.line(),
+            ThemeRole::Action => self.accent(),
+            ThemeRole::Heading => self.heading(),
+            ThemeRole::Healthy => self.leaf(),
+            ThemeRole::Attention => self.warn(),
+            ThemeRole::Failure => self.danger(),
+            ThemeRole::Selection => self.selected(),
+        }
+    }
+
+    /// Style for a foreground role across capabilities.
+    fn role_fg(&self, rgb: Rgb) -> Style {
+        match self.capability {
+            ColorCapability::TrueColor => Style::default().fg(Self::to_rgb_color(rgb)),
+            ColorCapability::Monochrome => Style::default(),
+        }
     }
 
     /// The style of the whole screen.
@@ -136,56 +252,55 @@ impl Theme {
         if matches!(self.surface, Surface::Native) {
             return Style::default();
         }
-        self.mode
-            .paint(self.palette.background)
-            .map_or_else(Style::default, |color| {
-                self.foreground(self.palette.ink).bg(color)
-            })
+        match self.capability {
+            ColorCapability::TrueColor => Style::default()
+                .fg(Self::to_rgb_color(self.palette.ink))
+                .bg(Self::to_rgb_color(self.palette.background)),
+            ColorCapability::Monochrome => Style::default(),
+        }
     }
 
     pub(super) fn ink(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
             return Style::default();
         }
-        self.foreground(self.palette.ink)
+        self.role_fg(self.palette.ink)
     }
 
     pub(super) fn muted(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
-            return if self.mode == ColorMode::Monochrome {
-                Style::default()
-            } else {
-                Style::default().add_modifier(Modifier::DIM)
+            return match self.capability {
+                ColorCapability::Monochrome => Style::default(),
+                ColorCapability::TrueColor => Style::default().add_modifier(Modifier::DIM),
             };
         }
-        self.foreground(self.palette.muted)
+        self.role_fg(self.palette.muted)
     }
 
     pub(super) fn line(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
-            return if self.mode == ColorMode::Monochrome {
-                Style::default()
-            } else {
-                Style::default().add_modifier(Modifier::DIM)
+            return match self.capability {
+                ColorCapability::Monochrome => Style::default(),
+                ColorCapability::TrueColor => Style::default().add_modifier(Modifier::DIM),
             };
         }
-        self.foreground(self.palette.line)
+        self.role_fg(self.palette.line)
     }
 
     pub(super) fn accent(&self) -> Style {
-        self.foreground(self.palette.accent)
+        self.role_fg(self.palette.accent)
     }
 
     pub(super) fn leaf(&self) -> Style {
-        self.foreground(self.palette.leaf)
+        self.role_fg(self.palette.leaf)
     }
 
     pub(super) fn warn(&self) -> Style {
-        self.foreground(self.palette.warn)
+        self.role_fg(self.palette.warn)
     }
 
     pub(super) fn danger(&self) -> Style {
-        self.foreground(self.palette.danger)
+        self.role_fg(self.palette.danger)
     }
 
     /// Titles and key names.
@@ -193,18 +308,48 @@ impl Theme {
         self.accent().add_modifier(Modifier::BOLD)
     }
 
+    /// Supporting/secondary text.
+    #[allow(dead_code)]
+    pub(super) fn supporting(&self) -> Style {
+        self.muted()
+    }
+
+    /// Primary action accent.
+    #[allow(dead_code)]
+    pub(super) fn action(&self) -> Style {
+        self.accent()
+    }
+
+    /// Healthy state accent.
+    #[allow(dead_code)]
+    pub(super) fn healthy(&self) -> Style {
+        self.leaf()
+    }
+
+    /// Attention/warning state accent.
+    #[allow(dead_code)]
+    pub(super) fn attention(&self) -> Style {
+        self.warn()
+    }
+
+    /// Failure/error state accent.
+    #[allow(dead_code)]
+    pub(super) fn failure(&self) -> Style {
+        self.danger()
+    }
+
     /// The selected row. Native and monochrome modes use reverse video for guaranteed contrast.
     pub(super) fn selected(&self) -> Style {
         if matches!(self.surface, Surface::Native) {
             return Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
         }
-        self.mode
-            .paint(self.palette.selection)
-            .map_or_else(
-                || Style::default().add_modifier(Modifier::REVERSED),
-                |color: Color| Style::default().bg(color),
-            )
-            .add_modifier(Modifier::BOLD)
+        match self.capability {
+            ColorCapability::TrueColor => {
+                Style::default().bg(Self::to_rgb_color(self.palette.selection))
+            }
+            ColorCapability::Monochrome => Style::default().add_modifier(Modifier::REVERSED),
+        }
+        .add_modifier(Modifier::BOLD)
     }
 }
 
@@ -260,9 +405,10 @@ mod tests {
 
     #[test]
     fn the_theme_follows_the_setting_and_the_terminal() {
-        let env = |pairs: &'static [(&str, &str)]| {
+        let env = |pairs: &[(&'static str, &'static str)]| {
+            let owned: Vec<(&'static str, &'static str)> = pairs.to_vec();
             move |name: &str| {
-                pairs
+                owned
                     .iter()
                     .find(|(key, _)| *key == name)
                     .map(|(_, value)| OsString::from(value))
@@ -322,8 +468,63 @@ mod tests {
         assert_eq!(plain.muted(), Style::default());
         assert_eq!(plain.danger(), Style::default());
         assert!(plain.selected().add_modifier.contains(Modifier::REVERSED));
-        let indexed = resolve(ThemeSetting::Dark, &[("TERM", "xterm-256color")]);
-        assert!(matches!(indexed.accent().fg, Some(Color::Indexed(_))));
+
+        let dumb = resolve(ThemeSetting::Dark, &[("TERM", "dumb")]);
+        assert_eq!(dumb.color_mode(), ColorMode::Monochrome);
+        assert_eq!(dumb.base(), Style::default());
+
+        let default_truecolor = resolve(ThemeSetting::Dark, &[]);
+        assert_eq!(default_truecolor.capability(), ColorCapability::TrueColor);
+        assert_eq!(
+            default_truecolor.base().bg,
+            ColorMode::TrueColor.paint(dark)
+        );
+    }
+
+    #[test]
+    fn no_color_and_dumb_term_beat_explicit_theme() {
+        let env = |pairs: &[(&'static str, &'static str)]| {
+            let owned: Vec<(&'static str, &'static str)> = pairs.to_vec();
+            move |name: &str| {
+                owned
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+
+        for setting in [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light] {
+            for pairs in [
+                &[("NO_COLOR", "1"), ("COLORTERM", "truecolor")][..],
+                &[("TERM", "dumb"), ("COLORTERM", "truecolor")][..],
+            ] {
+                let mono = Theme::resolve(setting, env(pairs));
+                assert_eq!(mono.color_mode(), ColorMode::Monochrome);
+                for style in [
+                    mono.base(),
+                    mono.ink(),
+                    mono.muted(),
+                    mono.line(),
+                    mono.accent(),
+                    mono.leaf(),
+                    mono.warn(),
+                    mono.danger(),
+                    mono.heading(),
+                    mono.selected(),
+                ] {
+                    assert_eq!(style.fg, None, "monochrome must not emit fg: {style:?}");
+                    assert_eq!(style.bg, None, "monochrome must not emit bg: {style:?}");
+                }
+            }
+        }
+        assert_eq!(
+            Theme::new(Palette::DARK, ColorMode::TrueColor).capability(),
+            ColorCapability::TrueColor
+        );
+        assert_eq!(
+            Theme::new(Palette::DARK, ColorMode::Monochrome).capability(),
+            ColorCapability::Monochrome
+        );
     }
 
     proptest::proptest! {
@@ -334,17 +535,17 @@ mod tests {
             setting_idx in 0usize..3,
             light_fgbg in proptest::bool::ANY,
             no_color in proptest::bool::ANY,
-            truecolor in proptest::bool::ANY,
+            dumb_term in proptest::bool::ANY,
         ) {
             let setting = [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light][setting_idx];
             let theme = Theme::resolve(setting, |name| match name {
                 "NO_COLOR" if no_color => Some(OsString::from("1")),
-                "COLORTERM" if truecolor => Some(OsString::from("truecolor")),
+                "TERM" if dumb_term => Some(OsString::from("dumb")),
                 "COLORFGBG" if light_fgbg => Some(OsString::from("0;15")),
                 "COLORFGBG" => Some(OsString::from("15;0")),
                 _ => None,
             });
-            if no_color {
+            if no_color || dumb_term {
                 proptest::prop_assert_eq!(theme.color_mode(), ColorMode::Monochrome);
                 proptest::prop_assert_eq!(theme.base(), Style::default());
                 proptest::prop_assert!(theme.selected().add_modifier.contains(Modifier::REVERSED));

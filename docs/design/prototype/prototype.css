@@ -1,0 +1,142 @@
+:root {
+  color-scheme: dark;
+  font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+  background: #111510;
+  color: #e8e2cc;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 1.8ch;
+  flex-wrap: wrap;
+  padding: 0.8em 2ch;
+  border-bottom: 1px solid #3b4533;
+  font-size: 13px;
+  background: #171c16;
+}
+header strong {
+  margin-right: auto;
+}
+header span,
+label {
+  color: #9aa388;
+}
+label {
+  white-space: nowrap;
+}
+select {
+  font: inherit;
+  color: #e8e2cc;
+  background: #2a3324;
+  border: 1px solid #3b4533;
+  padding: 0.35em 0.4ch;
+  cursor: pointer;
+}
+input {
+  accent-color: #e0ac4a;
+  vertical-align: middle;
+}
+:focus-visible {
+  outline: 2px solid #e0ac4a;
+  outline-offset: 2px;
+}
+main {
+  overflow: auto;
+  display: grid;
+  justify-content: safe center;
+  align-content: start;
+  min-height: calc(100vh - 54px);
+  padding: 1.5em 0;
+}
+#terminal {
+  --bg: #171c16;
+  --ink: #e8e2cc;
+  --muted: #9aa388;
+  --line: #3b4533;
+  --accent: #e0ac4a;
+  --leaf: #8fb573;
+  --warn: #ef8f5f;
+  --danger: #f0716a;
+  --sel: #2a3324;
+  background: var(--bg);
+  color: var(--ink);
+  font-variant-ligatures: none;
+  font-kerning: none;
+  font-weight: 400;
+  font-size: 15px;
+  --row: 2ch;
+  line-height: var(--row);
+  white-space: pre;
+  user-select: none;
+  outline-offset: -1px;
+}
+#terminal.light {
+  --bg: #f4f1e4;
+  --ink: #232a1f;
+  --muted: #555e47;
+  --line: #c4c2a8;
+  --accent: #7a4f00;
+  --leaf: #356022;
+  --warn: #963a12;
+  --danger: #9c1f1f;
+  --sel: #e4ddc0;
+}
+#terminal.mono {
+  --bg: #171717;
+  --ink: #eee;
+  --muted: #bbb;
+  --line: #777;
+  --accent: #eee;
+  --leaf: #eee;
+  --warn: #eee;
+  --danger: #eee;
+  --sel: #383838;
+}
+#terminal:focus {
+  outline: none;
+}
+.row {
+  height: var(--row);
+  display: flex;
+}
+.row span {
+  flex: none;
+  overflow: hidden;
+  height: var(--row);
+  white-space: pre;
+}
+.muted {
+  color: var(--muted);
+}
+.line {
+  color: var(--line);
+}
+.accent {
+  color: var(--accent);
+}
+.leaf {
+  color: var(--leaf);
+}
+.warn {
+  color: var(--warn);
+}
+.danger {
+  color: var(--danger);
+}
+.strong {
+  font-weight: bold;
+}
+.selected {
+  background: var(--sel);
+}
+.primary {
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: bold;
+}

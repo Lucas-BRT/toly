@@ -1,0 +1,55 @@
+
+  claude-work   Claude Code   ● Ready
+
+  ▸ Quota    Sessions    Profile    Stats
+
+  Quota windows  ─────────────────────────────────────────────────────────────────────────────────────────────────────    Account actions  ───────────────────────────────────────────────────────────
+
+  Window                                                               Left                              Reset (local)    Run on claude-work
+                                                                                                                          Run with options
+  5h                                                                   ━━━━━━━━━━━━━━━━╸────── 72%               16:40    Probe quota
+                                                                                                                          Log in
+  Week                                                                 ━━━━━━━━╸────────────── 38%           Sun 17:00    Edit account
+                                                                                                                          Pause account
+  Checked 2m ago                                                                                                          Remove account
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Open  Tab Section  Esc Back  / Menu  ? Help                                                                                                                             ~/Projects/toly (main)

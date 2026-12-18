@@ -130,12 +130,12 @@ opencode = true
 | **General (`[statusline]`)** | | |
 | `enabled` | `false` | Turn on toly's status bar integration (also enabled by legacy `statusline_bridge = true`). |
 | `direction` | `"remaining"` | `remaining` (`left`) or `used` (`used`). Every quota style labels the direction explicitly. |
-| `style` | `"percent"` | `percent`, `ascii`, `blocks`, or `compact`. All styles include the `left`/`used` label and, when `show_reset` is on, `(resets in ...)`. |
+| `style` | `"percent"` | `percent`, `blocks`, or `compact`. Legacy `"ascii"` values load as `"blocks"`. All styles include the `left`/`used` label and, when `show_reset` is on, `(resets in ...)`. |
 | `color` | `"mascot"` | `mascot` (armadillo coat with low/critical overrides), `theme`, `fixed`, or `none`. |
 | `show_reset` | `false` | Append `(resets in <countdown>)` to quota windows with a known future reset time. |
 | `show_telemetry` | `false` | Show live session telemetry (`cache`, `context`, and in `full` detail `turns` and `cost`). |
 | `telemetry_detail` | `"compact"` | `compact` (`cache`, short `context`), `standard` (`cache`, `context` with window size), or `full` (`+ turns` and `cost`). Token breakdown and TTFT stay off until explicitly opted in. |
-| `telemetry_style` | `"inherit"` | Default style for telemetry metrics: `inherit` (follows `style`), `percent`, `ascii`, `blocks`, or `compact`. |
+| `telemetry_style` | `"inherit"` | Default style for telemetry metrics: `inherit` (follows `style`), `percent`, `blocks`, or `compact`. Legacy `"ascii"` values load as `"blocks"`. |
 | `show_compact_warning` (alias `show_compact_advice`) | `false` | Show plain compaction advice (`consider compacting` / `compact advised`) when conservative evidence supports compacting. Automatically active on all status bar providers when `autocompact` is `observe` or `adaptive` unless overridden via `[statusline.telemetry_metrics.compact_warning]`. Marginal, insufficient-history, and speculative-payback cases are suppressed by default. |
 | `show_compact_diagnostics` | `false` | Advanced opt-in: show cache state (`cache warm`/`cache cold`) on actionable advice and explain why compaction advice was suppressed (`compact skipped: ...`). |
 | `show_compact_savings` | `false` | Advanced opt-in: append qualified estimated savings (`est. ~$...` or `est. ~... eq`) to actionable compaction advice; never promises certain profit. |
@@ -145,11 +145,11 @@ opencode = true
 | **Per-metric toggles (`[statusline.telemetry_metrics.<metric>]`)** | | |
 | `hit` (`cache`), `ctx` (`context`), `tokens`, `cost`, `ttft`, `turns`, `compact_warning` (`compact_advice`) — `enabled` | omitted (`inherit`) | `true` forces the metric on, `false` forces it off, omitted inherits `show_telemetry` / `telemetry_detail` (or `show_compact_warning` and `autocompact` for `compact_warning`). `tokens` and `ttft` stay off unless explicitly enabled. |
 | **Per-metric styles (`[statusline.telemetry_metrics.<metric>]`)** | | |
-| `hit.style` (`cache`) | `"inherit"` | `percent`/`compact`: `cache 85%`; `ascii`: `cache [####-] 85%`; `blocks`: `cache ████░ 85%`. |
-| `ctx.style` (`context`) | `"inherit"` | `percent`/`compact`: `context 80k (40%)`; `ascii`: `context [##---] 80k (40%)`; `blocks`: `context ██░░░ 80k (40%)` (bars require a known window size; `standard`/`full` detail includes `/window`). |
-| `tokens.style` | `"inherit"` | `compact`: `tokens r:12k w:3k n:1k o:2k`; `percent`/`ascii`/`blocks`: `tokens read 12k write 3k new 1k out 2k`. |
-| `compact_warning.style` (`compact_advice`) | `"inherit"` | `percent`/`ascii`: `consider compacting` when actionable; `compact`: `compact advised` when actionable; `blocks`: `compact advised` when actionable, and while suppressed (with diagnostics off) shows progress toward the warm compaction trigger (`compact ███░░ 60%`). |
-| `cost.style`, `ttft.style`, `turns.style` | `"inherit"` | Accepted (`inherit`, `percent`, `ascii`, `blocks`, `compact`); currently rendered as plain text (`cost $0.123`, `ttft 420ms`, `5 turns`) in all styles. |
+| `hit.style` (`cache`) | `"inherit"` | `percent`/`compact`: `cache 85%`; `blocks`: `cache ████░ 85%`. |
+| `ctx.style` (`context`) | `"inherit"` | `percent`/`compact`: `context 80k (40%)`; `blocks`: `context ██░░░ 80k (40%)` (bars require a known window size; `standard`/`full` detail includes `/window`). |
+| `tokens.style` | `"inherit"` | `compact`: `tokens r:12k w:3k n:1k o:2k`; `percent`/`blocks`: `tokens read 12k write 3k new 1k out 2k`. |
+| `compact_warning.style` (`compact_advice`) | `"inherit"` | `percent`: `consider compacting` when actionable; `compact`: `compact advised` when actionable; `blocks`: `compact advised` when actionable, and while suppressed (with diagnostics off) shows progress toward the warm compaction trigger (`compact ███░░ 60%`). |
+| `cost.style`, `ttft.style`, `turns.style` | `"inherit"` | Accepted (`inherit`, `percent`, `blocks`, `compact`); currently rendered as plain text (`cost $0.123`, `ttft 420ms`, `5 turns`) in all styles. |
 
 For every per-metric `style`, `inherit` follows `telemetry_style`, which in turn falls back to `style` when set to `inherit`.
 

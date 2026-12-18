@@ -364,3 +364,71 @@ fn required_quota_passes_agy_the_model_of_the_measured_family() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn require_quota_dry_run_tty_reads_cached_quota_and_never_probes() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let fixture = QuotaFixture::new(2);
+    // Record initial quota without hitting --dry-run first.
+    let probe = fixture.env.run_cli(&["probe"]);
+    assert!(probe.status.success(), "{probe:?}");
+    let probes_before = fixture.lines("probes.log").len();
+
+    for (cols, rows) in [(80_u16, 24_u16), (120, 40), (200, 55)] {
+        let pair = match native_pty_system().openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }) {
+            Ok(pair) => pair,
+            Err(err) if err.to_string().contains("Permission denied") => return,
+            Err(err) => panic!("openpty failed: {err}"),
+        };
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_toly"));
+        cmd.args(["run", "codex", "--require-quota", "--dry-run"]);
+        cmd.cwd(fixture.env.dir.path());
+        cmd.env("PATH", "/usr/bin:/bin");
+        cmd.env("HOME", fixture.env.dir.path().join("home"));
+        cmd.env("XDG_CONFIG_HOME", fixture.env.dir.path().join("config"));
+        cmd.env("XDG_STATE_HOME", fixture.env.dir.path().join("state"));
+        cmd.env("XDG_DATA_HOME", fixture.env.dir.path().join("data"));
+        cmd.env("TOLY_NO_UPDATE_CHECK", "1");
+        cmd.env("NO_COLOR", "1");
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("LANG", "C.UTF-8");
+        for var in [
+            "TOLY_HOST_HOME",
+            "TOLY_HOST_CONFIG_FILE",
+            "TOLY_HOST_STATE_FILE",
+            "TOLY_HOST_TELEMETRY_FILE",
+            "TOLY_HOST_PROFILES_DIR",
+        ] {
+            cmd.env_remove(var);
+        }
+
+        let mut reader = pair.master.try_clone_reader().expect("pty reader");
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn toly");
+        drop(pair.slave);
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        let status = child.wait().expect("wait toly");
+        assert_eq!(status.exit_code(), 0, "cols={cols} rows={rows}");
+        let output = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+        assert!(!output.contains('\x1b'), "cols={cols}: {output}");
+        assert!(output.starts_with("codex on first\n"), "{output}");
+        assert!(output.contains("90%"), "{output}");
+        assert!(output.contains("dry-run never probes"), "{output}");
+    }
+
+    assert_eq!(fixture.lines("probes.log").len(), probes_before);
+}

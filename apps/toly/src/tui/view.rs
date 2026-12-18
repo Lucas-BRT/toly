@@ -1,5 +1,27 @@
 //! Pieces every screen draws with.
 
+#[cfg(test)]
+mod foundation_tests;
+#[cfg(test)]
+mod responsive_tests;
+mod shell;
+mod text;
+
+#[allow(unused_imports)]
+pub(super) use shell::{
+    BodyTracks, BudgetedHint, FooterBehavior, ResponsiveShellSpec, SIDE_INSET, ShellHints,
+    ShellLayout, ShellRegions, ShellStatus, SpanningBands, TRACK_GUTTER_WIDTH, TWO_TRACK_MIN_WIDTH,
+    TrackOrder, TrackPair, budget_footer_hints, render_clipped_lines, render_passive_track,
+    render_responsive_shell,
+};
+#[allow(unused_imports)]
+pub(super) use text::{
+    AccountTableCols, SELECTION_PREFIX, TABLE_AGE_MIN_WIDTH, TABLE_RESET_MIN_WIDTH,
+    THIN_METER_TRACK, UNSELECTED_PREFIX, action_line, action_prefix, clip_line_cells,
+    display_width, fit_cells, fit_path_cells, fit_right, group_gap, thin_meter_segments,
+    thin_meter_spans, wrap_cells, wrap_prose,
+};
+
 use super::theme::Theme;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
@@ -19,14 +41,8 @@ pub(super) const MIN_ROWS: u16 = 24;
 const HELP_WIDTH: u16 = 66;
 /// Width of the key column in the help window.
 const HELP_KEY_WIDTH: usize = 16;
-/// Rows inside a framed screen at the minimum size, above its keys.
-pub(super) const FRAMED_ROWS: u16 = MIN_ROWS - 4;
 /// Rows taken by a panel's top and bottom borders.
 const PANEL_BORDERS: u16 = 2;
-/// Left inset inside padded panel regions.
-const PANEL_PAD_LEFT: u16 = 2;
-/// Combined horizontal inset inside padded panel regions.
-const PANEL_PAD_HORIZONTAL: u16 = 3;
 /// Ellipsis used when trimming text to fit a column budget.
 const ELLIPSIS: &str = "...";
 /// Single-character ellipsis used for middle-truncated paths.
@@ -83,16 +99,6 @@ pub(super) const fn scroll_offset(cursor: usize, visible_rows: usize) -> usize {
     cursor.saturating_sub(rows - 1)
 }
 
-/// Applies the standard horizontal padding inside a panel's inner rect.
-pub(super) const fn padded(area: Rect) -> Rect {
-    Rect::new(
-        area.x.saturating_add(PANEL_PAD_LEFT),
-        area.y,
-        area.width.saturating_sub(PANEL_PAD_HORIZONTAL),
-        area.height,
-    )
-}
-
 /// Trims the end of `text` to at most `max_chars`, appending `...` when truncated.
 pub(super) fn truncate_end(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
@@ -132,13 +138,13 @@ pub(super) fn truncate_middle_path(path: &str, max_chars: usize) -> String {
     format!("{PATH_ELLIPSIS}{tail}")
 }
 
-/// Fits a `<path> · <meta>` (or `<path>, <meta>`) project footer into `max_chars` by
+/// Fits a `<path>, <meta>` project footer into `max_chars` by
 /// middle-truncating the path while keeping the folder name and policy suffix intact.
 pub(super) fn truncate_project_line(project: &str, max_chars: usize) -> String {
     if project.chars().count() <= max_chars {
         return project.to_owned();
     }
-    let split = project.find(" · ").or_else(|| project.find(", "));
+    let split = project.find(", ");
     if let Some(idx) = split {
         let (path, rest) = project.split_at(idx);
         let rest_len = rest.chars().count();
@@ -289,29 +295,6 @@ fn render_tab_bar_row(
     frame.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
-/// Draws the fixed top navigation tab bar and a divider inside `area`, returning the body rect.
-pub(super) fn render_tab_bar(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    active: MainTab,
-    theme: &Theme,
-) -> Rect {
-    let [bar, rule, body] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    render_tab_bar_row(frame, bar, active, false, theme);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(theme.line()),
-        rule,
-    );
-    body
-}
-
 /// Overlays the focused top tab bar and Level-1 footer when focus is on the tab bar.
 pub(super) fn render_tab_bar_focus_overlay(frame: &mut Frame<'_>, active: MainTab, theme: &Theme) {
     let area = frame.area();
@@ -366,7 +349,7 @@ pub(super) fn locked_options_line(
         }
         for i in s..e {
             if i > s {
-                total += 3; // " · "
+                total += 2; // ", "
             }
             total += chip_len(i);
         }
@@ -389,7 +372,7 @@ pub(super) fn locked_options_line(
     }
     for (offset, idx) in (start..end).enumerate() {
         if offset > 0 {
-            spans.push(Span::styled(" · ", theme.muted()));
+            spans.push(Span::styled(", ", theme.muted()));
         }
         if idx == selected {
             spans.push(Span::styled(
@@ -723,45 +706,6 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
     false
 }
 
-/// Columns inside the frame of a screen at the minimum size.
-const STAGE_COLUMNS: u16 = MIN_COLUMNS - 2;
-
-/// The middle of `area` where a screen laid out in `rows` rows of the minimum size is
-/// drawn. At the minimum size it is `area` itself.
-pub(super) fn stage(area: Rect, rows: u16) -> Rect {
-    area.centered(Constraint::Length(STAGE_COLUMNS), Constraint::Length(rows))
-}
-
-/// Frames a screen, with its keys in the last row, and returns the area inside.
-pub(super) fn framed(
-    frame: &mut Frame<'_>,
-    title: &str,
-    keys: &[(&str, &str)],
-    theme: &Theme,
-) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.line())
-        .title(Span::styled(format!(" {title} "), theme.heading()));
-    let inner = block.inner(frame.area());
-    frame.render_widget(block, frame.area());
-    let body = Rect::new(
-        inner.x,
-        inner.y,
-        inner.width,
-        inner.height.saturating_sub(2),
-    );
-    let bottom = Rect::new(
-        inner.x,
-        inner.bottom().saturating_sub(2),
-        inner.width,
-        inner.height.min(2),
-    );
-    render_footer(frame, bottom, keys, theme);
-    body
-}
-
 /// Word-wraps `text` into lines of at most `max_width` characters.
 fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
     let limit = max_width.max(1);
@@ -843,7 +787,7 @@ pub(super) fn panel(title: String, active: bool, theme: &Theme) -> Block<'static
 
 /// A line of a list, marked and styled when it is the selected one.
 pub(super) fn choice_line(theme: &Theme, selected: bool, text: &str) -> Line<'static> {
-    let marker = if selected { "> " } else { "  " };
+    let marker = if selected { "▸ " } else { "  " };
     let line = Line::raw(format!("{marker}{text}"));
     if selected {
         line.style(theme.selected())
@@ -888,7 +832,7 @@ pub(super) fn format_updated_ago(at: std::time::Instant, refreshing: bool) -> St
         format!("updated {}m ago", secs / 60)
     };
     if refreshing {
-        format!("{age} · refreshing...")
+        format!("{age}, refreshing...")
     } else {
         age
     }
@@ -1074,11 +1018,11 @@ mod tests {
 
     #[test]
     fn middle_path_truncation_preserves_folder_name_and_policy_tail() {
-        let line = "/tmp/claude-1000/very-long-workspace-dir/scratchpad/tui · policy most-quota · no .toly.toml";
+        let line = "/tmp/claude-1000/very-long-workspace-dir/scratchpad/tui, policy most-quota, no .toly.toml";
         let trimmed = truncate_project_line(line, 64);
         assert!(trimmed.chars().count() <= 64, "{trimmed}");
         assert!(
-            trimmed.contains("/tui · policy most-quota · no .toly.toml"),
+            trimmed.contains("/tui, policy most-quota, no .toly.toml"),
             "{trimmed}"
         );
         assert!(trimmed.starts_with("/tmp/"), "{trimmed}");

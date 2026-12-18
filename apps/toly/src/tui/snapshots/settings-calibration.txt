@@ -1,0 +1,40 @@
+
+    Mode                 ‹ native ›               ────────────────────────────────────────────────────────────────────
+                                                  CALIBRATE (balanced) 1 adaptive, 0 native, 0 cleared, 0 manual kept
+    Preset               ‹ balanced ›               claude/claude-opus-5-5  inherit → adaptive (warm 90k / cold 60k)
+                                                      high conf, 45 turns, est. +16%
+    Calibration          ‹ manual ›
+
+    Calibration interval ‹ 7d ›
+
+    Model profile   ‹ claude/claude-opus-5-5 ›
+
+  ▸ [ Calibrate (1) ]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                    [ ▸ Discard ]   [ Save ]
+  Up/Down Scroll  Tab Save/Discard  Enter Confirm  Esc Discard                                  ~/Projects/toly (main)

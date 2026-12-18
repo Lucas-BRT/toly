@@ -37,7 +37,7 @@ enum Setting {
     StatuslineEnabled,
     /// Status line quota direction (`remaining`/`used`).
     StatuslineDirection,
-    /// Status line quota format (`percent`/`ascii`/`blocks`/`compact`).
+    /// Status line quota format (`percent`/`blocks`/`compact`).
     StatuslineStyle,
     /// Status line color mode (`mascot`/`theme`/`fixed`/`none`).
     StatuslineColor,
@@ -47,7 +47,7 @@ enum Setting {
     StatuslineTelemetry,
     /// Detail level of status line telemetry (`compact`/`standard`/`full`).
     StatuslineTelemetryDetail,
-    /// Style override for status line telemetry (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style override for status line telemetry (`inherit`/`percent`/`blocks`/`compact`).
     StatuslineTelemetryStyle,
     /// Advanced opt-in: show cache state and compaction suppression diagnostics (`on`/`off`).
     StatuslineCompactDiagnostics,
@@ -68,35 +68,35 @@ enum Setting {
     /// Toggle cache hit metric (`inherit`/`on`/`off`).
     #[value(alias = "statusline-metric-cache")]
     StatuslineMetricHit,
-    /// Style for cache hit metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for cache hit metric (`inherit`/`percent`/`blocks`/`compact`).
     #[value(alias = "statusline-metric-cache-style")]
     StatuslineMetricHitStyle,
     /// Toggle context occupancy metric (`inherit`/`on`/`off`).
     #[value(alias = "statusline-metric-context")]
     StatuslineMetricCtx,
-    /// Style for context occupancy metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for context occupancy metric (`inherit`/`percent`/`blocks`/`compact`).
     #[value(alias = "statusline-metric-context-style")]
     StatuslineMetricCtxStyle,
     /// Advanced opt-in: toggle token breakdown metric (`inherit`/`on`/`off`).
     StatuslineMetricTokens,
-    /// Style for token breakdown metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for token breakdown metric (`inherit`/`percent`/`blocks`/`compact`).
     StatuslineMetricTokensStyle,
     /// Toggle session cost metric (`inherit`/`on`/`off`).
     StatuslineMetricCost,
-    /// Style for session cost metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for session cost metric (`inherit`/`percent`/`blocks`/`compact`).
     StatuslineMetricCostStyle,
     /// Advanced opt-in: toggle TTFT latency diagnostic metric (`inherit`/`on`/`off`).
     StatuslineMetricTtft,
-    /// Style for TTFT latency diagnostic metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for TTFT latency diagnostic metric (`inherit`/`percent`/`blocks`/`compact`).
     StatuslineMetricTtftStyle,
     /// Toggle turn and compaction counts metric (`inherit`/`on`/`off`).
     StatuslineMetricTurns,
-    /// Style for turn and compaction counts metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for turn and compaction counts metric (`inherit`/`percent`/`blocks`/`compact`).
     StatuslineMetricTurnsStyle,
     /// Toggle compaction advice metric (`inherit`/`on`/`off`).
     #[value(alias = "statusline-metric-compact-advice")]
     StatuslineMetricCompactWarning,
-    /// Style for compaction advice metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for compaction advice metric (`inherit`/`percent`/`blocks`/`compact`).
     #[value(alias = "statusline-metric-compact-advice-style")]
     StatuslineMetricCompactWarningStyle,
 }
@@ -530,5 +530,27 @@ mod tests {
             assert!(rendered.contains(&needle), "missing {needle}:\n{rendered}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn config_set_rejects_removed_ascii_statusline_styles_with_valid_values() {
+        let mut config = AppConfig::default();
+
+        let err = Setting::StatuslineStyle
+            .set(&mut config, "ascii")
+            .expect_err("statusline-style ascii must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains("percent, blocks or compact"), "{msg}");
+
+        for setting in [
+            Setting::StatuslineTelemetryStyle,
+            Setting::StatuslineMetricHitStyle,
+        ] {
+            let err = setting
+                .set(&mut config, "ascii")
+                .expect_err("telemetry style ascii must be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("inherit, percent, blocks or compact"), "{msg}");
+        }
     }
 }

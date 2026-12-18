@@ -2,7 +2,7 @@
 
 use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
-use crate::ops::autocompact::CalibrationApplyOutcome;
+use crate::ops::autocompact::{CalibrationApplyOutcome, CalibrationBatchReport};
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::release::ReleaseCheck;
@@ -13,6 +13,7 @@ use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
 use crate::run::routing::RunRequest;
+use crate::run::routing::measured::{MeasuredQuery, MeasuredReadings};
 use crate::run::spawn::AgentExit;
 use crate::tui::accounts::{AddPreview, FolderSize};
 use crate::tui::maintenance::UpdateOutcome;
@@ -22,6 +23,8 @@ use crate::tui::run::appearance::UiOptions;
 use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use toly_core::{
     AccountConfig, AccountId, AccountLabel, AccountTelemetrySummary, AutocompactPreset, ChainName,
     Priority, ProviderKind,
@@ -61,6 +64,15 @@ pub(crate) trait Host {
     /// What the profile folder of `account` holds; `None` for an unknown account.
     fn profile_size(&self, account: &AccountId) -> Option<FolderSize>;
 
+    /// Background walk of the profile folder size of `account`.
+    fn profile_size_job(
+        &self,
+        account: &AccountId,
+    ) -> Box<dyn FnOnce() -> Option<FolderSize> + Send> {
+        let size = self.profile_size(account);
+        Box::new(move || size)
+    }
+
     /// Removes an account, deleting its profile folder too with `purge`.
     ///
     /// # Errors
@@ -71,6 +83,16 @@ pub(crate) trait Host {
     /// What adding an account of `provider`, named `id` if it is given, would meet.
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> AddPreview;
 
+    /// Background check of what adding `(provider, id)` would meet.
+    fn add_preview_job(
+        &self,
+        provider: ProviderKind,
+        id: Option<&AccountId>,
+    ) -> Box<dyn FnOnce() -> AddPreview + Send> {
+        let preview = self.add_preview(provider, id);
+        Box::new(move || preview)
+    }
+
     /// Adds an account, without logging it in.
     ///
     /// # Errors
@@ -80,6 +102,12 @@ pub(crate) trait Host {
 
     /// The installed CLIs whose logins could be imported.
     fn import_candidates(&self) -> Vec<ImportCandidate>;
+
+    /// Background scan of installed CLIs whose logins could be imported.
+    fn import_candidates_job(&self) -> Box<dyn FnOnce() -> Vec<ImportCandidate> + Send> {
+        let candidates = self.import_candidates();
+        Box::new(move || candidates)
+    }
 
     /// Imports the CLIs of `providers`, keeping their original logins.
     ///
@@ -105,6 +133,37 @@ pub(crate) trait Host {
     /// What [`Surroundings`] holds that follows the routing settings: the project
     /// line, the default policy and the names of the chains.
     fn describe_project(&self) -> (String, String, Vec<ChainName>);
+
+    /// Global preferences already cached in memory, if any (returned immediately without scanning).
+    fn cached_preferences(&self) -> Option<Preferences> {
+        None
+    }
+
+    /// Background scan of global preferences, observed models, and calibration curves.
+    fn preferences_job(&self) -> Option<PreferencesJob> {
+        None
+    }
+
+    /// Background save of one preference change using atomic config locking.
+    fn prefer_job(&self, _change: &PreferenceChange) -> Option<PreferJob> {
+        None
+    }
+
+    /// Background autocompact calibration scan and atomic save.
+    fn calibrate_job(&self, _preset: AutocompactPreset) -> Option<CalibrateJob> {
+        None
+    }
+
+    /// Merges newly persisted config and optional calibration cache back without clobbering state.
+    fn merge_saved_config(
+        &mut self,
+        _config: toly_store::AppConfig,
+        _calibration: Option<CalibrationBatchReport>,
+    ) {
+    }
+
+    /// Caches a read-only empirical calibration batch report back into the host without touching `App`.
+    fn merge_calibration_cache(&mut self, _report: CalibrationBatchReport) {}
 
     /// The global preferences as they are on disk now.
     ///
@@ -154,6 +213,11 @@ pub(crate) trait Host {
         Vec::new()
     }
 
+    /// Non-blocking background discovery of installed provider CLI updaters.
+    fn provider_targets_job(&self) -> Option<ProviderTargetsJob> {
+        None
+    }
+
     /// Runs native self-updaters for installed provider CLIs, writing to the terminal as it is.
     ///
     /// # Errors
@@ -177,6 +241,11 @@ pub(crate) trait Host {
         Ok(ToolsView::default())
     }
 
+    /// Non-blocking background scan of MCP servers and skills.
+    fn tools_job(&self) -> Option<ToolsJob> {
+        None
+    }
+
     /// Carries out a change from the Tools settings and says what happened in one line.
     ///
     /// # Errors
@@ -187,6 +256,11 @@ pub(crate) trait Host {
         Ok(String::new())
     }
 
+    /// Non-blocking background execution of a Tools configuration change.
+    fn tool_change_job(&self, _change: &ToolChange) -> Option<ToolChangeJob> {
+        None
+    }
+
     /// Inspects current background probe timer and shell integration status.
     ///
     /// # Errors
@@ -194,6 +268,11 @@ pub(crate) trait Host {
     /// Returns an error if configuration or unit directories cannot be inspected.
     fn setup_status(&self) -> Result<SetupStatus> {
         Ok(SetupStatus::default())
+    }
+
+    /// Non-blocking background inspection of timer and shell integration status.
+    fn setup_status_job(&self) -> Option<SetupStatusJob> {
+        None
     }
 
     /// Applies one background probe timer or shell integration setup step.
@@ -207,6 +286,11 @@ pub(crate) trait Host {
             lines: Vec::new(),
             summary: String::new(),
         })
+    }
+
+    /// Non-blocking background execution of a setup step.
+    fn setup_apply_job(&self, _operation: SetupOperation) -> Option<SetupApplyJob> {
+        None
     }
 
     /// Records that the setup of the first run is over.
@@ -225,6 +309,22 @@ pub(crate) trait Host {
     ///
     /// Returns why it would launch nothing.
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan>;
+
+    /// Builds a quota-measurement job without blocking the dashboard.
+    fn measured_job(&self, _request: &RunRequest, _state: &RuntimeState) -> Option<MeasuredJob> {
+        None
+    }
+
+    /// Runs a measured request, consuming its readings.
+    fn run_measured(
+        &mut self,
+        _request: &RunRequest,
+        _observer: &mut dyn RunObserver,
+        _query: MeasuredQuery,
+        _readings: MeasuredReadings,
+    ) -> Result<AgentExit> {
+        anyhow::bail!("measured launch is unavailable")
+    }
 
     /// Runs the agent `request` asks for, in the terminal as it is.
     ///
@@ -253,11 +353,6 @@ pub(crate) trait Host {
     /// Background scan of resumable sessions matching `filter`.
     fn sessions_job(&self, state: &RuntimeState, filter: &SessionFilter) -> SessionsJob;
 
-    /// Current in-memory autocompact settings without blocking on disk calibration scans.
-    fn autocompact_settings(&self) -> toly_store::AutocompactSettings {
-        toly_store::AutocompactSettings::default()
-    }
-
     /// Background collection of all accounts' local telemetry summaries and persisted history.
     fn telemetry_job(&self) -> TelemetryJob {
         Box::new(|| (Vec::new(), toly_store::TelemetryStore::default()))
@@ -266,6 +361,15 @@ pub(crate) trait Host {
 
 /// A search for the newest release.
 pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Send>;
+
+/// Worker for one request-scoped quota measurement.
+pub(crate) type MeasuredJob = Box<
+    dyn FnOnce(
+            Arc<AtomicBool>,
+            Box<dyn Fn(AccountId) + Send>,
+        ) -> Result<(MeasuredQuery, MeasuredReadings, RunPlan), String>
+        + Send,
+>;
 
 /// Background scan of resumable sessions.
 pub(crate) type SessionsJob = Box<dyn FnOnce() -> SessionScanReport + Send>;
@@ -276,6 +380,36 @@ pub(crate) type TelemetryJob =
 
 /// Background run of doctor checks.
 pub(crate) type DoctorJob = Box<dyn FnOnce() -> Result<Vec<CheckItem>> + Send>;
+
+/// Result of a background preferences and calibration scan.
+pub(crate) type PreferencesScan = (Preferences, Option<CalibrationBatchReport>);
+
+/// Result of saving a preference change off the input thread.
+pub(crate) type PreferenceSave = (UiOptions, Option<toly_store::AppConfig>);
+
+/// Result of running and saving autocompact calibration off the input thread.
+pub(crate) type CalibrationSave = (
+    CalibrationApplyOutcome,
+    Option<CalibrationBatchReport>,
+    Option<toly_store::AppConfig>,
+);
+
+/// Background scan of global preferences and empirical calibration.
+pub(crate) type PreferencesJob = Box<dyn FnOnce() -> Result<PreferencesScan> + Send>;
+/// Background scan of MCP servers and skills.
+pub(crate) type ToolsJob = Box<dyn FnOnce() -> Result<ToolsView> + Send>;
+/// Background discovery of provider CLI updaters.
+pub(crate) type ProviderTargetsJob = Box<dyn FnOnce() -> Vec<ProviderUpdateTarget> + Send>;
+/// Background inspection of probe timer and shell wrappers.
+pub(crate) type SetupStatusJob = Box<dyn FnOnce() -> Result<SetupStatus> + Send>;
+/// Background atomic preference mutation.
+pub(crate) type PreferJob = Box<dyn FnOnce() -> Result<PreferenceSave> + Send>;
+/// Background autocompact calibration mutation.
+pub(crate) type CalibrateJob = Box<dyn FnOnce() -> Result<CalibrationSave> + Send>;
+/// Background Tools change execution.
+pub(crate) type ToolChangeJob = Box<dyn FnOnce() -> Result<String> + Send>;
+/// Background setup operation execution.
+pub(crate) type SetupApplyJob = Box<dyn FnOnce() -> Result<SetupOutcome> + Send>;
 
 /// What the interface shows around its screens. Only a change of routing settings
 /// alters it while it is open.

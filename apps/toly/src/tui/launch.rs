@@ -78,6 +78,7 @@ impl SessionEnd {
             .map_or_else(|| self.asked.clone(), |(_, provider)| provider.to_string())
     }
 
+    #[allow(dead_code)]
     pub(super) fn headline(&self) -> String {
         let agent = self.agent();
         match self.outcome() {
@@ -92,20 +93,11 @@ impl SessionEnd {
     }
 
     /// Why the run ended as it did, when the headline is not enough.
+    #[allow(dead_code)]
     pub(super) fn explanation(&self) -> Vec<String> {
         match self.outcome() {
-            Outcome::Completed => Vec::new(),
+            Outcome::Completed | Outcome::Failed(_) | Outcome::RateLimited => Vec::new(),
             Outcome::Error(error) => vec![error],
-            Outcome::Failed(_) => vec![
-                "No usage limit was detected, so nothing was retried.".to_owned(),
-                "What the agent printed is on the shell screen.".to_owned(),
-            ],
-            // toly does not move a run to another account (yet): the saved cooldown steers
-            // the next one.
-            Outcome::RateLimited => vec![
-                "Its cooldown is saved, so the next run goes to another account.".to_owned(),
-                "Nothing else was started.".to_owned(),
-            ],
         }
     }
 }
@@ -119,6 +111,17 @@ pub(super) enum SummaryAction {
     Accounts(Option<AccountId>),
 }
 
+/// Human-readable agent name shared across handoff and run result views.
+pub(super) const fn provider_display_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
+    }
+}
+
 /// The choices of the summary. Going home always comes first.
 #[derive(Debug, Clone, Default)]
 pub(super) struct SummaryState {
@@ -127,18 +130,34 @@ pub(super) struct SummaryState {
 
 impl SummaryState {
     pub(super) fn actions(end: &SessionEnd) -> [(String, SummaryAction); 3] {
+        Self::actions_for(end, None)
+    }
+
+    pub(super) fn actions_for(
+        end: &SessionEnd,
+        next_run: Option<(ProviderKind, AccountId)>,
+    ) -> [(String, SummaryAction); 3] {
         let limited = end.record.limit.as_ref();
-        let accounts = match limited {
-            Some(_) => "View cooldown",
-            None => "View accounts",
+        let accounts = if let Some(limit) = limited {
+            format!("View cooldown ({})", limit.account)
+        } else if let Some(account) = end.record.account() {
+            format!("View account ({account})")
+        } else {
+            "View accounts".to_owned()
+        };
+        let run_again = match next_run {
+            Some((provider, id)) => {
+                format!("Run {} again on {id}", provider_display_name(provider))
+            }
+            None => "Run again".to_owned(),
         };
         let focus = limited
             .map(|limit| limit.account.clone())
             .or_else(|| end.record.account().cloned());
         [
-            ("Back to home".to_owned(), SummaryAction::Home),
-            (format!("Run {} again", end.asked), SummaryAction::RunAgain),
-            (accounts.to_owned(), SummaryAction::Accounts(focus)),
+            ("Back to Launch".to_owned(), SummaryAction::Home),
+            (run_again, SummaryAction::RunAgain),
+            (accounts, SummaryAction::Accounts(focus)),
         ]
     }
 
@@ -147,11 +166,11 @@ impl SummaryState {
         let actions = Self::actions(end);
         let count = actions.len();
         match code {
-            KeyCode::Down | KeyCode::Right | KeyCode::Char('j' | 'l') => {
-                self.selected = (self.selected + 1) % count;
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.selected = (self.selected + 1).min(count.saturating_sub(1));
             }
-            KeyCode::Up | KeyCode::Left | KeyCode::Char('k' | 'h') => {
-                self.selected = (self.selected + count - 1) % count;
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.selected = self.selected.saturating_sub(1);
             }
             KeyCode::Esc => return Some(SummaryAction::Home),
             KeyCode::Enter => return actions.into_iter().nth(self.selected).map(|(_, a)| a),

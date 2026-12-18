@@ -1,0 +1,40 @@
+
+    Purge profile for claude-work                 Profile & consequences  ────────────────────────────────────────────
+
+    Type claude-work to delete it:                claude-work  (Claude Code)
+    [_]                                           Profile ~/.local/share/toly/profiles/claude/claude-work
+                                                  Size     1.5 MiB
+
+                                                  Deleting the profile folder cannot be undone. It holds this
+                                                  account's saved login and local state. Symlinks inside it are
+                                                  removed, not what they point to.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Purge  Esc Back                                                                         ~/Projects/toly (main)
