@@ -1068,6 +1068,93 @@ fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
     assert!(state.import.is_none());
 }
 
+#[test]
+fn detail_sessions_tab_counts_active_separately_from_recent_logs() {
+    use std::collections::BTreeMap;
+    use toly_core::{AccountTelemetrySummary, SessionTelemetrySummary};
+
+    let world = World::new().account("claude-host", ProviderKind::Claude);
+    let mut summary =
+        AccountTelemetrySummary::empty("claude-host".parse().expect("id"), ProviderKind::Claude);
+    summary.recent_sessions = vec![
+        SessionTelemetrySummary {
+            session_id: "sess-1".to_owned(),
+            turns: 4,
+            ..SessionTelemetrySummary::default()
+        },
+        SessionTelemetrySummary {
+            session_id: "sess-2".to_owned(),
+            turns: 2,
+            ..SessionTelemetrySummary::default()
+        },
+    ];
+    let mut telemetry = BTreeMap::new();
+    telemetry.insert("claude-host".parse().expect("id"), summary);
+
+    let render = |state: &AccountsState| {
+        let theme = Theme::default();
+        let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                AccountsFrame {
+                    state,
+                    data: world.data(),
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: Some(&telemetry),
+                }
+                .render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let mut state = AccountsState::default();
+    let list_screen = render(&state);
+    assert!(
+        list_screen.contains("0 active sessions"),
+        "expected active session count in list footer:\n{list_screen}"
+    );
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    let detail_screen = render(&state);
+    assert!(
+        detail_screen.contains("Sessions (0)"),
+        "expected Sessions (0) matching active tracked count:\n{detail_screen}"
+    );
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Right),
+        AccountsEffect::LoadTelemetry("claude-host".parse().expect("id"))
+    );
+    let sessions_screen = render(&state);
+    assert!(
+        sessions_screen.contains("Active tracked sessions: 0"),
+        "expected active tracked heading:\n{sessions_screen}"
+    );
+    assert!(
+        sessions_screen.contains("Recent logged sessions (2):"),
+        "expected recent logged heading:\n{sessions_screen}"
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 
