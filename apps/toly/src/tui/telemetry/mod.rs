@@ -165,6 +165,11 @@ impl TelemetryState {
         self.refreshing = refreshing;
     }
 
+    #[cfg(test)]
+    pub(in crate::tui) const fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
     pub(in crate::tui) fn mark_updated(&mut self, at: Instant) {
         self.updated_at = Some(at);
         self.refreshing = false;

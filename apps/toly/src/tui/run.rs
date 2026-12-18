@@ -174,13 +174,11 @@ impl Interface {
     /// Loads Usage telemetry asynchronously off the UI thread, keeping any cached view visible.
     fn load_telemetry(
         &mut self,
-        host: &mut impl Host,
+        host: &impl Host,
         runtime_state: &RuntimeState,
         focus: Option<&AccountId>,
     ) {
-        if let Ok(prefs) = host.preferences() {
-            self.telemetry.set_autocompact(prefs.autocompact);
-        }
+        self.telemetry.set_autocompact(host.autocompact_settings());
         self.telemetry.set_refreshing(true);
         self.start_telemetry_job(host, focus.cloned());
         if self.sessions_job.is_none() {

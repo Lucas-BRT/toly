@@ -312,8 +312,9 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
     let options = UiOptions::resolve(&toly_store::AppConfig::default(), |_| None);
     let mut interface = Interface::new(options, std::path::PathBuf::from("."));
 
-    // Usage loads off-thread: spawns job and populates state once polled.
-    interface.load_telemetry(&mut host, &state, None);
+    // Usage loads off-thread: marks refreshing immediately and populates state once polled.
+    interface.load_telemetry(&host, &state, None);
+    assert!(interface.telemetry.is_refreshing());
     assert!(interface.telemetry_job.is_some());
     for _ in 0..200 {
         interface.poll_background(&host);
@@ -323,6 +324,7 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(interface.telemetry_job.is_none());
+    assert!(!interface.telemetry.is_refreshing());
     assert!(interface.telemetry_refreshed_at.is_some());
     assert_eq!(
         interface

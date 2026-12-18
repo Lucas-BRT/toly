@@ -253,6 +253,11 @@ pub(crate) trait Host {
     /// Background scan of resumable sessions matching `filter`.
     fn sessions_job(&self, state: &RuntimeState, filter: &SessionFilter) -> SessionsJob;
 
+    /// Current in-memory autocompact settings without blocking on disk calibration scans.
+    fn autocompact_settings(&self) -> toly_store::AutocompactSettings {
+        toly_store::AutocompactSettings::default()
+    }
+
     /// Background collection of all accounts' local telemetry summaries and persisted history.
     fn telemetry_job(&self) -> TelemetryJob {
         Box::new(|| (Vec::new(), toly_store::TelemetryStore::default()))

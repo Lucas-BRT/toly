@@ -384,6 +384,10 @@ impl tui::Host for DashHost<'_> {
         })
     }
 
+    fn autocompact_settings(&self) -> toly_store::AutocompactSettings {
+        self.app.config.autocompact.clone()
+    }
+
     fn telemetry_job(&self) -> tui::TelemetryJob {
         let config = self.app.config.clone();
         let paths = self.app.paths.clone();

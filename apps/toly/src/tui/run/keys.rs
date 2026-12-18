@@ -165,6 +165,7 @@ impl Interface {
             AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
             AccountsEffect::LoadTelemetry(account) => Step::LoadTelemetry(Some(account)),
             AccountsEffect::OpenTelemetry(account) => {
+                self.tab_focus = false;
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(Some(account))
             }
@@ -216,6 +217,7 @@ impl Interface {
                 }
             }
             HomeEffect::Telemetry(account) => {
+                self.tab_focus = false;
                 self.screen = Screen::Telemetry;
                 Step::LoadTelemetry(account)
             }
