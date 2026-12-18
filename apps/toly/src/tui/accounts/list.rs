@@ -7,8 +7,8 @@ use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout,
-    ShellStatus, SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, fit_cells,
-    fit_right, group_gap, plain_account_error, render_backdrop, render_clipped_lines,
+    ShellStatus, SpanningBands, UNSELECTED_PREFIX, action_line, action_prefix, display_width,
+    fit_cells, fit_right, group_gap, plain_account_error, render_backdrop, render_clipped_lines,
     render_responsive_shell, thin_meter_spans,
 };
 use crate::tui::{QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
@@ -229,6 +229,7 @@ pub(super) fn prototype_window_label(
         match window.period() {
             Some(WindowPeriod::FiveHours) => "5h".to_owned(),
             Some(WindowPeriod::Week) => "Week".to_owned(),
+            Some(WindowPeriod::Month) => "Month".to_owned(),
             None => window.window_name.clone(),
         }
     } else {
@@ -240,6 +241,7 @@ pub(super) fn prototype_window_label(
         let period = match window.period() {
             Some(WindowPeriod::FiveHours) => "5h",
             Some(WindowPeriod::Week) => "week",
+            Some(WindowPeriod::Month) => "month",
             None => window.window_name.as_str(),
         };
         format!("{bucket} {period}")
@@ -249,6 +251,29 @@ pub(super) fn prototype_window_label(
     } else {
         label.replace(" week", " wk")
     }
+}
+
+fn fit_window_label(label: &str, max_width: usize) -> String {
+    if display_width(label) <= max_width {
+        return label.to_owned();
+    }
+    if let Some((bucket, raw_period)) = label.rsplit_once(' ') {
+        let period = if raw_period == "week" {
+            "wk"
+        } else {
+            raw_period
+        };
+        let compact = format!("{bucket} {period}");
+        if display_width(&compact) <= max_width {
+            return compact;
+        }
+        let period_w = display_width(period);
+        if max_width > period_w + 2 {
+            let bucket_w = max_width - period_w - 1;
+            return format!("{} {period}", fit_cells(bucket, bucket_w));
+        }
+    }
+    fit_cells(label, max_width)
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -561,7 +586,8 @@ impl AccountsFrame<'_> {
             let period_rank = match w.period() {
                 Some(WindowPeriod::FiveHours) => 0u8,
                 Some(WindowPeriod::Week) => 1,
-                None => 2,
+                Some(WindowPeriod::Month) => 2,
+                None => 3,
             };
             (is_non_default, period_rank)
         });
@@ -805,7 +831,7 @@ impl AccountsFrame<'_> {
         }
         spans.push(Span::styled(gap_str.clone(), base_style));
         spans.push(Span::styled(
-            fit_with_pad(&wrow.label, cols.window.1),
+            fit_with_pad(&fit_window_label(&wrow.label, cols.window.1), cols.window.1),
             muted_style,
         ));
         spans.push(Span::styled(gap_str.clone(), base_style));
@@ -1396,5 +1422,43 @@ impl AccountsState {
             _ => {}
         }
         AccountsEffect::None
+    }
+}
+
+#[cfg(test)]
+mod window_label_tests {
+    use super::{fit_window_label, prototype_window_label};
+    use toly_core::{ModelBucket, ProviderKind, QuotaWindow};
+
+    #[test]
+    fn fit_window_label_preserves_period_suffix_when_narrow() {
+        assert_eq!(fit_window_label("Claude+GPT 5h", 15), "Claude+GPT 5h");
+        assert_eq!(fit_window_label("Claude+GPT week", 15), "Claude+GPT week");
+        assert_eq!(fit_window_label("Claude+GPT week", 13), "Claude+GPT wk");
+        assert_eq!(fit_window_label("Claude+GPT 5h", 12), "Claude+G… 5h");
+        assert_eq!(fit_window_label("Claude+GPT week", 12), "Claude+G… wk");
+        assert_ne!(
+            fit_window_label("Claude+GPT 5h", 12),
+            fit_window_label("Claude+GPT week", 12)
+        );
+    }
+
+    #[test]
+    fn prototype_window_label_formats_43200m_as_month() {
+        let win = QuotaWindow {
+            window_name: "43200m".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+            remaining_hundredths: None,
+        };
+        assert_eq!(
+            prototype_window_label(ProviderKind::Codex, &win, true),
+            "Month"
+        );
+        assert_eq!(
+            prototype_window_label(ProviderKind::Codex, &win, false),
+            "Month"
+        );
     }
 }

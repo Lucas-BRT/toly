@@ -850,6 +850,12 @@ fn queue_explains_skipped_account() {
         available: false,
         preferred: false,
     });
+    rv.queues[0].entries.push(QueueEntry {
+        id: id("opencode-host"),
+        status: "unknown".to_owned(),
+        available: true,
+        preferred: false,
+    });
     let mut state = RoutingState::default();
     state.open();
     state.show(rv);
@@ -867,12 +873,25 @@ fn queue_explains_skipped_account() {
         "Login required",
         "Disabled",
         "Never checked",
+        "Unknown",
         "Cooldown 1h30m",
         "home",
         "0%",
     ] {
         assert!(text.contains(expected), "missing `{expected}`:\n{text}");
     }
+    let opencode_line = text
+        .lines()
+        .find(|line| line.contains("opencode-host"))
+        .expect("opencode-host line");
+    assert!(
+        opencode_line.contains("○") && opencode_line.contains("Unknown"),
+        "expected muted Unknown row, got: {opencode_line}"
+    );
+    assert!(
+        !opencode_line.contains("Ready"),
+        "unknown row must not claim Ready: {opencode_line}"
+    );
 }
 
 #[test]
