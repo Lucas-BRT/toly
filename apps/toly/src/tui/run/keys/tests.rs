@@ -455,6 +455,54 @@ fn digits_switch_top_level_tabs_except_while_typing_in_text_fields() {
 }
 
 #[test]
+fn opening_usage_from_home_or_accounts_clears_tab_focus() {
+    let world = World::new();
+    let mut iface = on(Screen::Home);
+    iface.tab_focus = true;
+
+    let data = AccountsData {
+        accounts: &world.accounts,
+        statuses: &world.state.statuses,
+        now: Utc::now(),
+    };
+    let model = HomeModel::new(HomeData {
+        accounts: data.accounts,
+        statuses: data.statuses,
+        routes: &[],
+        probed: None,
+        update: None,
+        now: data.now,
+    });
+    let profile = |_: &AccountConfig| String::new();
+    let shown = Shown {
+        surroundings: &world.surroundings,
+        routes: &[],
+        preview: Some(&world.preview),
+        model: &model,
+        data,
+        probed: None,
+        profile: &profile,
+    };
+
+    let step = iface.on_home_effect(HomeEffect::Telemetry(None), shown);
+    assert_eq!(step, Step::LoadTelemetry(None));
+    assert_eq!(iface.screen, Screen::Telemetry);
+    assert!(!iface.tab_focus);
+
+    let account = world.accounts[0].id.clone();
+    iface.screen = Screen::Accounts;
+    iface.tab_focus = true;
+
+    let step = iface.on_accounts_effect(
+        AccountsEffect::OpenTelemetry(account.clone()),
+        &world.accounts,
+    );
+    assert_eq!(step, Step::LoadTelemetry(Some(account)));
+    assert_eq!(iface.screen, Screen::Telemetry);
+    assert!(!iface.tab_focus);
+}
+
+#[test]
 fn small_terminal_escape_does_not_quit_while_q_and_ctrl_c_do() {
     use crate::tui::run::screen::is_quit;
 
