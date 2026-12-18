@@ -169,8 +169,8 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
     } else {
         "isolated login: provider login is separate; other tools shared"
     };
-    let mut lines = vec![format!("sharing  {mode}")];
-    lines.extend(provider_limit(account.provider).map(|limit| format!("limit    {limit}")));
+    let mut lines = vec![format!("Sharing  {mode}")];
+    lines.extend(provider_limit(account.provider).map(|limit| format!("Limit    {limit}")));
     lines
 }
 
@@ -812,7 +812,8 @@ impl AccountsFrame<'_> {
             group_gap(),
         ];
         let note = if active > 0 {
-            format!("{active} active sessions on {}", account.id)
+            let noun = if active == 1 { "session" } else { "sessions" };
+            format!("{active} active {noun} on {}", account.id)
         } else {
             format!(
                 "Browse recorded sessions for {} in this folder or all folders.",
@@ -900,7 +901,8 @@ impl AccountsFrame<'_> {
                 let text = fit_cells(
                     &format!(
                         "{}  {model}  {} turns  hit {hit}",
-                        session.session_id, session.turns
+                        short_session_id(&session.session_id),
+                        session.turns
                     ),
                     width,
                 );
@@ -1658,5 +1660,34 @@ impl AccountsState {
                 AccountsEffect::MeasureProfile(account.id.clone())
             }
         }
+    }
+}
+
+/// Shortens canonical 36-byte UUID session IDs to their 8-character prefix so turn counts fit.
+fn short_session_id(id: &str) -> &str {
+    let bytes = id.as_bytes();
+    let is_uuid = bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
+    if is_uuid { &id[..8] } else { id }
+}
+
+#[cfg(test)]
+mod detail_polish_tests {
+    use super::short_session_id;
+
+    #[test]
+    fn short_session_id_trims_canonical_uuid_only() {
+        assert_eq!(
+            short_session_id("ed3fec2b-ee4c-4bdd-8b03-d5a15f862b91"),
+            "ed3fec2b"
+        );
+        assert_eq!(short_session_id("custom-session-42"), "custom-session-42");
     }
 }

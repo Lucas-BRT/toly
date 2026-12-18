@@ -508,7 +508,7 @@ fn the_detail_says_what_an_account_shares() {
     shared.sharing = Sharing::Allowlist;
     assert_eq!(
         sharing_lines(&shared),
-        ["sharing  isolated login: provider login is separate; other tools shared"]
+        ["Sharing  isolated login: provider login is separate; other tools shared"]
     );
     shared.isolate_tools = true;
     assert!(sharing_lines(&shared)[0].contains("provider login and gh are separate"));
@@ -3066,5 +3066,24 @@ fn accounts_table_hides_auth_markers_and_labels_non_percentage_metrics() {
     assert!(
         !screen.contains("Requests"),
         "non-request metrics should not be labeled Requests:\n{screen}"
+    );
+}
+
+#[test]
+fn sessions_tab_uses_singular_for_one_active_session() {
+    let mut world = World::new().account("agy-host", ProviderKind::Agy);
+    world.status().sessions.add(999_999, None);
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    // Tab from Quota -> Sessions.
+    world.press(&mut state, KeyCode::Tab);
+    let screen = world.screen(&state, None);
+    assert!(
+        screen.contains("1 active session on agy-host"),
+        "expected singular session count:\n{screen}"
+    );
+    assert!(
+        !screen.contains("1 active sessions"),
+        "unexpected plural session count:\n{screen}"
     );
 }
