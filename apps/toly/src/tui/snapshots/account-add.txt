@@ -4,7 +4,7 @@
     Agent                 ‹ Claude Code ›         Claude Code
     Account ID            claude-2 (suggested)    Account ID  claude-2 (suggested)
     Log in after creating ●                       ~/.local/share/toly/profiles/claude/claude-2
-    ▸ Advanced options
+    › Advanced options
                                                   After create  Opens provider login
     Cancel                                        Tools shared with real home (login still isolated)
 

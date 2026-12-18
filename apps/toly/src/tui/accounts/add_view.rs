@@ -104,7 +104,7 @@ impl AccountsFrame<'_> {
                     lines.push(group_gap());
                 }
                 Row::Advanced => {
-                    let glyph = if form.advanced { "▾" } else { "▸" };
+                    let glyph = if form.advanced { "▾" } else { "›" };
                     let text =
                         fit_cells(&format!("{glyph} {}", row.name()), width.saturating_sub(2));
                     let style = if here {

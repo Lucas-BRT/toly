@@ -1,6 +1,6 @@
 //! Accounts comparison table and Filters and sort sheet.
 
-use super::modes::{provider_display_name, provider_short_name};
+use super::modes::provider_display_name;
 use super::view::{AccountsFrame, fit_with_pad, format_prototype_reset};
 use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMode, SortMode};
 use crate::tui::quota::{
@@ -1027,7 +1027,7 @@ impl AccountsFrame<'_> {
                 }
             }
             FilterOption::Provider(Some(kind)) => {
-                let name = provider_short_name(kind);
+                let name = provider_display_name(kind);
                 if self.state.provider_filter == Some(kind) {
                     format!("{name} (current)")
                 } else {
