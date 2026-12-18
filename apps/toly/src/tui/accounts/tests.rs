@@ -219,8 +219,8 @@ fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
     for (account, cells) in [
         ("codex-a ", "72% 58%"),
         ("claude-a ", "41% 80%"),
-        // Without a default window, the one that limits most is shown.
-        ("agy-a ", "10% -"),
+        // Multi-group accounts show every measured bucket instead of hiding one.
+        ("agy-a ", "claude:10% gemini:60%"),
         ("copilot-a ", "unlimited -"),
     ] {
         let line = World::line_with(&screen, account);
@@ -1237,4 +1237,29 @@ proptest::proptest! {
             .expect("account after refresh");
         proptest::prop_assert_eq!(after, chosen);
     }
+}
+
+#[test]
+fn accounts_table_shows_all_groups_for_multi_bucket_agy_account() {
+    let mut world = World::new()
+        .account("agy-host", ProviderKind::Agy)
+        .window("weekly", "gemini", Some(25))
+        .window("weekly", "claude", Some(0));
+    world.statuses[0].set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: world.now + TimeDelta::minutes(125),
+        reason: "rate limited".to_owned(),
+        ran_model: None,
+    });
+
+    let state = AccountsState::default();
+    let rendered = world.screen(&state, None);
+    assert!(
+        rendered.contains("0 ready | 1 partial | 0 not measured | 0 unavailable | 0 failed"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("claude:0%(") && rendered.contains("gemini:25%"),
+        "expected both claude and gemini groups on row:\n{rendered}"
+    );
 }

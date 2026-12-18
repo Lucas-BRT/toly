@@ -1195,3 +1195,42 @@ proptest::proptest! {
             .expect("draw");
     }
 }
+
+#[test]
+fn home_summary_separates_ready_partial_and_not_measured_counts() {
+    let mut world = World::default()
+        .account("claude-ready", ProviderKind::Claude)
+        .quota(80)
+        .account("agy-partial", ProviderKind::Agy)
+        .account("codex-unmeasured", ProviderKind::Codex)
+        .account("claude-auth", ProviderKind::Claude)
+        .logged_out();
+    let agy = &mut world.statuses[1];
+    agy.last_probed_at = Some(now() - TimeDelta::minutes(PROBE_AGE_MINUTES));
+    agy.windows.push(QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(25).expect("percent")),
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    agy.windows.push(QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: "claude".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(0).expect("percent")),
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    agy.set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: now() + TimeDelta::minutes(40),
+        reason: "rate limited".to_owned(),
+        ran_model: None,
+    });
+
+    let model = world.model();
+    assert_eq!(
+        model.summary,
+        "1 of 4 ready · 1 partial · 1 not measured · 1 needs login"
+    );
+}

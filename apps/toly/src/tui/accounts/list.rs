@@ -11,6 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use toly_core::{
     AccountConfig, AccountStatus, ModelBucket, QuotaWindow, WindowPeriod, WindowState,
@@ -29,6 +30,32 @@ const FIVE_LEFT_WIDTH: usize = 9;
 const WEEK_LEFT_WIDTH: usize = 10;
 /// Width of a reset column.
 const RESET_WIDTH: usize = 8;
+/// Combined width of the four quota columns (`5H LEFT`, `RESETS`, `WEEK LEFT`, `RESETS`).
+const QUOTA_SPAN_WIDTH: usize = FIVE_LEFT_WIDTH + RESET_WIDTH + WEEK_LEFT_WIDTH + RESET_WIDTH;
+
+/// Returns whether `status` tracks multiple named (non-default) quota buckets.
+fn has_multiple_groups(status: Option<&AccountStatus>) -> bool {
+    let Some(status) = status else {
+        return false;
+    };
+    let default_bucket = ModelBucket::default_bucket();
+    let mut named = BTreeSet::new();
+    for window in &status.windows {
+        if window.bucket != default_bucket && window.remaining.is_some() {
+            named.insert(&window.bucket);
+        }
+    }
+    named.len() > 1
+}
+
+/// Formats `text` to fit within `width` characters, truncating with `…` if needed.
+fn fit_width(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return format!("{text:<width$}");
+    }
+    let truncated: String = text.chars().take(width.saturating_sub(2)).collect();
+    format!("{truncated}… ")
+}
 
 /// The window of `period` that limits the account most: one of the default bucket when
 /// there is one.
@@ -196,8 +223,19 @@ impl AccountsFrame<'_> {
         let status = self.data.status(account);
         let state = self.data.state_of(account);
         let badge = state.label();
-        let (five_left, five_reset) = quota_cells(status, WindowPeriod::FiveHours, self.data.now);
-        let (week_left, week_reset) = quota_cells(status, WindowPeriod::Week, self.data.now);
+        let quota_span = if has_multiple_groups(status) {
+            fit_width(
+                &summarize_buckets(status, self.data.now).join(" "),
+                QUOTA_SPAN_WIDTH,
+            )
+        } else {
+            let (five_left, five_reset) =
+                quota_cells(status, WindowPeriod::FiveHours, self.data.now);
+            let (week_left, week_reset) = quota_cells(status, WindowPeriod::Week, self.data.now);
+            format!(
+                "{five_left:<FIVE_LEFT_WIDTH$}{five_reset:<RESET_WIDTH$}{week_left:<WEEK_LEFT_WIDTH$}{week_reset:<RESET_WIDTH$}"
+            )
+        };
         let name: String = account.id.as_str().chars().take(NAME_WIDTH - 1).collect();
         let line = Line::from(vec![
             Span::raw(if selected { " > " } else { "   " }),
@@ -206,10 +244,7 @@ impl AccountsFrame<'_> {
                 format!("{badge:<STATE_WIDTH$}"),
                 state_style(state, self.theme),
             ),
-            Span::raw(format!(
-                "{five_left:<FIVE_LEFT_WIDTH$}{five_reset:<RESET_WIDTH$}{week_left:<WEEK_LEFT_WIDTH$}{week_reset:<RESET_WIDTH$}{}",
-                self.checked(account)
-            )),
+            Span::raw(format!("{quota_span}{}", self.checked(account))),
         ]);
         if selected {
             line.style(self.theme.selected())
