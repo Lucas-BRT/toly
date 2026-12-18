@@ -90,7 +90,8 @@ or `opencode` as needed.
    toly run claude              # start the agent with that profile
    ```
 
-   In an interactive terminal, running `toly` alone opens the live dashboard.
+   In an interactive terminal, `toly` opens Launch; press `Enter` once to run
+   the recommended agent. Press `/` for the menu or `?` for contextual keys.
 
 4. Add a second account for the same provider so toly can route between them:
 

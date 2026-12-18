@@ -389,10 +389,10 @@ fn a_new_preference_is_handed_to_the_loop_to_save() {
         .settings
         .show(Preferences::of(&AppConfig::default()));
 
-    // Enter items pane, lock Theme selector, cycle right, and save with Enter.
+    // Enter items pane, open Theme choices, select the next value, and save.
     assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
     assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
-    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
     assert!(matches!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Manage(Manage::Prefer(PreferenceChange::Theme(_)))
@@ -432,9 +432,9 @@ fn settings_updates_tab_checks_release_and_launches_update() {
         latest: "v9.0.0".to_owned(),
         is_newer: true,
     }));
-    // Enter opens inline confirmation starting on Cancel; Right moves to Install v9.0.0.
+    // Enter opens inline confirmation starting on Cancel; Down selects Install v9.0.0.
     assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
-    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
         Step::Update("v9.0.0".to_owned())
@@ -921,4 +921,144 @@ fn menu_origin_and_help_snapshots() {
     world.press(&mut interface, KeyCode::Char('?'));
     assert!(world.render(&interface, 80, 24).contains("Details"));
     crate::tui::snapshots::assert_snapshot("help-keys", &world.render(&interface, 120, 40));
+}
+
+#[test]
+fn cold_launch_journey_uses_one_enter() {
+    let world = World::runnable();
+    let mut options = UiOptions::resolve(&AppConfig::default(), |_| None);
+    options.first_run = false;
+    let mut interface = Interface::new(options, std::path::PathBuf::from("."));
+    crate::tui::snapshots::assert_snapshot("journey-launch", &world.render(&interface, 120, 40));
+    assert!(matches!(
+        world.press(&mut interface, KeyCode::Enter),
+        Step::Launch(_)
+    ));
+}
+
+#[test]
+fn tiny_resize_restores_focus() {
+    let world = World::runnable();
+    let mut interface = on(Screen::Accounts);
+    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
+    assert!(world.render(&interface, 79, 23).contains("80"));
+    let restored = world.render(&interface, 300, 60);
+    assert!(restored.contains("codex-home"));
+    assert_eq!(
+        world.press(&mut interface, KeyCode::Char('l')),
+        Step::Login("codex-home".parse().expect("id"))
+    );
+}
+
+#[test]
+fn options_and_resume_owner_round_trip() {
+    let world = World::runnable();
+    let mut interface = on(Screen::Home);
+    assert_eq!(world.press(&mut interface, KeyCode::Right), Step::Stay);
+    assert_eq!(world.press(&mut interface, KeyCode::Char('o')), Step::Stay);
+    assert_eq!(interface.screen, Screen::Options);
+    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+    assert_eq!(interface.screen, Screen::Home);
+    assert!(
+        matches!(world.press(&mut interface, KeyCode::Enter), Step::Launch(request) if request.1.account.as_ref().is_some_and(|id| id.as_str() == "claude-work"))
+    );
+
+    let folder = std::path::PathBuf::from("/repo/example");
+    interface.screen = Screen::Sessions;
+    interface.visits.sync_screen(Screen::Sessions);
+    interface.sessions.open_with(
+        folder.clone(),
+        crate::ops::sessions::SessionFilter::for_directory(Some(folder.clone())),
+        vec![],
+    );
+    interface
+        .sessions
+        .set_report(crate::ops::sessions::SessionScanReport {
+            sessions: vec![crate::ops::sessions::ListedSession {
+                account_id: "codex-home".parse().expect("owner"),
+                provider: ProviderKind::Codex,
+                session: toly_providers::ProviderSession {
+                    id: "01a2343b-7a3b-7bf0-a1cc-4d02cf6075e5"
+                        .parse()
+                        .expect("session id"),
+                    title: Some("Resume fixture".to_owned()),
+                    directory: Some(folder),
+                    updated_at: Utc::now(),
+                    state: toly_providers::SessionState::Saved,
+                },
+                account_active_pids: 0,
+            }],
+            warnings: vec![],
+        });
+    let rendered = world.render(&interface, 120, 40);
+    assert!(rendered.contains("example") && rendered.contains("codex-home"));
+    assert!(
+        matches!(world.press(&mut interface, KeyCode::Enter), Step::Launch(request)
+        if request.1.account.as_ref().is_some_and(|id| id.as_str() == "codex-home")
+        && matches!(request.1.resume, Some(toly_core::ResumeMode::Id(_))))
+    );
+}
+
+#[test]
+fn journey_return_snapshot() {
+    let world = World::new();
+    let mut interface = on(Screen::Summary);
+    interface.ended = Some(Ended {
+        end: SessionEnd {
+            asked: "codex".to_owned(),
+            record: SessionRecord::default(),
+            result: Ok(AgentExit::SUCCESS),
+            took: Duration::ZERO,
+        },
+        request: RunRequest::on_account("work".parse().expect("id")),
+        choice: SummaryState::default(),
+    });
+    crate::tui::snapshots::assert_snapshot("journey-return", &world.render(&interface, 120, 40));
+    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+    assert_eq!(interface.screen, Screen::Home);
+}
+
+#[test]
+fn limit_return_keeps_cooldown() {
+    let mut world = World::new();
+    let account = "work".parse().expect("id");
+    let reset = Utc::now() + chrono::TimeDelta::hours(1);
+    world
+        .state
+        .status_for_mut(&account)
+        .set_cooldown(toly_core::CooldownEntry {
+            bucket: ModelBucket::default_bucket(),
+            resets_at: reset,
+            reason: "limit".to_owned(),
+            ran_model: None,
+        });
+    let mut interface = on(Screen::Summary);
+    interface.ended = Some(Ended {
+        end: SessionEnd {
+            asked: "codex".to_owned(),
+            record: SessionRecord {
+                launch: Some((account.clone(), ProviderKind::Codex)),
+                limit: Some(crate::tui::launch::Limit {
+                    account: account.clone(),
+                    resets_at: reset,
+                }),
+            },
+            result: Ok(AgentExit::from_code(1)),
+            took: Duration::ZERO,
+        },
+        request: RunRequest::on_account(account.clone()),
+        choice: SummaryState::default(),
+    });
+    assert!(world.render(&interface, 120, 40).contains("cooldown"));
+    assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
+    assert_eq!(interface.screen, Screen::Home);
+    assert_eq!(
+        world
+            .state
+            .status_for(&account)
+            .expect("status")
+            .cooldowns
+            .len(),
+        1
+    );
 }

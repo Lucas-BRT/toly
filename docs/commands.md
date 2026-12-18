@@ -40,13 +40,12 @@ Reads saved data only. See
 ## The dashboard
 
 `toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
-There is no `dash` subcommand. A top tab bar (`1 Home`, `2 Accounts`,
-`3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`) appears across all main
-screens and sub-screens. toly starts with it focused (`←` / `→` switch tabs,
-`↓` / `Enter` / `Space` enter the screen); `1`–`6` jump directly and `Esc` from a first
-pane returns to it. `/setup` opens `5 Settings → Background`, `/update` opens
-`5 Settings → Updates`, and uninstall is CLI-only (`toly uninstall`). Screens
-and keys are described in [everyday use](everyday-use.md#use-the-dashboard).
+There is no `dash` subcommand. Launch selects the recommended run on entry;
+`Enter` starts it. `1`–`6` open Launch, Accounts, Sessions, Usage, Settings,
+and Doctor. `/` opens the searchable Menu, `?` shows contextual keys, and
+`Esc` goes back (and stays on Launch at the root). `/setup` opens background setup,
+`/update` opens Updates, and uninstall is CLI-only (`toly uninstall`). See
+[everyday use](everyday-use.md#use-the-dashboard) for the flows and keys.
 
 ## probe
 

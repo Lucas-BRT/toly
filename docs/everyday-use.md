@@ -141,150 +141,40 @@ Without a command, `toly` opens the dashboard when standard input
 and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
 lists the accounts, as `toly ls` does.
 
-It opens on the [home](#home). A fixed top tab bar appears on every main screen
-and sub-screen (`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`,
-`6 Doctor`):
+It opens on **Launch** after setup. Press `1`–`6` to switch to Launch,
+Accounts, Sessions, Usage, Settings, or Doctor. `↑` / `↓` move within a list;
+`←` / `→` move between columns. `Tab` cycles sections where available.
+`Enter` activates the selected action, `Esc` goes back, and `q` or `Ctrl-C`
+quits. At the root, `Esc` keeps you on Launch. Text fields keep typed keys, including
+`q` and digits. `/` opens the searchable Menu; `?` shows contextual help.
 
-- **Level 1 (top tab bar)**: toly starts with the tab bar focused. `←` / `→`
-  or `h` / `l` switch tabs; `↓` / `j` / `Enter` / `Space` enter the screen; a screen's
-  shortcut letter (such as `o` or `r`) works straight away. Press `1`–`6` from
-  anywhere outside a text field to jump to a tab (focus stays on the tab bar),
-  or `Esc` from a screen's first pane to return to it.
-- **Inside screens**: `↑` / `↓` (or `j` / `k`) move in the focused list; `→` /
-  `l` / `Enter` move into the next pane; `←` / `h` / `Esc` step back one level
-  (and from the first pane focus the top tab bar). `Tab` / `Shift+Tab` remain
-  available as an alternative.
-- **Checkboxes and selectors**: checkboxes (`[x]` / `[ ]`) toggle only with
-  `Space` or `Enter` (arrows never toggle them). Selectors (`‹ value ›`) never
-  change while scrolling: press `Enter` or `Space` to lock (`◀ [ value ] ▶` with
-  options underneath), `←` / `→` to cycle, `Enter` to save, or `Esc` to restore
-  the old value.
-- **Caching**: `3 Sessions`, `4 Usage`, and `6 Doctor` keep their last result in
-  memory, render immediately with `updated Xs ago`, and refresh in the
-  background without freezing input.
+### Launch
 
-### Home
-
-With full motion, ready armadillos take a few steps on arrival and then settle.
-Each enabled account is one armadillo. The first account you connected is the main
-one and always stays; the others show five at a time. Its posture gives the
-state: open is ready, a ball is cooling down or out of quota, peeking needs a
-login, trotting is being probed. Under each armadillo are its name and a compact
-quota bar with plain state (`████░ 45%`, `login!`, `ready`, `not used`,
-`cooldown`, `error`).
-
-`←` / `→` (or `h` / `l`) select an armadillo, marked by a bar under it, and the
-page follows. Below the mascots appear:
-
-- **One highlighted recommendation line** (`★ RUN <account> · <quota>`) with
-  inline actions (`[ Run ]`, `[ Continue last ]`, `[ Options… ]`).
-- **One problem line** (when any account needs attention) with its direct fix
-  button (for example `! agy-host needs login [ Log in ]`).
-- **ACCOUNTS** actions underneath (details, add, import CLIs, probe quotas) with
-  no hidden overflow. `Esc` returns to the recommended account, and another `Esc`
-  focuses the top tab bar.
-
-The banner names one problem at a time: a login, then a failed probe, then quota
-running out, then a newer release.
-
-- **The recommended agent** is the project's fallback chain, when `.toly.toml`
-  sets one. Otherwise it is the first of: providers the project pins an account
-  for, providers already run in this directory, and the rest, each in the order
-  you connected the accounts. The account is the one
-  [`toly where`](#run-an-agent) names for that agent.
-- **Running an agent or logging in** gives the whole terminal to the same
-  `toly run <provider>` (or `--chain <name>`) and `toly login <id>` you would
-  type. The dashboard comes back when the command ends. See
-  [Running from the dashboard](#running-from-the-dashboard).
-
-| Key | Action |
-| --- | --- |
-| `1`–`6` | Switch between `Home`, `Accounts`, `Sessions`, `Usage`, `Settings`, and `Doctor`. |
-| `↑` / `↓` (or `j` / `k`) | Choose an action. |
-| `Enter` | Do the chosen action. |
-| `o` | Run options, on the selected account when it is not the recommended one. |
-| `←` / `→` (or `h` / `l`) | Select an account. |
-| `a` / `i` / `r` | Add account / import installed CLIs / probe quotas. |
-| `/` | Open the command palette. `Tab` completes a command. |
-| `Tab` | Open universal search across accounts, actions and commands. |
-| `Esc` | Clear search, return to the recommended account, or focus the top tab bar. |
-| `?` | Show or close the list of keys. |
-| `q` or `Ctrl-C` | Quit. `/quit` does too. |
+The recommended run is selected on arrival: press `Enter` once to start it.
+Choose an account row to run that account directly, or press `o` for run
+options. Recent sessions can be resumed on their owning account. `a` adds an
+account, `i` imports installed CLIs, and `r` starts a visible quota probe.
+The dashboard also refreshes enabled accounts silently in the background.
 
 ### Accounts
 
-Press `2` (or `/accounts`) to open the account table.
-
-The list shows problems first, with plain-language states (`ready`, `login needed`,
-`not measured`, `probe error`, `cooling down`, `out of quota`, `partial`,
-`disabled`). For each account it shows the state, what is left of the five hour
-and weekly quota, when each resets, and how long ago it was checked. A `~` marks
-an old reading. Sort and filter controls appear under the table as `‹ value ›`
-chips (`s` sort, `f` show filter, `p` provider filter). The lines under them
-describe the selected account, with every quota bucket, active cooldown and
-OpenRouter budget.
-
-| Key | Action |
-| --- | --- |
-| `↑` / `↓` (or `j` / `k`) | Select an account. |
-| `Home` / `End` | Select the first or last account. |
-| `Enter` | Open account details. |
-| `l` | Log in, then come back to this screen. |
-| `Space` | Enable or disable the account. This is saved at once. |
-| `r` | Probe every account, including disabled ones, and show the progress. |
-| `s` | Cycle the sort order: state, configuration, priority, provider. |
-| `f` | Cycle the filter: all, problems, ready. |
-| `p` | Cycle the provider filter. |
-| `a` | [Add an account](#add-an-account). |
-| `i` | [Import installed CLIs](#add-an-account). |
-| `?` | Show or close the list of keys. |
-| `←`, `Esc` | Focus top tab bar. |
-| `q` or `Ctrl-C` | Quit. |
-
-Account details keep the `[2 Accounts]` top tab bar, show a compact card header
-(account id, provider, state, and primary quota), and organize information into
-four inner tabs: `[Quota]`, `Sessions (n)`, `Profile`, and `Stats`. Direct keys
-act without an extra menu:
-
-| Key in account details | Action |
-| --- | --- |
-| `←` / `→` (or `h` / `l`, `Tab`) | Switch inner tabs (`Quota`, `Sessions`, `Profile`, `Stats`). |
-| `Enter` | Run the agent on this account. |
-| `l` | Log in again. |
-| `e` | Edit label and priority. |
-| `d` | Enable or disable the account. |
-| `x` | Remove the account (asks to confirm). |
-| `m` / `g` | Toggle OpenCode models / cycle model scope on `Quota`. |
-| `PgUp` / `PgDn` | Scroll quota or model lines. |
-| `Esc` | Go back to the accounts list. |
+Press `2` to see accounts and quota states. `Enter` opens the selected account,
+`l` logs in, `Space` enables or disables it, `r` probes, `a` adds, `i` imports,
+and `f` opens filters. In account details, `Tab` cycles Quota, Sessions,
+Profile and Stats; arrows move between columns. `Esc` goes back.
 
 ### Sessions
 
-Press `3` (or `/sessions`) to browse and resume recoverable sessions. Sessions
-are grouped by project folder with collapsible `▾` / `▸` headers: the current
-directory appears first and starts expanded; other folders start collapsed.
-
-- `Enter` on a session resumes it on the owning account; `Enter` or `Space` on a
-  folder header expands or collapses it.
-- `/` searches within the loaded scope, `a` toggles current folder vs. all
-  folders, `m` loads more recent sessions per account, `c` clears scope, and `r`
-  reloads. Cached results appear at once while a background scan refreshes.
+Press `3` to browse recoverable sessions. `Enter` resumes the selected session
+on its owning account, or expands a folder. The list shows each session’s folder. `f` finds sessions,
+`a` toggles folders, `p` filters by provider, `u` by account, and `r` reloads.
+`/` opens the global Menu. Cached results remain available while scans run.
 
 ### Usage
 
-Press `4` (or `/telemetry`) to inspect token spend, cache efficiency, and quota
-use across periods:
-
-- **Period bar** (`[Today] 7d 30d All`): press `p` to cycle or focus the bar and
-  lock with `Enter` + `←` / `→`.
-- **Group selector** (`group ‹ account ›`): press `g` or lock with `Enter` +
-  `←` / `→` (`account`, `provider`, `model`, `day`, `week`, `month`, `mode`).
-- **Four summary cards**: `SPEND` (at API prices), `TOKENS`, `CACHE HIT`, and
-  `SESSIONS`, each with its delta against the preceding equal-length period.
-- **Daily spend sparkline** at API prices and a breakdown table
-  (`ACCOUNT  SES  TOKENS  HIT  SPEND  QUOTA USED`) with inline quota bars.
-- `Enter` on a table row opens its detail view (recent sessions, token class
-  breakdown, and daily trend); `←` / `Esc` returns to the table.
+Press `4` to inspect token use, cache efficiency and estimated spend. `f` opens
+period and grouping filters. `Enter` opens the selected row's details; `Esc`
+returns to the table.
 
 ### Settings
 
@@ -315,7 +205,7 @@ divider.
   how many more clean sessions are needed when fewer than 3 are recorded).
   `[ Calibrate ]` renders the before → after per-model diff inline with
   `[ Save ]` / `[ Discard ]`.
-- **Routing** opens the unified Routing screen (`[5 Settings]` tab bar), showing
+- **Routing** opens the unified Routing screen, showing
   project (`.toly.toml`) vs. global (`config.toml`) policy `‹ ›` selectors, the
   live selection queue per provider (`1 claude-host 45% ──▶ 2 claude-alt 0% ✗`),
   and inline fallback chains (`name: claude ▶ codex [ Edit ]`).
@@ -331,28 +221,15 @@ divider.
 | `→` / `l` / `Enter` | Enter the items pane from categories; lock a `‹ value ›` selector or activate a button. |
 | `Space` | Toggle checkboxes (`[x]` / `[ ]`) or lock a selector. |
 | `←` / `→` (while locked) | Cycle options (`Enter` saves, `Esc` restores old value). |
-| `←` / `h` / `Esc` | Return from items to categories, or from categories to the top tab bar. |
+| `←` / `h` / `Esc` | Return from items to categories, or go back. |
 
 ### Running from the dashboard
 
-`Enter` on a run line starts it with the defaults. `o` (or `[ Options… ]`) opens
-the two-column Run options screen (keeping the `[1 Home]` top tab bar):
-
-| Field (left column) | Choices |
-| --- | --- |
-| Agent | Providers with an enabled account (`‹ ›` lock-to-edit). |
-| Target | Automatic routing, one account, or a fallback chain from `config.toml`. |
-| Model | The default bucket, or another one measured on those accounts. |
-| Policy | The default, shown with where it comes from, or one policy for this run. |
-| Arguments | Passed to the agent, quoted as in a shell. `Ctrl-U` clears the line. |
-| Probe quota | Checkbox (`Space`/`Enter`) matching `--require-quota`. |
-
-The right column updates live as fields change, replacing the old separate dry
-run screen (`toly run --dry-run` in the CLI is unchanged): **WILL RUN** shows
-the chosen account, remaining quota and reset time; **WHY** explains the policy
-reason and lists skipped accounts with why each was skipped (when an account
-needs login, press `L` to jump straight to login); **COMMAND** shows the exact
-`toly run` command line. `[ Launch ]` starts the run and `[ Cancel ]` returns.
+`Enter` on a run line starts it with the defaults. `o` opens Run options,
+where you can choose agent, target, model, policy, arguments and whether to
+probe quota before running. The preview updates as fields change; `w` shows
+why the account was selected and the command. Choose **Run** to launch, or
+`Esc` to return. Arguments are passed to the agent using shell-style quoting.
 
 A short handoff screen names the agent and the account, unless animations are off.
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
@@ -374,10 +251,10 @@ The dashboard does not clear cooldowns; see
 
 The dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the
-[`theme` setting](configuration.md#top-level-keys). It uses 256 colours when the
-terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
-needs no special font. `animations` controls the armadillos, which stay still over
-SSH unless you ask for movement, and `mouse` lets the wheel move the selection.
+[`theme` setting](configuration.md#top-level-keys). It uses truecolor when the
+terminal supports it, and none when `NO_COLOR` is set. With `TERM=dumb`, bare `toly` lists accounts.
+It uses Unicode glyphs. `animations` controls motion, and `mouse` lets the
+wheel move the selection.
 
 During a probe you ask for, each account is refreshed as soon as
 its provider answers, and the dashboard shows how many have finished.
@@ -536,17 +413,10 @@ provider.
 
 ## First run of the dashboard
 
-When no account is configured, `toly` opens a four-step guided setup: the
-import checklist, whether to share anonymous usage (token counts, quota drops,
-model, effort and plan tier; never prompts, code, file names, account names or
-times of day; changeable later in `5 Settings`), whether the armadillo looks
-right (answering no uses text instead; changeable later in `5 Settings`), and a
-guided summary listing what was imported (`✓` / `!`), a direct
-`[ Log in to <id> now ]` button when any imported account needs sign-in, a
-`[ Go to Home ]` button, and a quick overview of tabs `1`–`6`. No update check
-runs until the setup is finished. `s` skips a step and `Esc` leaves the setup.
-Finishing or leaving it is remembered, so it does not open again; quitting with
-`Ctrl-C` is not. It never opens when there is an account.
+On first run, the dashboard scans for installed CLI accounts and offers to
+import them or add one manually. `r` retries discovery, `s` or `Esc` leaves
+setup, and `q` quits. After import, use Accounts (`2`) and `l` to log in to an
+account that needs authentication. No update check runs before setup finishes.
 
 ## Settings in the dashboard
 

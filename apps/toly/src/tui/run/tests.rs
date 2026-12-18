@@ -55,6 +55,9 @@ fn decline_keeps_terminal_usable() {
         accounts: vec![],
         state_file: dir.path().join("state.json"),
         asked: Arc::new(Mutex::new(vec![])),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let account: AccountId = "work".parse().expect("account");
     let handoff = crate::tui::launch::flow::Handoff {
@@ -81,6 +84,9 @@ struct Probing {
     accounts: Vec<AccountConfig>,
     state_file: std::path::PathBuf,
     asked: Arc<Mutex<Vec<String>>>,
+    child: Option<FakeLimitedChild>,
+    probe_gate: Option<Arc<ProbeGate>>,
+    paid: Option<AccountId>,
 }
 
 impl Host for Probing {
@@ -94,7 +100,15 @@ impl Host for Probing {
             .clone();
         self.asked.lock().expect("lock").push(id.to_string());
         let file = self.state_file.clone();
+        let gate = self.probe_gate.clone();
         Box::new(move |_, _| {
+            if let Some(gate) = gate {
+                gate.entered.send(()).expect("report probe start");
+                gate.release
+                    .lock()
+                    .expect("gate")
+                    .recv_timeout(Duration::from_secs(10))?;
+            }
             RuntimeState::update_locked(&file, |state| {
                 let status = state.status_for_mut(&id);
                 status.last_probed_at = Some(Utc::now());
@@ -102,7 +116,10 @@ impl Host for Probing {
                     status.set_probe_failure(ProbeFailure::other("offline"));
                 }
             })?;
-            Ok(String::new())
+            if id.as_str() == "down" {
+                anyhow::bail!("offline");
+            }
+            Ok("Probe complete".to_owned())
         })
     }
 
@@ -175,8 +192,28 @@ impl Host for Probing {
     fn plan(&self, _: &RunRequest, _: &RuntimeState) -> Result<RunPlan> {
         unimplemented!()
     }
-    fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
-        anyhow::bail!("paid usage was not accepted")
+    fn run_agent(&mut self, _: &RunRequest, observer: &mut dyn RunObserver) -> Result<AgentExit> {
+        if let Some(account) = &self.paid {
+            let question = crate::run::paid_usage::PaidQuestion {
+                account: account.clone(),
+                offer: toly_core::PaidUsageOffer {
+                    reading: toly_core::MetricReading::Credits {
+                        balance: Some("10".into()),
+                        unlimited: false,
+                    },
+                    resets_at: None,
+                },
+            };
+            anyhow::ensure!(
+                !observer.confirm_paid_usage(&question)?,
+                "unexpected paid approval"
+            );
+            anyhow::bail!("paid usage was not accepted");
+        }
+        let Some(child) = &self.child else {
+            anyhow::bail!("paid usage was not accepted");
+        };
+        child.run(&self.state_file, observer)
     }
     fn login(&mut self, _: &AccountId) -> Result<()> {
         unimplemented!()
@@ -222,6 +259,9 @@ fn automatic_refreshes_take_in_readings_without_a_status_and_back_off_failures()
         accounts: vec![account("up"), account("down")],
         state_file: state_file.clone(),
         asked: Arc::default(),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let mut feed = Feed::new(&state_file, RefreshSettings::default());
     let (mut state, mut status) = (RuntimeState::default(), String::new());
@@ -252,6 +292,9 @@ fn automatic_refreshes_wait_while_the_user_watches_a_probe() {
         )],
         state_file: state_file.clone(),
         asked: Arc::default(),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let mut feed = Feed::new(&state_file, RefreshSettings::default());
     let state = RuntimeState::default();
@@ -313,6 +356,9 @@ fn live_telemetry_refresh_polls_host_while_telemetry_screen_is_open() {
         )],
         state_file: dir.path().join("state.json"),
         asked: Arc::default(),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let options = UiOptions::resolve(&toly_store::AppConfig::default(), |_| None);
     let mut interface = Interface::new(options, std::path::PathBuf::from("."));
@@ -358,6 +404,9 @@ fn load_telemetry_and_doctor_run_off_ui_thread_and_cache_revisits() {
         )],
         state_file: dir.path().join("state.json"),
         asked: Arc::default(),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let state = RuntimeState::default();
     let options = UiOptions::resolve(&toly_store::AppConfig::default(), |_| None);
@@ -631,6 +680,9 @@ fn interaction_uses_isolated_home_xdg_and_cache_first_feed() {
         accounts: fixture.accounts.clone(),
         state_file: state_file.clone(),
         asked: Arc::default(),
+        child: None,
+        probe_gate: None,
+        paid: None,
     };
     let config = toly_store::AppConfig {
         accounts: fixture.accounts.clone(),
@@ -1134,29 +1186,37 @@ impl Host for StalledDiscoveryHost {
 
 fn render_all_tiers_no_color(interface: &Interface, shown: Shown<'_>) -> Vec<((u16, u16), String)> {
     use crate::tui::testing::with_single_spaces;
-    [(80, 24), (120, 40), (200, 55)]
-        .into_iter()
-        .map(|(cols, rows)| {
-            let (lines, colors) = draw_interface_text(interface, shown, cols, rows);
-            assert!(
-                colors.iter().all(|(fg, bg)| {
-                    !matches!(fg, ratatui::style::Color::Rgb(..))
-                        && !matches!(bg, ratatui::style::Color::Rgb(..))
-                }),
-                "NO_COLOR at {cols}x{rows} must not emit RGB truecolor escapes"
-            );
-            let populated = lines.iter().filter(|line| !line.trim().is_empty()).count();
-            assert!(
-                populated >= 4,
-                "rendered screen at {cols}x{rows} left too much empty body ({populated} rows)"
-            );
-            assert!(
-                !lines[usize::from(rows - 1)].trim().is_empty(),
-                "footer row must be populated at {cols}x{rows}"
-            );
-            ((cols, rows), with_single_spaces(&lines))
-        })
-        .collect()
+    [
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ]
+    .into_iter()
+    .map(|(cols, rows)| {
+        let (lines, colors) = draw_interface_text(interface, shown, cols, rows);
+        assert!(
+            colors.iter().all(|(fg, bg)| {
+                !matches!(fg, ratatui::style::Color::Rgb(..))
+                    && !matches!(bg, ratatui::style::Color::Rgb(..))
+            }),
+            "NO_COLOR at {cols}x{rows} must not emit RGB truecolor escapes"
+        );
+        let populated = lines.iter().filter(|line| !line.trim().is_empty()).count();
+        assert!(
+            populated >= 4,
+            "rendered screen at {cols}x{rows} left too much empty body ({populated} rows)"
+        );
+        assert!(
+            !lines[usize::from(rows - 1)].trim().is_empty(),
+            "footer row must be populated at {cols}x{rows}"
+        );
+        ((cols, rows), with_single_spaces(&lines))
+    })
+    .collect()
 }
 
 #[test]
@@ -1243,7 +1303,7 @@ fn stalled_profile_size_preserves_input() {
 }
 
 #[test]
-fn stale_preview_cannot_authorize_replacement() {
+fn stale_add_preview_does_not_authorize_renamed_target() {
     use crate::tui::testing::with_single_spaces;
     use crossterm::event::{KeyCode, KeyModifiers};
     use std::sync::mpsc;
@@ -1289,7 +1349,8 @@ fn stale_preview_cannot_authorize_replacement() {
     let mut state = RuntimeState::default();
     interface.manage(&mut host, &mut state, open_add);
 
-    // Move from Provider to Name and rename target to "work" before first preview finishes.
+    // Move from Create through Provider to Name before the first preview finishes.
+    let _ = interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
     let _ = interface.on_key(KeyCode::Down, KeyModifiers::NONE, shown, Duration::ZERO);
     for ch in "work".chars() {
         if let Step::Manage(change) =
@@ -1909,5 +1970,727 @@ fn update_finishes_after_leaving_view() {
             text.contains("v9.8.0 available") && text.contains("Install v9.8.0"),
             "completed release result lost after re-entering Updates:\n{text}"
         );
+    }
+}
+
+#[test]
+fn stalled_worker_does_not_capture_quit() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let (release, rx) = mpsc::channel();
+    let host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    host.welcome_rx.lock().expect("lock").push(rx);
+    let mut options = no_color_options();
+    options.first_run = true;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        Step::Quit
+    );
+    release.send(Vec::new()).expect("release scan");
+}
+
+#[test]
+fn first_run_to_login_journey() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let mut host = StalledDiscoveryHost::new(fixture.accounts.clone());
+    let mut options = no_color_options();
+    options.first_run = true;
+    let mut interface = init_interface(&host, &RuntimeState::default(), options, None);
+    assert_eq!(interface.screen, Screen::Welcome);
+    let Step::Manage(effect) =
+        interface.on_key(KeyCode::Esc, KeyModifiers::NONE, shown, Duration::ZERO)
+    else {
+        panic!("finish setup")
+    };
+    interface.manage(&mut host, &mut RuntimeState::default(), effect);
+    assert_eq!(interface.screen, Screen::Home);
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('2'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        Step::Stay
+    );
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('l'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        Step::Login("claude-work".parse().expect("id"))
+    );
+}
+
+/// A controlled child that reports a limit after receiving terminal input.
+struct FakeLimitedChild {
+    held: Arc<std::sync::atomic::AtomicBool>,
+    account: AccountConfig,
+    cooldown: toly_core::CooldownEntry,
+}
+
+impl FakeLimitedChild {
+    fn run(&self, state_file: &Path, observer: &mut dyn RunObserver) -> Result<AgentExit> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::Ordering;
+
+        assert!(!self.held.load(Ordering::SeqCst), "child must own terminal");
+        let fixture = NavFixture::new();
+        let model = fixture.model();
+        let profile = |_: &AccountConfig| String::new();
+        let shown = fixture.shown(&model, &profile);
+        let mut interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+        interface.input_owner = crate::tui::run::screen::InputOwner::Child;
+        for code in [
+            crossterm::event::KeyCode::Char('q'),
+            crossterm::event::KeyCode::Char('/'),
+            crossterm::event::KeyCode::Char('2'),
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyCode::Esc,
+        ] {
+            assert_eq!(
+                interface.on_key(
+                    code,
+                    crossterm::event::KeyModifiers::NONE,
+                    shown,
+                    Duration::ZERO
+                ),
+                Step::Stay
+            );
+            assert_eq!(interface.screen, Screen::Home);
+        }
+        let selection = crate::run::decision::Selection {
+            account: self.account.clone(),
+            bucket: toly_core::ModelBucket::default_bucket(),
+            reason: crate::run::decision::SelectionReason::Policy,
+        };
+        observer.validate_selection(&selection)?;
+        observer.launching(&selection);
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "IFS= read -r line; printf 'child-input:%s' \"$line\"; exit 1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .expect("child stdin")
+            .write_all(b"q/2\n")?;
+        let output = child.wait_with_output()?;
+        assert_eq!(output.stdout, b"child-input:q/2");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(!self.held.load(Ordering::SeqCst));
+
+        // The fake host plays the same persistence role as the real launcher.
+        RuntimeState::update_locked(state_file, |state| {
+            state
+                .status_for_mut(&self.account.id)
+                .set_cooldown(self.cooldown.clone());
+        })?;
+        observer.rate_limited(&self.account.id, &self.cooldown);
+        Ok(AgentExit::from_code(1))
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn limit_child_restores_terminal_and_persists_cooldown() {
+    use crate::tui::terminal::TerminalSession;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use toly_mascot::Motion;
+
+    struct FakeTerminal {
+        held: Arc<AtomicBool>,
+        events: Vec<&'static str>,
+        drawn: String,
+        size: (u16, u16),
+    }
+    impl TerminalSession for FakeTerminal {
+        fn draw_frame(&mut self, render: impl FnOnce(&mut ratatui::Frame<'_>)) -> Result<()> {
+            assert!(
+                self.held.load(Ordering::SeqCst),
+                "draw while child owns terminal"
+            );
+            self.events.push("draw");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+                self.size.0,
+                self.size.1,
+            ))?;
+            terminal.draw(render)?;
+            assert!(
+                terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .all(|cell| cell.fg == ratatui::style::Color::Reset
+                        && cell.bg == ratatui::style::Color::Reset)
+            );
+            self.drawn.push_str(&crate::tui::testing::buffer_to_text(
+                terminal.backend().buffer(),
+            ));
+            Ok(())
+        }
+        fn release(&mut self) {
+            assert!(self.held.swap(false, Ordering::SeqCst));
+            self.events.push("release");
+        }
+        fn reclaim(&mut self) -> Result<()> {
+            assert!(!self.held.swap(true, Ordering::SeqCst));
+            self.events.push("reclaim");
+            Ok(())
+        }
+        fn discard_typed_ahead(&mut self) -> Result<()> {
+            assert!(self.held.load(Ordering::SeqCst));
+            self.events.push("discard");
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temporary state");
+    let account = AccountConfig::new(
+        "work".parse().expect("id"),
+        ProviderKind::Codex,
+        "Work".parse().expect("label"),
+    );
+    let cooldown = toly_core::CooldownEntry {
+        bucket: toly_core::ModelBucket::default_bucket(),
+        resets_at: Utc::now() + chrono::TimeDelta::hours(1),
+        reason: "fake child limit".into(),
+        ran_model: None,
+    };
+    for size in [
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let file = dir.path().join(format!("state-{}-{}.json", size.0, size.1));
+        let held = Arc::new(AtomicBool::new(true));
+        let mut terminal = FakeTerminal {
+            held: held.clone(),
+            events: Vec::new(),
+            drawn: String::new(),
+            size,
+        };
+        let mut host = Probing {
+            accounts: vec![account.clone()],
+            state_file: file.clone(),
+            asked: Arc::default(),
+            child: Some(FakeLimitedChild {
+                held,
+                account: account.clone(),
+                cooldown: cooldown.clone(),
+            }),
+            probe_gate: None,
+            paid: None,
+        };
+        let handoff = crate::tui::launch::flow::Handoff {
+            asked: "codex".into(),
+            account: Some(account.id.clone()),
+            request: RunRequest::on_account(account.id.clone()),
+        };
+        let look = crate::tui::launch::flow::Look {
+            theme: no_color_options().theme,
+            mascot: Mascot::new(Motion::Off, no_color_options().theme.color_mode()),
+        };
+        let end =
+            crate::tui::launch::flow::run_session_with(&mut terminal, look, &mut host, handoff)
+                .expect("handoff");
+        assert_eq!(terminal.events, ["draw", "release", "reclaim", "discard"]);
+        assert!(!terminal.drawn.contains("child-input:q/2"));
+        assert_eq!(end.outcome(), crate::tui::launch::Outcome::RateLimited);
+        assert_eq!(end.record.limit.expect("limit").account, account.id);
+        let mut restored = RuntimeState::default();
+        Feed::new(&file, RefreshSettings::default()).reload(&mut restored);
+        assert_eq!(
+            restored
+                .status_for(&account.id)
+                .expect("saved account")
+                .cooldowns
+                .as_slice(),
+            std::slice::from_ref(&cooldown)
+        );
+        terminal
+            .draw_frame(|_| {})
+            .expect("dashboard usable after return");
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn account_state_matrix_is_readable_at_all_sizes_without_color() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use ratatui::style::Color;
+    use toly_core::{AccountHealth, AccountStatus, ModelBucket, QuotaWindow, RemainingPercent};
+
+    let account = |id: &str, provider| {
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        )
+    };
+    let now = Utc::now();
+    let ready = account("ready", ProviderKind::Claude);
+    let unknown = account("unmeasured", ProviderKind::Codex);
+    let mut disabled = account("disabled", ProviderKind::Copilot);
+    disabled.enabled = false;
+    let cooling = account("cooling", ProviderKind::Codex);
+    let failed = account("failed", ProviderKind::Claude);
+    let long = account(
+        "very-long-account-name-that-needs-truncation-in-narrow-columns",
+        ProviderKind::Codex,
+    );
+    let mut ready_status = AccountStatus::empty(ready.id.clone());
+    ready_status.last_probed_at = Some(now);
+    ready_status.windows.push(QuotaWindow {
+        window_name: "5h".into(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: Some(RemainingPercent::try_from(70).expect("percent")),
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    let mut cooling_status = AccountStatus::empty(cooling.id.clone());
+    cooling_status.set_cooldown(toly_core::CooldownEntry {
+        bucket: ModelBucket::default_bucket(),
+        resets_at: now + chrono::TimeDelta::hours(1),
+        reason: "test".into(),
+        ran_model: None,
+    });
+    let mut failed_status = AccountStatus::empty(failed.id.clone());
+    failed_status.set_probe_failure(ProbeFailure::other("offline"));
+    let many: Vec<_> = (0..12)
+        .map(|index| account(&format!("account-{index:02}"), ProviderKind::Codex))
+        .collect();
+    let cases = [
+        ("empty", vec![], vec![], None),
+        (
+            "unmeasured",
+            vec![unknown.clone()],
+            vec![],
+            Some(AccountHealth::Unknown),
+        ),
+        (
+            "mixed",
+            vec![ready.clone(), unknown, disabled.clone(), cooling.clone()],
+            vec![ready_status, cooling_status.clone()],
+            Some(AccountHealth::Ready),
+        ),
+        ("long", vec![long], vec![], Some(AccountHealth::Unknown)),
+        (
+            "disabled",
+            vec![disabled],
+            vec![],
+            Some(AccountHealth::Disabled),
+        ),
+        (
+            "blocked",
+            vec![cooling, failed],
+            vec![cooling_status, failed_status],
+            Some(AccountHealth::Cooling(Some(chrono::TimeDelta::hours(1)))),
+        ),
+        ("many", many, vec![], Some(AccountHealth::Unknown)),
+    ];
+    for (name, accounts, statuses, expected) in cases {
+        if let Some(expected) = expected {
+            let first = &accounts[0];
+            let actual = AccountStatus::classify(
+                first,
+                statuses.iter().find(|status| status.account_id == first.id),
+                &ModelBucket::default_bucket(),
+                now,
+            );
+            assert_eq!(
+                std::mem::discriminant(&actual),
+                std::mem::discriminant(&expected),
+                "{name}"
+            );
+        }
+        let mut fixture = NavFixture::new();
+        fixture.accounts = accounts;
+        fixture.state.statuses = statuses;
+        fixture.routes.clear();
+        if matches!(name, "unmeasured" | "mixed" | "long" | "many") {
+            fixture.routes.push(AgentRoute {
+                target: AgentTarget::Provider(fixture.accounts[0].provider),
+                selection: Ok(crate::run::decision::Selection {
+                    account: fixture.accounts[0].clone(),
+                    bucket: ModelBucket::default_bucket(),
+                    reason: crate::run::decision::SelectionReason::Policy,
+                }),
+            });
+        }
+        let model = fixture.model();
+        let profile = |_: &AccountConfig| String::new();
+        let shown = fixture.shown(&model, &profile);
+        let mut interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+        for (cols, rows) in [
+            (80, 24),
+            (100, 30),
+            (120, 40),
+            (140, 45),
+            (200, 55),
+            (235, 55),
+            (300, 60),
+        ] {
+            let (lines, colors) = draw_interface_text(&interface, shown, cols, rows);
+            assert!(
+                colors
+                    .iter()
+                    .all(|&(fg, bg)| fg == Color::Reset && bg == Color::Reset),
+                "{name} {cols}x{rows}"
+            );
+            assert!(
+                !lines[usize::from(rows - 1)].trim().is_empty(),
+                "{name} footer {cols}x{rows}"
+            );
+            let text = lines.join("\n");
+            assert!(
+                text.contains("Enter") && text.contains("Help"),
+                "{name} missing action or exit {cols}x{rows}:\n{text}"
+            );
+            if name == "mixed" && cols >= 100 {
+                assert!(
+                    text.contains("disabled") && text.contains("cooling"),
+                    "mixed account identities {cols}x{rows}:\n{text}"
+                );
+            }
+        }
+        if name == "many" {
+            assert_eq!(
+                interface.on_key(
+                    KeyCode::Char('2'),
+                    KeyModifiers::NONE,
+                    shown,
+                    Duration::ZERO
+                ),
+                Step::Stay
+            );
+            assert_eq!(
+                interface.on_key(KeyCode::End, KeyModifiers::NONE, shown, Duration::ZERO),
+                Step::Stay
+            );
+            assert_eq!(
+                interface.on_key(
+                    KeyCode::Char('l'),
+                    KeyModifiers::NONE,
+                    shown,
+                    Duration::ZERO
+                ),
+                Step::Login("account-11".parse().expect("last id"))
+            );
+            assert_eq!(
+                interface.on_key(
+                    KeyCode::Char('1'),
+                    KeyModifiers::NONE,
+                    shown,
+                    Duration::ZERO
+                ),
+                Step::Stay
+            );
+        }
+        let step = interface.on_key(KeyCode::Enter, KeyModifiers::NONE, shown, Duration::ZERO);
+        if fixture.routes.is_empty() {
+            assert!(!matches!(step, Step::Launch(_)), "{name} must not launch");
+        } else {
+            assert!(
+                matches!(step, Step::Launch(_)),
+                "{name} must launch: {step:?}"
+            );
+        }
+    }
+}
+
+struct ProbeGate {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn slow_failed_refresh_is_silent_until_manually_requested() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use std::sync::mpsc;
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    let dir = tempfile::tempdir().expect("temporary state");
+    let file = dir.path().join("state.json");
+    let account = AccountConfig::new(
+        "down".parse().expect("id"),
+        ProviderKind::Codex,
+        "down".parse().expect("label"),
+    );
+    let mut disabled = AccountConfig::new(
+        "disabled".parse().expect("id"),
+        ProviderKind::Claude,
+        "disabled".parse().expect("label"),
+    );
+    disabled.enabled = false;
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let host = Probing {
+        accounts: vec![account.clone(), disabled],
+        state_file: file.clone(),
+        asked: Arc::default(),
+        child: None,
+        probe_gate: Some(Arc::new(ProbeGate {
+            entered: started_tx,
+            release: Mutex::new(release_rx),
+        })),
+        paid: None,
+    };
+    let mut fixture = NavFixture::new();
+    fixture.accounts = host.accounts.clone();
+    fixture.routes.clear();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let mut interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+    let mut feed = Feed::new(&file, RefreshSettings::default());
+    let mut state = RuntimeState::default();
+    let mut status = String::new();
+    feed.refresh(&host, &state, Utc::now());
+    started_rx
+        .recv_timeout(TIMEOUT)
+        .expect("silent worker started");
+    assert!(feed.pending.is_none());
+    assert_eq!(feed.refreshing.len(), 1);
+    assert_eq!(*host.asked.lock().expect("lock"), ["down"]);
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            !text.contains("Probing accounts"),
+            "background refresh must be silent"
+        );
+    }
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        Step::Quit
+    );
+    release_tx.send(()).expect("release silent probe");
+    let deadline = Instant::now() + TIMEOUT;
+    while !feed.refreshing.is_empty() {
+        assert!(Instant::now() < deadline, "silent probe did not finish");
+        feed.sync(&mut state, &mut status);
+        std::thread::yield_now();
+    }
+    assert!(
+        status.is_empty(),
+        "background error must not replace the status line"
+    );
+    assert!(
+        state
+            .status_for(&account.id)
+            .expect("reading")
+            .last_probe_error
+            .is_some()
+    );
+
+    assert_eq!(
+        interface.on_key(
+            KeyCode::Char('r'),
+            KeyModifiers::NONE,
+            shown,
+            Duration::ZERO
+        ),
+        Step::Probe
+    );
+    assert!(feed.probe(&host, Some(&account.id), &state));
+    started_rx
+        .recv_timeout(TIMEOUT)
+        .expect("manual worker started");
+    assert!(
+        feed.pending
+            .as_ref()
+            .expect("watched probe")
+            .status_line('*')
+            .contains("Probing accounts")
+    );
+    interface.show_probe(feed.pending.as_ref().expect("watched probe"), Utc::now());
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Probing accounts"),
+            "manual probe should show progress: {text}"
+        );
+    }
+    feed.refresh(&host, &state, Utc::now() + chrono::TimeDelta::hours(1));
+    assert!(
+        feed.refreshing.is_empty(),
+        "automatic refresh waits for watched probe"
+    );
+    release_tx.send(()).expect("release manual probe");
+    let deadline = Instant::now() + TIMEOUT;
+    while feed.pending.is_some() {
+        assert!(Instant::now() < deadline, "manual probe did not finish");
+        feed.sync(&mut state, &mut status);
+        std::thread::yield_now();
+    }
+    assert!(
+        status.contains("Probe error") && status.contains("offline"),
+        "{status}"
+    );
+    interface.status.clone_from(&status);
+    for (_, text) in render_all_tiers_no_color(&interface, shown) {
+        assert!(
+            text.contains("Probe error") && text.contains("offline"),
+            "failure should be visible: {text}"
+        );
+    }
+    assert_eq!(*host.asked.lock().expect("lock"), ["down", "down"]);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn paid_decline_restores_terminal_at_all_sizes_without_color() {
+    use crate::tui::terminal::TerminalSession;
+    use ratatui::style::Color;
+    use std::process::{Command, Stdio};
+    use toly_mascot::Motion;
+
+    struct FakeTerminal {
+        held: bool,
+        size: (u16, u16),
+        events: Vec<&'static str>,
+    }
+    impl TerminalSession for FakeTerminal {
+        fn draw_frame(&mut self, render: impl FnOnce(&mut ratatui::Frame<'_>)) -> Result<()> {
+            assert!(self.held);
+            self.events.push("draw");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+                self.size.0,
+                self.size.1,
+            ))?;
+            terminal.draw(render)?;
+            assert!(
+                terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+            );
+            Ok(())
+        }
+        fn release(&mut self) {
+            assert!(self.held);
+            self.held = false;
+            self.events.push("release");
+        }
+        fn reclaim(&mut self) -> Result<()> {
+            assert!(!self.held);
+            self.held = true;
+            self.events.push("reclaim");
+            Ok(())
+        }
+        fn discard_typed_ahead(&mut self) -> Result<()> {
+            assert!(self.held);
+            self.events.push("discard");
+            Ok(())
+        }
+    }
+
+    // The actual confirmation reads stdin. Give the nested test a non-terminal so
+    // it deterministically declines, even when the outer test runner has a TTY.
+    const CHILD_ENV: &str = "TOLY_TEST_PAID_DECLINE_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tui::run::tests::paid_decline_restores_terminal_at_all_sizes_without_color",
+            ])
+            .env(CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run isolated confirmation");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temporary state");
+    let account: AccountId = "work".parse().expect("id");
+    for size in [
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let mut terminal = FakeTerminal {
+            held: true,
+            size,
+            events: Vec::new(),
+        };
+        let mut host = Probing {
+            accounts: vec![],
+            state_file: dir.path().join("state.json"),
+            asked: Arc::default(),
+            child: None,
+            probe_gate: None,
+            paid: Some(account.clone()),
+        };
+        let end = crate::tui::launch::flow::run_session_with(
+            &mut terminal,
+            crate::tui::launch::flow::Look {
+                theme: no_color_options().theme,
+                mascot: Mascot::new(Motion::Off, no_color_options().theme.color_mode()),
+            },
+            &mut host,
+            crate::tui::launch::flow::Handoff {
+                asked: "codex".into(),
+                account: Some(account.clone()),
+                request: RunRequest::on_account(account.clone()),
+            },
+        )
+        .expect("handoff");
+        assert!(end.record.account().is_none());
+        assert!(
+            end.result
+                .expect_err("declined")
+                .contains("paid usage was not accepted")
+        );
+        assert_eq!(
+            terminal.events,
+            [
+                "draw", "release", "reclaim", "discard", "release", "reclaim", "discard"
+            ]
+        );
+        terminal.draw_frame(|_| {}).expect("dashboard restored");
+        assert!(!host.state_file.exists());
     }
 }
