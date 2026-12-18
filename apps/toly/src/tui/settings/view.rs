@@ -36,6 +36,8 @@ const CHART_CHROME_ROWS: usize = 5;
 const MAX_CHART_PLOT_ROWS: usize = 16;
 /// Number of evenly spaced context-size ticks along the X-axis (`0`, `25%`, `50%`, `75%`, `100%`).
 const CHART_X_TICKS: usize = 5;
+/// Column where provider update commands start (`"  "` + 10-char name + `" "`).
+const PROVIDER_CMD_INDENT: usize = 13;
 /// Native provider compaction ceiling percentage of the context window.
 const NATIVE_COMPACT_PCT: u64 = 92;
 /// Width of the left-hand category sidebar in Settings.
@@ -383,10 +385,13 @@ impl SettingsFrame<'_> {
                                 "package manager / manual".to_owned()
                             }
                         });
-                        push(Line::styled(
-                            format!("  {:<10} {detail}", target.provider.as_str()),
-                            self.theme.muted(),
-                        ));
+                        for line in format_provider_command_lines(
+                            target.provider.as_str(),
+                            &detail,
+                            list_width,
+                        ) {
+                            push(Line::styled(line, self.theme.muted()));
+                        }
                     }
                 }
             }
@@ -844,7 +849,7 @@ impl SettingsFrame<'_> {
 
     fn chart_x_axis_line(&self, cols: usize) -> Line<'static> {
         let mut axis = vec!['─'; cols];
-        for tick in 0..CHART_X_TICKS {
+        for tick in 1..CHART_X_TICKS {
             let pos = tick * cols.saturating_sub(1) / (CHART_X_TICKS - 1);
             if pos < cols {
                 axis[pos] = '┴';
@@ -1021,6 +1026,48 @@ fn format_y_tick(val: f64, usd_mode: bool) -> String {
 }
 
 /// Places evenly spaced X-axis tick labels (`0`, `50k`, `100k`, `150k`, `200k`) without collisions.
+/// Wraps a provider update command on spaces with hanging indentation aligned to the command column.
+fn format_provider_command_lines(provider: &str, detail: &str, width: usize) -> Vec<String> {
+    let prefix = format!("  {provider:<10} ");
+    let avail = width.saturating_sub(PROVIDER_CMD_INDENT);
+    if avail == 0 || detail.chars().count() <= avail {
+        return vec![format!("{prefix}{detail}")];
+    }
+    let indent = " ".repeat(PROVIDER_CMD_INDENT);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in detail.split_whitespace() {
+        let needed = if current.is_empty() {
+            word.chars().count()
+        } else {
+            current.chars().count() + 1 + word.chars().count()
+        };
+        if !current.is_empty() && needed > avail {
+            lines.push(std::mem::replace(&mut current, word.to_owned()));
+        } else {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(idx, part)| {
+            let lead = if idx == 0 {
+                prefix.as_str()
+            } else {
+                indent.as_str()
+            };
+            format!("{lead}{part}")
+        })
+        .collect()
+}
+
 fn chart_x_tick_labels(window_k: u64, cols: usize) -> String {
     let total = CHART_Y_GUTTER + cols;
     let mut buf = vec![' '; total];
@@ -1217,5 +1264,45 @@ mod tests {
             metric_line.contains("First-token latency   ‹ default (off) ›"),
             "expected gap after long metric name, got `{metric_line}`"
         );
+    }
+
+    #[test]
+    fn wrapped_provider_update_command_uses_hanging_indent() {
+        let cmd = "/home/user/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode upgrade";
+        let lines = format_provider_command_lines("opencode", cmd, 96);
+        assert_eq!(
+            lines,
+            vec![
+                "  opencode   /home/user/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode",
+                "             upgrade",
+            ]
+        );
+        let short = format_provider_command_lines("claude", "claude update", 80);
+        assert_eq!(short, vec!["  claude     claude update"]);
+    }
+
+    #[test]
+    fn chart_x_axis_omits_tick_adjacent_to_origin_corner() {
+        let state = SettingsState::default();
+        let theme = Theme::default();
+        let frame = SettingsFrame {
+            state: &state,
+            theme: &theme,
+        };
+        let line: String = frame
+            .chart_x_axis_line(41)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            line.contains("└─"),
+            "expected horizontal rule after origin corner, got `{line}`"
+        );
+        assert!(
+            !line.contains("└┴"),
+            "unexpected tick glued to origin corner in `{line}`"
+        );
+        assert_eq!(line.matches('┴').count(), CHART_X_TICKS - 1);
     }
 }

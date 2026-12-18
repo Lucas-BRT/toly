@@ -883,8 +883,12 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
             "expected >= {min_y_rows} Y-axis plot rows at {w}x{h}:\n{drawn}"
         );
         assert!(
-            drawn.contains('└'),
+            drawn.contains("└─"),
             "missing X-axis corner at {w}x{h}:\n{drawn}"
+        );
+        assert!(
+            !drawn.contains("└┴"),
+            "unexpected X-axis tick adjacent to corner at {w}x{h}:\n{drawn}"
         );
     }
     assert_native_optimal_chart_marks_native_trigger(&config, report, &theme);
