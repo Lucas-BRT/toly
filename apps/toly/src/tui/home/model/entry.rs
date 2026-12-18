@@ -56,7 +56,7 @@ impl Action {
             Self::Import => "import",
             Self::Help => "help",
             Self::Quit => "quit",
-            Self::Search(_) => "filter",
+            Self::Search(_) => "search",
             Self::Explain(_) => "details",
             Self::Sessions(_)
             | Self::Telemetry(_)

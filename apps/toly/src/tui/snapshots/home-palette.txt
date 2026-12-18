@@ -8,17 +8,17 @@
 │ > /run                          Route to the best account and run its CLI    │
 │   /resume                       Continue a saved or active session           │
 │   /accounts                     Quotas, cooldowns, logins and profiles       │
-│   /telemetry                    Usage, cache hits, reported vs estimated cost│
+│   /usage                        Usage, cache hits, reported vs estimated cost│
 │   /add                          Create an isolated profile and log in        │
 │   /import                       Copy installed CLI logins into profiles      │
 │   /login                        Authenticate or re-login an account          │
 │   /probe                        Refresh quota windows                        │
-│   /routing                      Project pins, chains and selection policy    │
+│   /routing                      Settings > Routing: pins, chains and policy  │
 │   /doctor                       Check binaries, profiles and permissions     │
 │   /settings                     Preferences, theme, mascot and autocompact   │
 │   /setup                        Background probe timer and shell setup       │
 │   ↓ 3 more                                                                   │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ choose  enter filter  tab complete  esc close                             │
+│ ↑↓ choose  enter search  tab complete  esc close                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
