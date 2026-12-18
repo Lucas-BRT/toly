@@ -149,6 +149,13 @@ impl QuotaWindow {
         self.window_name == "unlimited" || self.window_name.ends_with("-unlimited")
     }
 
+    /// Returns `true` when this window is a login/plan marker (`auth`, `auth:<tier>`) rather
+    /// than a measurable quota window.
+    #[must_use]
+    pub fn is_auth_marker(&self) -> bool {
+        self.window_name == "auth" || self.window_name.starts_with("auth:")
+    }
+
     /// The known length of this window, if its name tells it.
     #[must_use]
     pub fn period(&self) -> Option<WindowPeriod> {
@@ -202,5 +209,20 @@ mod window_period_tests {
         for name in ["primary", "chat", "auth"] {
             assert_eq!(period(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn auth_markers_are_distinguished_from_quota_windows() {
+        let mk = |name: &str| QuotaWindow {
+            window_name: name.to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+            remaining_hundredths: None,
+        };
+        assert!(mk("auth").is_auth_marker());
+        assert!(mk("auth:pro").is_auth_marker());
+        assert!(!mk("5h").is_auth_marker());
+        assert!(!mk("43200m").is_auth_marker());
     }
 }

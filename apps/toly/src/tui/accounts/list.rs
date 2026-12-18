@@ -3,7 +3,9 @@
 use super::modes::{provider_display_name, provider_short_name};
 use super::view::{AccountsFrame, fit_with_pad, format_prototype_reset};
 use super::{AccountState, AccountsData, AccountsEffect, AccountsState, FilterMode, SortMode};
-use crate::tui::quota::{QuotaFreshness, QuotaReading, health_style, span, state_style};
+use crate::tui::quota::{
+    QuotaFreshness, QuotaReading, health_style, metric_window_label, span, state_style,
+};
 use crate::tui::theme::ThemeRole;
 use crate::tui::view::{
     AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellLayout,
@@ -575,10 +577,11 @@ impl AccountsFrame<'_> {
             .windows
             .iter()
             .filter(|w| {
-                w.remaining.is_some()
-                    || w.is_unlimited()
-                    || w.has_reset_at(now)
-                    || w.resets_at.is_some()
+                !w.is_auth_marker()
+                    && (w.remaining.is_some()
+                        || w.is_unlimited()
+                        || w.has_reset_at(now)
+                        || w.resets_at.is_some())
             })
             .collect();
         windows.sort_by_key(|w| {
@@ -626,7 +629,7 @@ impl AccountsFrame<'_> {
         for metric in &st.metrics {
             let is_stale = st.last_probe_error.is_some() || metric.request_quota_expired_at(now);
             out.push(WindowRowData {
-                label: if roomy { "Requests" } else { "Req." }.to_owned(),
+                label: metric_window_label(metric, roomy).to_owned(),
                 percent: None,
                 stale: is_stale,
                 fallback_text: metric.compact_label(is_stale),

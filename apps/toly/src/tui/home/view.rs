@@ -4,6 +4,7 @@ use super::herd::LaunchSprite;
 use super::model::{Action, Entry, HomeModel, LaunchDecision, provider_display_name};
 use super::{EXPAND_ALL_WINDOWS_LIMIT, HomeState, LaunchFocus};
 use crate::run::decision::SelectionReason;
+use crate::tui::quota::metric_window_label;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     AccountTableCols, BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus,
@@ -566,15 +567,16 @@ impl HomeFrame<'_> {
         show_all: bool,
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
-        let windows: Vec<Option<&QuotaWindow>> = match &row.status {
-            Some(st) if !st.windows.is_empty() => {
-                if show_all {
-                    st.windows.iter().map(Some).collect()
-                } else {
-                    vec![st.windows.first()]
-                }
-            }
-            _ => vec![None],
+        let quota_windows: Vec<&QuotaWindow> = row
+            .status
+            .as_ref()
+            .map_or_default(|st| st.windows.iter().filter(|w| !w.is_auth_marker()).collect());
+        let windows: Vec<Option<&QuotaWindow>> = if quota_windows.is_empty() {
+            vec![None]
+        } else if show_all {
+            quota_windows.into_iter().map(Some).collect()
+        } else {
+            vec![quota_windows.first().copied()]
         };
         let stale = row
             .status
@@ -587,8 +589,17 @@ impl HomeFrame<'_> {
         let metric_fallback = row.status.as_ref().and_then(|st| {
             st.metrics
                 .first()
-                .map(|m| m.compact_label(stale || m.request_quota_expired_at(self.model.now)))
-                .or_else(|| st.key_budget.as_ref().map(|b| b.compact_label(stale)))
+                .map(|m| {
+                    (
+                        metric_window_label(m, !cols.compact_labels),
+                        m.compact_label(stale || m.request_quota_expired_at(self.model.now)),
+                    )
+                })
+                .or_else(|| {
+                    st.key_budget
+                        .as_ref()
+                        .map(|b| ("Budget", b.compact_label(stale)))
+                })
         });
 
         for (w_idx, win_opt) in windows.into_iter().enumerate() {
@@ -608,7 +619,12 @@ impl HomeFrame<'_> {
             }
             push_pad(&mut spans, &mut cursor, cols.window.0);
             let win_label = win_opt.map_or_else(
-                || "—".to_owned(),
+                || {
+                    metric_fallback
+                        .as_ref()
+                        .map_or("—", |(label, _)| *label)
+                        .to_owned()
+                },
                 |w| format_window_label(Some(row.provider), w, cols.compact_labels),
             );
             let win_fit = fit_cells(&win_label, cols.window.1);
@@ -624,7 +640,7 @@ impl HomeFrame<'_> {
                 cols,
                 stale,
                 win_opt,
-                metric_fallback.as_deref(),
+                metric_fallback.as_ref().map(|(_, text)| text.as_str()),
             );
             if cols.reset.is_some() {
                 self.push_reset_age_cols(
