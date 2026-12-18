@@ -60,7 +60,7 @@ fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
 
     let shown = wide_screen(&state);
 
-    assert!(shown.contains("▸ ✓ 1 checks passed"), "{shown}");
+    assert!(shown.contains("› ✓ 1 checks passed"), "{shown}");
     assert!(
         !shown.lines().any(|line| line.trim() == "Doctor"),
         "{shown}"
@@ -121,7 +121,7 @@ fn passed_checks_collapse_and_expand_as_one_enter_row() {
         finding(CheckLevel::Ok, "binary", "binary found"),
     ]);
     let collapsed = screen(&state);
-    assert!(collapsed.contains("▸ ✓ 2 checks passed"), "{collapsed}");
+    assert!(collapsed.contains("› ✓ 2 checks passed"), "{collapsed}");
     assert!(!collapsed.contains("permissions"), "{collapsed}");
 
     let mut state = state;
@@ -369,7 +369,7 @@ fn errors_sort_before_warnings() {
     let text = frame.text();
     let err_pos = text.find("▸ error config").expect("error row");
     let warn_pos = text.find("warn  mcp").expect("warn row");
-    let ok_pos = text.find("▸ ✓ 2 checks passed").expect("passed summary");
+    let ok_pos = text.find("› ✓ 2 checks passed").expect("passed summary");
     assert!(
         err_pos < warn_pos,
         "errors must sort before warnings:\n{text}"

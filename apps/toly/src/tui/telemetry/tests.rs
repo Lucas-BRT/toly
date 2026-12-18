@@ -1993,3 +1993,55 @@ fn usage_hides_empty_delta_dashes_and_shows_multi_group_agy_quota_used() {
         "expected no trailing '—' placeholder when there is no comparison delta:\n{rendered}"
     );
 }
+
+#[test]
+fn usage_detail_falls_back_to_min_active_window_across_buckets() {
+    let now = fixed_now();
+    let id: AccountId = "agy-host".parse().expect("id");
+    let mut summaries = sample_summaries(now);
+    summaries[0].account_id = id.clone();
+    summaries[0].provider = ProviderKind::Agy;
+
+    let mut status = AccountStatus::empty(id);
+    status.last_probed_at = Some(now);
+    status.windows.push(QuotaWindow {
+        bucket: "gemini".parse().expect("bucket"),
+        window_name: "5h".to_owned(),
+        remaining: RemainingPercent::rounded_up(57.0),
+        resets_at: Some(now + Duration::hours(3)),
+        remaining_hundredths: None,
+    });
+    status.windows.push(QuotaWindow {
+        bucket: "gemini".parse().expect("bucket"),
+        window_name: "week".to_owned(),
+        remaining: RemainingPercent::rounded_up(15.0),
+        resets_at: Some(now + Duration::days(4)),
+        remaining_hundredths: None,
+    });
+    status.windows.push(QuotaWindow {
+        bucket: "claude".parse().expect("bucket"),
+        window_name: "5h".to_owned(),
+        remaining: RemainingPercent::rounded_up(5.0),
+        resets_at: Some(now - Duration::minutes(10)),
+        remaining_hundredths: None,
+    });
+
+    let mut state = TelemetryState::default();
+    state.set_summaries(summaries, None);
+    let rendered = render_frame(
+        &state,
+        &[status],
+        now,
+        Viewport::LAPTOP,
+        ColorCapability::Monochrome,
+    )
+    .text();
+    assert!(
+        rendered.contains("15% left"),
+        "expected minimum active window across buckets (15% left), ignoring expired 5%:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("Quota           unknown"),
+        "expected detail panel Quota not to say unknown:\n{rendered}"
+    );
+}

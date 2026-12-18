@@ -1336,14 +1336,30 @@ impl TelemetryFrame<'_> {
         }
     }
 
+    fn lowest_quota_remaining(
+        &self,
+        status: &toly_core::AccountStatus,
+    ) -> Option<toly_core::RemainingPercent> {
+        let bucket = ModelBucket::default_bucket();
+        status
+            .lowest_remaining_percent(&bucket, self.now)
+            .or_else(|| {
+                status
+                    .windows
+                    .iter()
+                    .filter(|window| window.resets_at.is_none_or(|reset| reset > self.now))
+                    .filter_map(|window| window.remaining)
+                    .min()
+            })
+    }
+
     fn account_quota_label(&self, key: &str) -> Option<String> {
         let account_id = key.parse::<toly_core::AccountId>().ok()?;
         let status = self.statuses.status_for(&account_id)?;
         if status.needs_login() {
             return Some("login!".to_owned());
         }
-        let bucket = ModelBucket::default_bucket();
-        if let Some(remaining) = status.lowest_remaining_percent(&bucket, self.now) {
+        if let Some(remaining) = self.lowest_quota_remaining(status) {
             return Some(format!("{}% left", remaining.value()));
         }
         Some("unknown".to_owned())
@@ -1359,8 +1375,7 @@ impl TelemetryFrame<'_> {
         if status.needs_login() {
             return "login!".to_owned();
         }
-        let bucket = ModelBucket::default_bucket();
-        if let Some(remaining) = status.lowest_remaining_percent(&bucket, self.now) {
+        if let Some(remaining) = self.lowest_quota_remaining(status) {
             return format!("{}%", remaining.value());
         }
         "Unknown".to_owned()

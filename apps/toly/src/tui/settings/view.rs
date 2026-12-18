@@ -1112,15 +1112,14 @@ impl SettingsFrame<'_> {
             format!("‹ {val} ›")
         };
         let note = setting.inline_note(preferences);
-        let label_fit = fit_cells(&name, ctx.name_width);
-        let label_w = display_width(&label_fit);
         let max_name_col = ctx
             .list_width
             .saturating_sub(display_width(marker) + display_width(&value_text) + 1);
+        let label_w = display_width(&name);
         let target_col = ctx.name_width.min(max_name_col).max(label_w);
         let pad_label = target_col.saturating_sub(label_w);
         let mut spans = vec![
-            Span::raw(format!("{marker}{label_fit}{} ", " ".repeat(pad_label))),
+            Span::raw(format!("{marker}{name}{} ", " ".repeat(pad_label))),
             Span::raw(value_text),
         ];
         if let Some(note_text) = note {

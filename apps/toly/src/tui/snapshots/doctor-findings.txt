@@ -3,7 +3,7 @@
                                                                           Checked updated 0s ago
     warn  mcp              settings differ across profiles                error config
 
-    ▸ ✓ 2 checks passed                                                   config.toml could not be parsed
+    › ✓ 2 checks passed                                                   config.toml could not be parsed
 
                                                                           Fix syntax in config.toml.
 

@@ -1,7 +1,7 @@
 
   ▸ warn  mcp              settings differ                                mcp  ───────────────────────────────────────
                                                                           Checked updated 0s ago
-    ▸ ✓ 2 checks passed                                                   warn mcp
+    › ✓ 2 checks passed                                                   warn mcp
 
                                                                           settings differ
 

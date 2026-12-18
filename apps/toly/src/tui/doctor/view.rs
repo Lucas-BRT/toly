@@ -168,7 +168,7 @@ impl DoctorFrame<'_> {
                     let chevron = if self.state.passed_expanded {
                         "▾"
                     } else {
-                        "▸"
+                        "›"
                     };
                     let label = format!("{chevron} ✓ {passed} checks passed");
                     let rendered = choice_line(self.theme, selected, &label);

@@ -16,7 +16,7 @@ const MAX_ANSWER: usize = 8;
 ///
 /// Returns an error if the terminal cannot be read or written.
 pub(crate) fn ask(text: &str) -> Result<bool> {
-    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+    if cfg!(test) || !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return Ok(false);
     }
     let mut out = io::stderr();
