@@ -178,8 +178,7 @@ impl Interface {
         runtime_state: &RuntimeState,
         focus: Option<&AccountId>,
     ) {
-        self.telemetry
-            .set_autocompact(host.autocompact_settings());
+        self.telemetry.set_autocompact(host.autocompact_settings());
         self.telemetry.set_refreshing(true);
         self.start_telemetry_job(host, focus.cloned());
         if self.sessions_job.is_none() {
