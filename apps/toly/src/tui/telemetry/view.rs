@@ -583,7 +583,17 @@ impl TelemetryFrame<'_> {
                 return ("login!".to_owned(), self.theme.warn());
             }
             let bucket = ModelBucket::default_bucket();
-            if let Some(remaining) = status.lowest_remaining_percent(&bucket, self.now) {
+            let remaining = status
+                .lowest_remaining_percent(&bucket, self.now)
+                .or_else(|| {
+                    status
+                        .windows
+                        .iter()
+                        .filter(|window| window.resets_at.is_none_or(|reset| reset > self.now))
+                        .filter_map(|window| window.remaining)
+                        .min()
+                });
+            if let Some(remaining) = remaining {
                 let used = 100u8.saturating_sub(remaining.value());
                 let bar = compact_bar(used);
                 let style = if used >= 85 {

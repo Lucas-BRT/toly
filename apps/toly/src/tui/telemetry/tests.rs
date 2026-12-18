@@ -397,3 +397,34 @@ proptest::proptest! {
         });
     }
 }
+
+#[test]
+fn usage_hides_empty_delta_dashes_and_shows_multi_group_agy_quota_used() {
+    let now = Utc::now();
+    let id: AccountId = "agy-host".parse().expect("id");
+    let mut summaries = sample_summaries(now);
+    summaries[0].account_id = id.clone();
+    summaries[0].provider = ProviderKind::Agy;
+
+    let mut status = AccountStatus::empty(id);
+    status.last_probed_at = Some(now);
+    status.windows.push(QuotaWindow {
+        bucket: "gemini".parse().expect("bucket"),
+        window_name: "weekly".to_owned(),
+        remaining: RemainingPercent::rounded_up(25.0),
+        resets_at: Some(now + Duration::hours(4)),
+        remaining_hundredths: None,
+    });
+
+    let mut state = TelemetryState::default();
+    state.set_summaries(summaries, None);
+    let rendered = screen(&state, &[status], now);
+    assert!(
+        rendered.contains("75%"),
+        "expected QUOTA USED to show 75% for multi-group agy-host:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("1 —"),
+        "expected no trailing '—' placeholder when there is no comparison delta:\n{rendered}"
+    );
+}
