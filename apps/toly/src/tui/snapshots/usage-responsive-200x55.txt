@@ -1,0 +1,55 @@
+
+  Last 7 days    By account    All accounts    Updated 2m ago                                                             claude-work
+  Tokens                     Cache hit                  Spend (API-price estimate)        Sessions                        Token breakdown                   Context
+  212.0k (+657%)             80% (+3 pp)                $0.28 (+304%)                     4 (+3)                          Read   100.0k   New     16.0k     Peak     60.0k
+                                                                                                                          Write    8.0k   Out      8.0k     Latest   60.0k/200.0k (30%)
+  Daily tokens
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                 ████████████████    Turns 14    Compactions 0    Average TTFT 920ms
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                                                 ████████████████    Cache saved (estimate) $0.19
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                 ▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅████████████████
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅████████████████    Recent sessions
+                                                                                                                          Model                                  Turns  Cache hit   Latest context
+    Account                                            Tokens     Est. spend     Cache hit     Sessions     Quota left    claude-sonnet-5-5                          8        80%   60.0k/200.0k
+  ▸ claude-work                                        132.0k          $0.14           81%            2            45%    claude-sonnet-5-5                          6        82%   unknown
+    codex-home                                          80.0k          $0.14           79%            2        Unknown
+                                                                                                                          Daily spend (USD)
+                                                                                                                          2026-01-13  $0.05 (est.)
+                                                                                                                          2026-01-15  $0.09 (est.)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                                                                                                            ~/Projects/toly (main)

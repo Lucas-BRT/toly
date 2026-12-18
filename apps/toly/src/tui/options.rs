@@ -101,11 +101,10 @@ pub(super) enum Field {
     Arguments,
     RequireQuota,
     Launch,
-    Cancel,
 }
 
 impl Field {
-    const ORDER: [Self; 8] = [
+    const ORDER: [Self; 7] = [
         Self::Agent,
         Self::Target,
         Self::Model,
@@ -113,23 +112,15 @@ impl Field {
         Self::Arguments,
         Self::RequireQuota,
         Self::Launch,
-        Self::Cancel,
     ];
-
-    const BUTTONS: [Self; 2] = [Self::Launch, Self::Cancel];
 
     fn neighbour(self, forward: bool) -> Self {
         let at = Self::ORDER.iter().position(|&f| f == self).unwrap_or(0);
         Self::ORDER[stepped(at, Self::ORDER.len(), forward)]
     }
 
-    fn button_neighbour(self, forward: bool) -> Self {
-        let at = Self::BUTTONS.iter().position(|&f| f == self).unwrap_or(0);
-        Self::BUTTONS[stepped(at, Self::BUTTONS.len(), forward)]
-    }
-
     const fn is_button(self) -> bool {
-        matches!(self, Self::Launch | Self::Cancel)
+        matches!(self, Self::Launch)
     }
 
     const fn is_selector(self) -> bool {
@@ -176,6 +167,7 @@ pub(super) struct OptionsState {
     focus: Field,
     locked: Option<LockedOptions>,
     help: bool,
+    show_why: bool,
     /// Why the last choice could not be carried out.
     notice: Option<String>,
 }
@@ -202,6 +194,7 @@ impl OptionsState {
             focus: Field::default(),
             locked: None,
             help: false,
+            show_why: false,
             notice: None,
         })
     }
@@ -302,7 +295,6 @@ impl OptionsState {
         if self.focus.is_button() {
             let enter = match self.focus {
                 Field::Launch => "launch",
-                Field::Cancel => "cancel",
                 _ => "confirm",
             };
             return vec![
@@ -339,7 +331,8 @@ impl OptionsState {
         }
         vec![
             ("↑↓", "move"),
-            ("space/enter", "edit"),
+            ("enter", "edit"),
+            ("ctrl+g", "launch"),
             ("?", "help"),
             ("esc", "back"),
         ]
@@ -422,9 +415,7 @@ impl OptionsState {
                 self.policy = cycled(&policies, &self.policy, forward);
             }
             Field::RequireQuota => self.require_quota = !self.require_quota,
-            Field::Launch | Field::Cancel => {
-                self.focus = self.focus.button_neighbour(forward);
-            }
+            Field::Launch => self.focus = Field::Launch,
             Field::Arguments => {}
         }
     }
@@ -470,6 +461,10 @@ impl OptionsState {
             }
             return OptionsEffect::None;
         }
+        if !matches!(self.focus, Field::Arguments) && code == KeyCode::Char('w') {
+            self.show_why = !self.show_why;
+            return OptionsEffect::None;
+        }
         if let Some(saved) = self.locked.clone() {
             self.handle_locked_key(code, modifiers, saved, data);
             return OptionsEffect::None;
@@ -484,6 +479,9 @@ impl OptionsState {
                 return OptionsEffect::None;
             }
         } else if modifiers.contains(KeyModifiers::CONTROL) {
+            if code == KeyCode::Char('g') {
+                return OptionsEffect::Launch;
+            }
             return OptionsEffect::None;
         }
         if !typing && code == KeyCode::Char('?') {
@@ -493,8 +491,7 @@ impl OptionsState {
         if !typing
             && self.locked.is_none()
             && (code == KeyCode::Char('L')
-                || (code == KeyCode::Char('l')
-                    && !matches!(self.focus, Field::Launch | Field::Cancel)))
+                || (code == KeyCode::Char('l') && !matches!(self.focus, Field::Launch)))
             && let Some(id) = self.login_fix_account(data)
         {
             return OptionsEffect::Login(id);
@@ -512,27 +509,13 @@ impl OptionsState {
             KeyCode::Esc => return OptionsEffect::Back,
             KeyCode::Down | KeyCode::Tab => self.focus = self.focus.neighbour(true),
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.neighbour(false),
-            KeyCode::Left if !typing && self.focus.is_button() => {
-                self.focus = self.focus.button_neighbour(false);
-            }
-            KeyCode::Right if !typing && self.focus.is_button() => {
-                self.focus = self.focus.button_neighbour(true);
-            }
             KeyCode::Char(' ') if !typing && !self.focus.is_button() => {
                 if self.focus.is_toggle() && self.not_applicable(self.focus).is_none() {
                     self.require_quota = !self.require_quota;
-                } else if self.focus.is_selector() && self.not_applicable(self.focus).is_none() {
-                    self.locked = Some(LockedOptions {
-                        agent: self.agent,
-                        target: self.target.clone(),
-                        model: self.model.clone(),
-                        policy: self.policy,
-                    });
                 }
             }
             KeyCode::Enter => match self.focus {
                 Field::Launch => return OptionsEffect::Launch,
-                Field::Cancel => return OptionsEffect::Back,
                 field if field.is_toggle() && self.not_applicable(field).is_none() => {
                     self.require_quota = !self.require_quota;
                 }

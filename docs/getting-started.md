@@ -154,6 +154,10 @@ toly login claude-host
 
 Antigravity accounts always need this step.
 
+At a terminal, `toly` opens the dashboard. First-run discovery offers import
+or manual account setup; use `2` then `l` to log in to an account. On Launch,
+`Enter` starts the recommended agent, `/` opens the menu, and `?` shows keys.
+
 ## Check your accounts
 
 ```bash

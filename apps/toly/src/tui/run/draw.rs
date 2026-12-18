@@ -11,13 +11,23 @@ use crate::tui::run::screen::{Screen, Shown};
 use crate::tui::sessions::SessionsFrame;
 use crate::tui::settings::SettingsFrame;
 use crate::tui::telemetry::TelemetryFrame;
-use crate::tui::view::{fits_minimum, render_backdrop, render_tab_bar_focus_overlay};
+use crate::tui::theme::Theme;
+use crate::tui::view::{fits_minimum, render_backdrop, render_tab_bar_focus_overlay, truncate_end};
 use crate::tui::welcome::WelcomeFrame;
 use anyhow::Result;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
 use std::time::Duration;
+
+/// Minimum frame width required to draw the transient Menu origin bar.
+const MIN_ORIGIN_BAR_WIDTH: u16 = 4;
+/// Minimum frame height required to draw the transient Menu origin bar.
+const MIN_ORIGIN_BAR_HEIGHT: u16 = 6;
+/// Minimum spacing between left breadcrumb and right origin tag.
+const ORIGIN_BAR_MIN_GAP: usize = 2;
 
 /// Shorter poll interval while a background scan or check is in flight so results land quickly.
 const BACKGROUND_POLL_MS: u64 = 25;
@@ -51,7 +61,7 @@ impl Interface {
         };
         let area = terminal
             .draw(|frame| {
-                if !render_backdrop(frame, &self.theme) {
+                if !render_backdrop(frame, &self.theme) || self.render_preflight(frame) {
                     return;
                 }
                 match (self.screen, &self.ended) {
@@ -91,14 +101,19 @@ impl Interface {
                     }
                     .render(frame, frame.area()),
                     (Screen::Summary, Some(ended)) => {
-                        self.summary(ended, shown, elapsed).render(frame);
+                        crate::tui::run::keys::launch::summary(self, ended, shown, elapsed)
+                            .render(frame);
                     }
                     (Screen::Options, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
                 }
-                if self.tab_focus && self.screen != Screen::Welcome {
-                    render_tab_bar_focus_overlay(frame, self.active_tab(), &self.theme);
+                if self.menu_origin.is_some() {
+                    self.render_menu_layer(frame, &home, shown);
                 }
+                if self.legacy_tab_focus && self.screen != Screen::Welcome {
+                    render_tab_bar_focus_overlay(frame, self.active_tab().step(true), &self.theme);
+                }
+                self.render_origin(frame);
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
             .area;
@@ -114,6 +129,40 @@ impl Interface {
         Ok((area, wait))
     }
 
+    fn render_origin(&self, frame: &mut ratatui::Frame<'_>) {
+        if let Some(menu) = &self.menu_origin {
+            let area = frame.area();
+            if area.width >= MIN_ORIGIN_BAR_WIDTH && area.height >= MIN_ORIGIN_BAR_HEIGHT {
+                let bar = Rect::new(area.x + 1, area.y, area.width - 2, 1);
+                frame.render_widget(Clear, bar);
+                render_menu_origin_bar(
+                    frame,
+                    bar,
+                    &self.visits.breadcrumb(),
+                    menu.origin.screen.label(),
+                    self.home.is_help(),
+                    &self.theme,
+                );
+            }
+        }
+    }
+
+    fn render_menu_layer(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        home: &HomeFrame<'_>,
+        shown: Shown<'_>,
+    ) {
+        frame.render_widget(Clear, frame.area());
+        if self.home.is_help() {
+            let hints = self.help_bindings(shown);
+            let rows: Vec<_> = hints.iter().map(|hint| (hint.key, hint.label)).collect();
+            home.render_context_help(frame, frame.area(), &rows);
+        } else {
+            home.render(frame, frame.area());
+        }
+    }
+
     fn render_options(&self, frame: &mut ratatui::Frame<'_>, shown: Shown<'_>) {
         if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
             OptionsFrame {
@@ -127,4 +176,31 @@ impl Interface {
             .render(frame);
         }
     }
+}
+
+fn render_menu_origin_bar(
+    frame: &mut ratatui::Frame<'_>,
+    bar: Rect,
+    breadcrumb: &str,
+    origin_label: &str,
+    help: bool,
+    theme: &Theme,
+) {
+    let total = usize::from(bar.width);
+    let right = format!("From {origin_label} ");
+    let right_len = right.chars().count();
+    let max_left = total.saturating_sub(right_len + ORIGIN_BAR_MIN_GAP);
+    let title = if help { "Help" } else { "Menu" };
+    let left_raw = format!(" {breadcrumb} / {title}");
+    let left = truncate_end(&left_raw, max_left);
+    let left_len = left.chars().count();
+    let gap = total.saturating_sub(left_len + right_len);
+    let mut spans = vec![Span::styled(left, theme.heading())];
+    if gap > 0 {
+        spans.push(Span::raw(" ".repeat(gap)));
+    }
+    if left_len + right_len <= total {
+        spans.push(Span::styled(right, theme.muted()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
 }

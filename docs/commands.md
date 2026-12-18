@@ -40,13 +40,12 @@ Reads saved data only. See
 ## The dashboard
 
 `toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
-There is no `dash` subcommand. A top tab bar (`1 Home`, `2 Accounts`,
-`3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`) appears across all main
-screens and sub-screens. toly starts with it focused (`←` / `→` switch tabs,
-`↓` / `Enter` / `Space` enter the screen); `1`–`6` jump directly and `Esc` from a first
-pane returns to it. `/setup` opens `5 Settings → Background`, `/update` opens
-`5 Settings → Updates`, and uninstall is CLI-only (`toly uninstall`). Screens
-and keys are described in [everyday use](everyday-use.md#use-the-dashboard).
+There is no `dash` subcommand. Launch selects the recommended run on entry;
+`Enter` starts it. `1`–`6` open Launch, Accounts, Sessions, Usage, Settings,
+and Doctor. `/` opens the searchable Menu, `?` shows contextual keys, and
+`Esc` goes back (and stays on Launch at the root). `/setup` opens background setup,
+`/update` opens Updates, and uninstall is CLI-only (`toly uninstall`). See
+[everyday use](everyday-use.md#use-the-dashboard) for the flows and keys.
 
 ## probe
 
@@ -242,7 +241,7 @@ skipped, since the running CLI may write the same file.
 Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
 Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
 Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
-`statusline-style`), `percent`, `ascii`, `blocks`, or `compact`.
+`statusline-style`), `percent`, `blocks`, or `compact`.
 
 | Group / Key | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -256,12 +255,12 @@ Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
 | **Statusline** | | | |
 | `statusline-enabled` | `on` / `off` | `off` | Show account and quota in launched sessions. |
 | `statusline-direction` | `remaining`, `used` | `remaining` | Label quota as `left` or `used`. |
-| `statusline-style` | `percent`, `ascii`, `blocks`, `compact` | `percent` | Visual format for quota windows. |
+| `statusline-style` | `percent`, `blocks`, `compact` | `percent` | Visual format for quota windows. |
 | `statusline-color` | `mascot`, `theme`, `fixed`, `none` | `mascot` | Status bar color mode. |
 | `statusline-reset` | `on` / `off` | `off` | Append `(resets in ...)` countdowns. |
 | `statusline-telemetry` | `on` / `off` | `off` | Append live `cache` and `context` session telemetry. |
 | `statusline-telemetry-detail` | `compact`, `standard`, `full` | `compact` | Telemetry verbosity (`standard` adds window size; `full` adds `turns` and `cost`). |
-| `statusline-telemetry-style` | `inherit`, `percent`, `ascii`, `blocks`, `compact` | `inherit` | Default style for telemetry metrics (`inherit` follows `statusline-style`). |
+| `statusline-telemetry-style` | `inherit`, `percent`, `blocks`, `compact` | `inherit` | Default style for telemetry metrics (`inherit` follows `statusline-style`). |
 | `statusline-compact-diagnostics` | `on` / `off` | `off` | Opt-in: show cache state (`cache warm`/`cache cold`) and compaction suppression reasons. |
 | `statusline-compact-savings` | `on` / `off` | `off` | Opt-in: append qualified estimated compaction savings (`est. ~...`). |
 | `statusline-compact-break-even` | `on` / `off` | `off` | Opt-in: append estimated compaction break-even turns (`break-even ~N.N turns`). |
@@ -276,10 +275,10 @@ Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
 | `statusline-metric-turns` | `inherit` / `on` / `off` | `inherit` | Toggle turn and compaction counts (on in `full` detail). |
 | `statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`) | `inherit` / `on` / `off` | `inherit` | Toggle plain compaction advice (auto-enabled when `autocompact` is `observe` or `adaptive`). |
 | **Statusline metric styles** | | | |
-| `statusline-metric-hit-style` (alias `statusline-metric-cache-style`) | style | `inherit` | `percent`/`compact`: `cache 85%`; `ascii`: `[####-]`; `blocks`: `████░`. |
-| `statusline-metric-ctx-style` (alias `statusline-metric-context-style`) | style | `inherit` | `percent`/`compact`: `context 80k (40%)`; `ascii`: `[##---]`; `blocks`: `██░░░` (bars when window size is known). |
-| `statusline-metric-tokens-style` | style | `inherit` | `compact`: `r:/w:/n:/o:` labels; `percent`/`ascii`/`blocks`: `read`/`write`/`new`/`out` labels. |
-| `statusline-metric-compact-warning-style` (alias `statusline-metric-compact-advice-style`) | style | `inherit` | `percent`/`ascii`: `consider compacting`; `compact`: `compact advised`; `blocks`: `compact advised` when actionable, or `compact ███░░ 60%` warm-trigger progress while suppressed (with diagnostics off). |
+| `statusline-metric-hit-style` (alias `statusline-metric-cache-style`) | style | `inherit` | `percent`/`compact`: `cache 85%`; `blocks`: `████░`. |
+| `statusline-metric-ctx-style` (alias `statusline-metric-context-style`) | style | `inherit` | `percent`/`compact`: `context 80k (40%)`; `blocks`: `██░░░` (bars when window size is known). |
+| `statusline-metric-tokens-style` | style | `inherit` | `compact`: `r:/w:/n:/o:` labels; `percent`/`blocks`: `read`/`write`/`new`/`out` labels. |
+| `statusline-metric-compact-warning-style` (alias `statusline-metric-compact-advice-style`) | style | `inherit` | `percent`: `consider compacting`; `compact`: `compact advised`; `blocks`: `compact advised` when actionable, or `compact ███░░ 60%` warm-trigger progress while suppressed (with diagnostics off). |
 | `statusline-metric-cost-style`, `statusline-metric-ttft-style`, `statusline-metric-turns-style` | style | `inherit` | Accepted for consistency; currently rendered as plain text (`cost $...`, `ttft ...ms`, `N turns`) in all styles. |
 
 See [status bar across providers](everyday-use.md#status-bar-across-providers)

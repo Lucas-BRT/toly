@@ -1,5 +1,4 @@
 use super::*;
-use crate::tui::testing::{rows_drawn, with_single_spaces};
 use crate::tui::theme::Theme;
 use toly_store::RefreshInterval;
 
@@ -28,34 +27,67 @@ fn lock_step_save(state: &mut SettingsState, direction: KeyCode) -> SettingsEffe
 
 fn go_tab(state: &mut SettingsState, target: Tab) {
     if state.pane != SettingsPane::Categories {
-        press(state, KeyCode::Tab);
+        press(state, KeyCode::Left);
+        if state.pane != SettingsPane::Categories {
+            press(state, KeyCode::Esc);
+        }
     }
     let idx = Tab::ALL
         .iter()
         .position(|tab| *tab == target)
         .expect("tab index");
-    let cur = Tab::ALL
-        .iter()
-        .position(|tab| *tab == state.tab)
-        .unwrap_or(0);
-    let steps = (idx + Tab::ALL.len() - cur) % Tab::ALL.len();
+    let count = Tab::ALL.len() + 1;
+    let cur = state.index_cursor();
+    let steps = (idx + count - cur) % count;
     for _ in 0..steps {
         press(state, KeyCode::Down);
     }
-    press(state, KeyCode::Tab);
+    if target == Tab::Routing {
+        state.tab = Tab::Routing;
+        state.doctor_selected = false;
+        state.pane = SettingsPane::Items;
+    } else {
+        press(state, KeyCode::Right);
+    }
     assert_eq!(state.tab, target);
     assert_eq!(state.pane, SettingsPane::Items);
 }
 
-fn screen(state: &SettingsState) -> String {
+fn assert_settings_frame(
+    columns: u16,
+    rows: u16,
+    required: &[&str],
+    state: &SettingsState,
+    theme: &Theme,
+) -> String {
+    let frame = crate::tui::testing::RenderedFrame::draw_at(columns, rows, |f| {
+        SettingsFrame { state, theme }.render(f, f.area());
+    });
+    frame.assert_bounds();
+    let text = frame.single_spaced_text();
+    for needle in required {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` at {columns}x{rows} in:\n{text}"
+        );
+    }
+    text
+}
+
+fn screen_at(state: &SettingsState, columns: u16, rows: u16) -> String {
     let theme = Theme::default();
-    with_single_spaces(&rows_drawn(|frame| {
+    crate::tui::testing::RenderedFrame::draw_at(columns, rows, |frame| {
         SettingsFrame {
             state,
             theme: &theme,
         }
         .render(frame, frame.area());
-    }))
+    })
+    .single_spaced_text()
+}
+
+fn screen(state: &SettingsState) -> String {
+    screen_at(state, 80, 24)
 }
 
 fn shows(state: &SettingsState, lines: &[&str]) {
@@ -71,20 +103,10 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "Interface",
-            "Status line",
-            "Quota checks",
-            "Autocompact",
-            "Routing",
-            "Privacy",
-            "Updates",
-            "Advanced",
-            "APPEARANCE",
-            "> Theme ‹ auto ›",
+            "▸ Theme ‹ auto ›",
             "Animations ‹ auto ›",
             "Mascot ‹ drawn ›",
-            "INPUT",
-            "Mouse [ ] off",
+            "Mouse ○ off",
         ],
     );
     assert!(!screen(&state).contains("see 6 Doctor"));
@@ -93,17 +115,26 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "GENERAL",
-            "> Show status line [ ] off",
-            "For [x] agy [x] claude [x] codex [x] copilot [x] opencode",
-            "QUOTA",
-            "Count ‹ left › (left / used)",
+            "▸ Show status line ○ off",
+            "Show for agy ● on",
+            "Show for claude ● on",
+            "Show for opencode ● on",
+            "Count ‹ left ›",
             "Format ‹ percent ›",
-            "Show reset time [ ] off",
+            "Show reset time ○ off",
             "Color ‹ mascot ›",
-            "SESSION SUMMARY",
-            "Show summary [ ] off",
-            "Detail ‹ compact › cache, context",
+        ],
+    );
+    // Remaining Status line rows are reachable by Down (scrolled cleanly into view).
+    for _ in 0..12 {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(
+        &state,
+        &[
+            "Show summary ○ off",
+            "Detail ‹ compact ›",
+            "Summary format ‹ default ›",
         ],
     );
 
@@ -111,40 +142,37 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "DASHBOARD REFRESH",
-            "> Refresh while open [x] on",
+            "▸ Refresh while open ● on",
             "claude ‹ every 10 min ›",
             "codex ‹ every 5 min ›",
         ],
     );
 
     go_tab(&mut state, Tab::Autocompact);
-    shows(
-        &state,
-        &[
-            "POLICY",
-            "> Mode ‹ native ›",
-            "Preset ‹ balanced ›",
-            "MODEL & ACTIONS",
-            "Model profile",
-            "[ Calibrate ]",
-        ],
-    );
+    let autocompact_wide = screen_at(&state, 120, 40);
+    for line in [
+        "▸ Mode ‹ native ›",
+        "Preset ‹ balanced ›",
+        "Model profile",
+        "[ Calibrate ]",
+    ] {
+        assert!(
+            autocompact_wide.contains(line),
+            "no `{line}` in:\n{autocompact_wide}"
+        );
+    }
 
     go_tab(&mut state, Tab::Routing);
-    shows(
-        &state,
-        &["DEFAULT POLICY", "> Default policy ‹ most-quota ›"],
-    );
+    shows(&state, &["▸ Default policy ‹ most-quota ›"]);
 
     go_tab(&mut state, Tab::Privacy);
     shows(
         &state,
         &[
-            "SHARING",
-            "> Share quota telemetry [ ] off",
+            "▸ Share quota telemetry ○ off",
             "Numbers only: tokens, % drop, model. No ids/paths/prompts.",
-            "[ View what is sent ] [ View local ledger ]",
+            "[ View what is sent ]",
+            "[ View local ledger ]",
         ],
     );
 
@@ -152,13 +180,12 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "COMPACTION HINTS",
-            "> Diagnostics [ ] off",
-            "Savings estimate [ ] off",
-            "Break-even point [ ] off",
-            "METRICS IN STATUS LINE",
-            "Cache hits ‹ default (off) › ‹ default ›",
-            "Context used ‹ default (off) › ‹ default ›",
+            "▸ Diagnostics ○ off",
+            "Savings estimate ○ off",
+            "Break-even point ○ off",
+            "Cache hits ‹ default (off) ›",
+            "Cache hits style ‹ default ›",
+            "Context used ‹ default (off) ›",
         ],
     );
 }
@@ -169,14 +196,7 @@ fn profiles_tab_shows_config_sync_on_by_default_and_toggles_it() {
     let mut config = AppConfig::default();
     let mut state = opened();
     go_tab(&mut state, Tab::Profiles);
-    shows(
-        &state,
-        &[
-            "SETTINGS",
-            "> Sync from your home [x] on",
-            "profile changed itself is kept.",
-        ],
-    );
+    shows(&state, &["▸ Sync from your home ● on"]);
 
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
         panic!("expected inline bool toggle");
@@ -185,7 +205,7 @@ fn profiles_tab_shows_config_sync_on_by_default_and_toggles_it() {
     change.apply(&mut config);
     assert!(!config.config_sync);
     state.show(Preferences::of(&config));
-    shows(&state, &["> Sync from your home [ ] off"]);
+    shows(&state, &["▸ Sync from your home ○ off"]);
 }
 
 #[test]
@@ -195,25 +215,15 @@ fn updates_and_background_tabs_show_maintenance_controls() {
     shows(
         &state,
         &[
-            "TOLY",
             "[ Check now ]",
-            "Check for updates [x] on",
+            "Check for updates ● on",
             "Release channel ‹ stable ›",
-            "PROVIDER CLIS",
             "toly uninstall",
         ],
     );
 
     go_tab(&mut state, Tab::Background);
-    shows(
-        &state,
-        &[
-            "PROBE TIMER",
-            "Install timer (15m)",
-            "SHELL INTEGRATION",
-            "Install wrappers",
-        ],
-    );
+    shows(&state, &["Install timer (15m)", "Install wrappers"]);
 }
 
 #[test]
@@ -229,17 +239,17 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
     assert_eq!(state.pane, SettingsPane::Items);
 
-    // Enter locks Theme selector (◀ [ auto ] ▶ + options), ←→ cycles, Esc restores old value.
+    // Enter opens Theme vertical choice list; Down moves cursor; Esc cancels without changing value.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    shows(&state, &["◀ [ auto ] ▶", "[auto] · dark · light"]);
-    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
-    shows(&state, &["◀ [ dark ] ▶", "auto · [dark] · light"]);
+    shows(&state, &["▸ ● auto", "○ dark", "○ light"]);
+    assert_eq!(press(&mut state, KeyCode::Down), SettingsEffect::None);
+    shows(&state, &["● auto", "▸ ○ dark", "○ light"]);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    shows(&state, &["> Theme ‹ auto ›"]);
+    shows(&state, &["▸ Theme ‹ auto ›"]);
 
-    // Lock, cycle to dark, and Enter saves.
-    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
-        panic!("expected inline enum save");
+    // Open vertical list, move Down to dark, and Enter saves.
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Down) else {
+        panic!("expected enum save from vertical choice list");
     };
     assert_eq!(change, PreferenceChange::Theme(ThemeSetting::Dark));
     change.apply(&mut config);
@@ -258,11 +268,10 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(config.mouse);
 
-    // Status line provider checkbox row: → moves focus to copilot without toggling; space toggles.
+    // Status line provider checkbox rows: Down reaches copilot without toggling; Space toggles.
     go_tab(&mut state, Tab::Statusline);
-    press(&mut state, KeyCode::Down);
-    for _ in 0..3 {
-        assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Down);
     }
     assert!(config.effective_statusline().providers.copilot);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
@@ -275,20 +284,20 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     change.apply(&mut config);
     assert!(!config.effective_statusline().providers.copilot);
 
-    // Advanced metric row: enter locks shown, → moves unlocked focus to style without changing it.
+    // Advanced metric rows: vertical Down navigates separately to Cache hits and Cache hits style.
     go_tab(&mut state, Tab::Advanced);
     for _ in 0..3 {
         press(&mut state, KeyCode::Down);
     }
-    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Down) else {
         panic!("expected metric shown save");
     };
     assert_eq!(
         change,
         PreferenceChange::StatuslineMetricEnabled(toly_store::TelemetryMetric::Hit, Some(true))
     );
-    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
-    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
+    press(&mut state, KeyCode::Down);
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Down) else {
         panic!("expected metric style save");
     };
     assert_eq!(
@@ -299,13 +308,13 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
         )
     );
 
-    // Privacy action buttons: View what is sent modal and View local ledger effect.
+    // Privacy actions: separate vertical rows for View what is sent and View local ledger.
     go_tab(&mut state, Tab::Privacy);
     press(&mut state, KeyCode::Down);
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     shows(&state, &["What quota telemetry sends", "Never sent:"]);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::OpenTelemetry
@@ -314,7 +323,7 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     PreferenceChange::Interval(ProviderKind::Codex, RefreshInterval::OFF).apply(&mut config);
     assert_eq!(config.refresh.interval(ProviderKind::Codex), None);
     PreferenceChange::StatuslineDirection(StatuslineDirection::Used).apply(&mut config);
-    PreferenceChange::StatuslineStyle(StatuslineStyle::Ascii).apply(&mut config);
+    PreferenceChange::StatuslineStyle(StatuslineStyle::Blocks).apply(&mut config);
     PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
     PreferenceChange::StatuslineShowReset(true).apply(&mut config);
     PreferenceChange::StatuslineTelemetry(true).apply(&mut config);
@@ -327,11 +336,50 @@ fn inline_editing_toggles_booleans_cycles_enums_and_edits_compound_rows() {
     assert!(effective.show_compact_diagnostics);
     assert!(effective.show_compact_savings);
     assert!(effective.show_compact_break_even);
-    assert_eq!(effective.style, StatuslineStyle::Ascii);
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
     assert_eq!(effective.color, StatuslineColor::Theme);
     assert!(effective.show_reset);
     assert!(effective.show_telemetry);
     assert!(!effective.providers.codex);
+}
+
+#[test]
+fn statusline_style_choices_omit_ascii() {
+    let prefs = Preferences::of(&AppConfig::default());
+
+    let format_labels: Vec<String> = statusline_choices(Setting::StatuslineStyle, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(format_labels, ["percent", "blocks", "compact"]);
+
+    let summary_labels: Vec<String> = statusline_choices(Setting::StatuslineTelemetryStyle, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(summary_labels, ["default", "percent", "blocks", "compact"]);
+
+    let metric_labels: Vec<String> = statusline_metric_style_choices(TelemetryMetric::Hit, &prefs)
+        .into_iter()
+        .map(|(label, _, _)| label)
+        .collect();
+    assert_eq!(metric_labels, ["default", "percent", "blocks", "compact"]);
+
+    let mut state = opened();
+    go_tab(&mut state, Tab::Statusline);
+    // Move to Format vertically (Bridge + 5 providers + Count + Format = 7 steps).
+    for _ in 0..7 {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let rendered = screen(&state);
+    assert!(
+        rendered.contains("▸ ● percent")
+            && rendered.contains("○ blocks")
+            && rendered.contains("○ compact"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("ascii"), "{rendered}");
 }
 
 #[test]
@@ -342,19 +390,14 @@ fn an_interval_written_by_hand_stays_on_offer() {
     state.show(Preferences::of(&config));
     go_tab(&mut state, Tab::Quota);
     press(&mut state, KeyCode::Down);
-    shows(&state, &["> agy ‹ every 90 s ›"]);
+    shows(&state, &["▸ agy ‹ every 90 s ›"]);
     press(&mut state, KeyCode::Enter);
 
     shows(
         &state,
-        &[
-            "◀ [ every 90 s ] ▶",
-            "[every 90 s]",
-            "every 1 min",
-            "every 2 min",
-        ],
+        &["▸ ● every 90 s", "○ every 1 min", "○ every 2 min"],
     );
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::Save(PreferenceChange::Interval(ProviderKind::Agy, interval(120)))
@@ -462,24 +505,24 @@ fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
         press(&mut state, KeyCode::Down);
     }
     press(&mut state, KeyCode::Enter);
-    shows(&state, &["◀ [", "claude/claude-opus-5-5"]);
-    // Cycle to the observed codex model and verify wildcard entries are reachable too.
+    shows(&state, &["▸ ● claude/claude-opus-5-5"]);
+    // Move down vertically to the observed codex model and verify wildcard entries are reachable too.
     let mut saw_observed = false;
     for _ in 0..30 {
-        press(&mut state, KeyCode::Right);
-        if screen(&state).contains("codex/gpt-5.4") {
+        press(&mut state, KeyCode::Down);
+        if screen(&state).contains("▸ ○ codex/gpt-5.4") {
             saw_observed = true;
             break;
         }
     }
     assert!(
         saw_observed,
-        "expected codex/gpt-5.4 in locked model selector"
+        "expected codex/gpt-5.4 in vertical model selector"
     );
     press(&mut state, KeyCode::Esc);
     press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Left);
-    shows(&state, &["◀ [", "opencode/*"]);
+    press(&mut state, KeyCode::Up);
+    shows(&state, &["▸ ○ opencode/*"]);
 }
 
 #[test]
@@ -518,7 +561,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
     for _ in 0..acc_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> claude-work ‹ default ›"]);
+    shows(&state, &["▸ claude-work ‹ default ›"]);
     // Lock and cycle: default -> native -> observe.
     let SettingsEffect::Save(c1) = lock_step_save(&mut state, KeyCode::Right) else {
         panic!("expected native save");
@@ -545,7 +588,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
     for _ in acc_idx..long_in_idx {
         press(&mut state, KeyCode::Down);
     }
-    shows(&state, &["> Long-ctx in mult ‹ default (1.0x) ›"]);
+    shows(&state, &["▸ Long-ctx in mult ‹ default (1.0x) ›"]);
 
     let output_usd_idx = lines
         .iter()
@@ -558,7 +601,7 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
         &state,
         &[
             "Long-ctx out mult ‹ default (1.0x) ›",
-            "> Output $/MTok ‹ $12.50/M ›",
+            "▸ Output $/MTok ‹ $12.50/M ›",
         ],
     );
 
@@ -579,7 +622,6 @@ fn advanced_tab_edits_account_override_and_remaining_model_fields() {
 
 #[test]
 fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_viewports() {
-    use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
     use toly_core::{AccountConfig, AccountId, ProviderKind};
 
     let account_id: AccountId = "claude-enterprise-prod".parse().expect("id");
@@ -605,14 +647,8 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
         } else {
             setting.name(state.preferences.as_ref())
         };
-        for &(w, h) in &VIEWPORTS {
-            assert_frame_invariants(w, h, &["Autocompact", "> ", label.trim()], |frame| {
-                SettingsFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            });
+        for &(w, h) in &crate::tui::testing::VIEWPORTS {
+            assert_settings_frame(w, h, &["▸ ", label.trim()], &state, &theme);
         }
         press(&mut state, KeyCode::Down);
     }
@@ -625,7 +661,6 @@ proptest::proptest! {
         width in 80u16..140,
         height in 24u16..42,
     ) {
-        use crate::tui::testing::assert_frame_invariants;
         use toly_core::{AccountConfig, AccountId, ProviderKind};
 
         let acc: AccountId = "codex-staging".parse().expect("id");
@@ -664,31 +699,31 @@ proptest::proptest! {
 
         let theme = Theme::default();
         let expected_marker = match &state.overlay {
-            SettingsOverlay::Help => "Keys",
+            SettingsOverlay::Help => "Everywhere",
             SettingsOverlay::CalibrationInline(_) => "CALIBRATE (",
-            SettingsOverlay::UpdateConfirm { .. } => "Update to",
+            SettingsOverlay::UpdateConfirm(_) => "Update to",
             SettingsOverlay::PrivacyInfo => "What quota telemetry sends",
-            _ => state.tab.name(),
+            SettingsOverlay::ChoiceList(_) | SettingsOverlay::ToolInput { .. } => "Esc Cancel",
+            SettingsOverlay::None => "Esc Back",
         };
-        let text = assert_frame_invariants(width, height, &[expected_marker], |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        });
-        if matches!(state.overlay, SettingsOverlay::None) {
+        let text = assert_settings_frame(width, height, &[expected_marker], &state, &theme);
+        if matches!(state.overlay, SettingsOverlay::None) && state.pane == SettingsPane::Items {
             let current = state.visible_settings()[state.line];
             let label = match current {
                 Setting::AutocompactActionsRow => "Calibrate".to_owned(),
-                Setting::PrivacyActionsRow => "View what is sent".to_owned(),
-                Setting::StatuslineProvidersRow => "opencode".to_owned(),
+                Setting::PrivacyViewSent => "View what is sent".to_owned(),
+                Setting::PrivacyViewLedger => "View local ledger".to_owned(),
+                Setting::ToolAddServer => "Add server…".to_owned(),
+                Setting::ToolAddSkill => "Add skill…".to_owned(),
+                Setting::ToolSync => "Sync profiles".to_owned(),
                 Setting::UpdatesActionsRow => "toly v".to_owned(),
                 Setting::ProviderUpdatesRow => "Update all".to_owned(),
-                Setting::BackgroundTimerRow => "timer".to_owned(),
-                Setting::BackgroundShellRow => "wrappers".to_owned(),
+                Setting::BackgroundInstallTimer => "Install timer".to_owned(),
+                Setting::BackgroundEnableTimer => "Enable timer".to_owned(),
+                Setting::BackgroundInstallShell => "Install wrappers".to_owned(),
+                Setting::BackgroundInstallCompletion => "Install completion".to_owned(),
                 Setting::RoutingOpenRow => "Open Routing".to_owned(),
-                other => other.name(state.preferences.as_ref()),
+                other => state.row_label(other, state.preferences.as_ref()),
             };
             proptest::prop_assert!(
                 text.contains(label.trim()),
@@ -732,14 +767,14 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         state.overlay,
         SettingsOverlay::CalibrationInline(_)
     ));
-    shows(&state, &["CALIBRATE (focus)", "[ Save ]", "[ Discard ]"]);
+    shows(&state, &["CALIBRATE (focus)", "[ ▸ Discard ]", "[ Save ]"]);
     // Default focus is Discard (index 1); Enter on Discard saves nothing.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     assert!(matches!(state.overlay, SettingsOverlay::None));
 
-    // Re-open, switch to Save, and confirm.
+    // Re-open, move to Save, and confirm.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    press(&mut state, KeyCode::Left);
+    press(&mut state, KeyCode::Tab);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
@@ -781,12 +816,12 @@ fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrate
         CalibrationType::Periodic
     );
 
-    // Move to `Calibration interval` (row 3) -> lock, cycle left twice to `24h` (7d -> 3d -> 24h).
+    // Move to `Calibration interval` (row 3) -> open choice list, move Up twice to `24h` (7d -> 3d -> 24h).
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Down);
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
-    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Up), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Up), SettingsEffect::None);
     let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
         panic!("expected calibration interval save");
     };
@@ -879,29 +914,24 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     go_tab(&mut state, Tab::Autocompact);
 
     let theme = Theme::default();
-    for (w, h, min_y_rows) in [(120, 36, 8), (100, 30, 5), (80, 24, 1)] {
-        let heading = if w >= 100 {
+    for (w, h, min_y_rows) in [(160, 50, 8), (120, 36, 5), (80, 24, 1)] {
+        let heading = if w >= 160 {
             "floor 22k, growth 4.2k/turn"
         } else {
             "22k+4.2k/t"
         };
-        let drawn = crate::tui::testing::assert_frame_invariants(
+        let drawn = assert_settings_frame(
             w,
             h,
             &[
                 "$/turn",
                 heading,
-                "compact here ▲ ~92k · saves ~15%",
+                "compact here ▲ ~92k, saves ~15%",
                 "250k",
                 "1000k",
             ],
-            |frame| {
-                SettingsFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            },
+            &state,
+            &theme,
         );
         assert!(
             drawn.matches('┤').count() >= min_y_rows,
@@ -932,23 +962,18 @@ fn assert_native_optimal_chart_marks_native_trigger(
     state.open();
     state.show(Preferences::of(config).with_calibration_reports(vec![native_report]));
     go_tab(&mut state, Tab::Autocompact);
-    let native_drawn = crate::tui::testing::assert_frame_invariants(
+    let native_drawn = assert_settings_frame(
         100,
         30,
         &[
-            "native ▲ ~184k · native optimal",
+            "native ▲ ~184k, native optimal",
             "50k",
             "100k",
             "150k",
             "200k",
         ],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme,
-            }
-            .render(frame, frame.area());
-        },
+        &state,
+        theme,
     );
     assert!(!native_drawn.contains("context200k"), "{native_drawn}");
 }
@@ -1062,7 +1087,7 @@ fn calibration_inline_diff_explains_consequences_and_preserves_manual_overrides(
     }
     press(&mut state, KeyCode::Enter);
     let theme = Theme::default();
-    crate::tui::testing::assert_frame_invariants(
+    assert_settings_frame(
         110,
         30,
         &[
@@ -1073,13 +1098,8 @@ fn calibration_inline_diff_explains_consequences_and_preserves_manual_overrides(
             "codex/gpt-5.3-codex",
             "manual override preserved",
         ],
-        |frame| {
-            SettingsFrame {
-                state: &state,
-                theme: &theme,
-            }
-            .render(frame, frame.area());
-        },
+        &state,
+        &theme,
     );
 }
 
@@ -1201,13 +1221,7 @@ proptest::proptest! {
                 _ => KeyCode::Char('3'),
             };
             let _ = press(&mut state, key);
-            let _ = crate::tui::testing::assert_frame_invariants(width, height, &["Settings"], |frame| {
-                SettingsFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            });
+            let _ = assert_settings_frame(width, height, &["Esc"], &state, &theme);
         }
     }
 }
@@ -1220,7 +1234,7 @@ fn autocompact_hint_shows_only_selected_mode_description() {
     state.open();
     state.show(Preferences::of(&cfg));
     go_tab(&mut state, Tab::Autocompact);
-    let shown = screen(&state);
+    let shown = screen_at(&state, 120, 40);
     assert!(
         shown.contains("Track context and advise when compaction pays off."),
         "{shown}"
@@ -1239,12 +1253,13 @@ fn update_channel_toggles_between_stable_and_preview() {
     go_tab(&mut state, Tab::Updates);
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
-    shows(
-        &state,
-        &["> Release channel ‹ stable ›", "rolling", "develop"],
-    );
+    let wide = screen_at(&state, 120, 40);
+    for needle in ["▸ Release channel ‹ stable ›", "rolling", "develop"] {
+        assert!(wide.contains(needle), "missing `{needle}` in:\n{wide}");
+    }
 
-    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Right) else {
+    // Open choice list for release channel, move Down to preview, and save.
+    let SettingsEffect::Save(change) = lock_step_save(&mut state, KeyCode::Down) else {
         panic!("expected update channel save");
     };
     assert_eq!(
@@ -1302,12 +1317,15 @@ fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
         is_newer: true,
     }));
 
-    // Enter on [ Install v9.2.0 ] opens inline confirmation starting on Cancel.
+    // Enter opens update review starting on Cancel; Tab/Down selects Install v9.2.0.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     shows(
         &state,
-        &["Update to v9.2.0?", "[ > Cancel ]", "[ Install v9.2.0 ]"],
+        &["Update to v9.2.0?", "[ ▸ Cancel ]", "[ Install v9.2.0 ]"],
     );
+    // Test scrollable review in narrow/short viewport as well as Cancel default.
+    let small = screen_at(&state, 80, 24);
+    assert!(small.contains("Update to v9.2.0?"), "{small}");
 
     // Enter immediately cancels without updating.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
@@ -1315,10 +1333,10 @@ fn an_update_starts_on_cancel_and_installs_the_release_that_was_shown() {
 
     // Re-open, move to Install, and confirm: installs the exact tag that was shown.
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Tab);
     shows(
         &state,
-        &["Update to v9.2.0?", "[ Cancel ]", "[ > Install v9.2.0 ]"],
+        &["Update to v9.2.0?", "[ Cancel ]", "[ ▸ Install v9.2.0 ]"],
     );
     assert_eq!(
         press(&mut state, KeyCode::Enter),
@@ -1346,11 +1364,9 @@ fn provider_cli_updates_lists_updatable_and_package_manager_agents() {
         },
     ]);
     go_tab(&mut state, Tab::Updates);
-
     shows(
         &state,
         &[
-            "PROVIDER CLIS",
             "claude /usr/local/bin/claude update",
             "codex package manager / manual",
             "[ Update all ]",
@@ -1384,40 +1400,38 @@ fn background_tab_configures_timer_interval_and_shell_integrations() {
     shows(
         &state,
         &[
-            "PROBE TIMER",
             "Timer: active (every 15 min)",
-            "> Timer interval ‹ 15m ›",
-            "[ Install timer (15m) ] [ Enable timer ]",
-            "SHELL INTEGRATION",
-            "[ Install wrappers ] [ Install completion ]",
+            "▸ Timer interval ‹ 15m ›",
+            "[ Install timer (15m) ]",
+            "[ Enable timer ]",
+            "[ Install wrappers ]",
+            "[ Install completion ]",
         ],
     );
 
-    // Lock Timer interval, step right from 15m -> 30m, and save.
+    // Open Timer interval vertical choice list, step down from 15m -> 30m, and save.
     press(&mut state, KeyCode::Enter);
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     shows(&state, &["Timer interval ‹ 30m ›", "Install timer (30m)"]);
 
-    // Move to BackgroundTimerRow -> Install timer (30m), then Enable timer.
+    // Move strictly Down through all 4 setup actions.
     press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::ApplySetup(SetupOperation::InstallTimer(Minutes::declared(30)))
     );
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::ApplySetup(SetupOperation::EnableTimer)
     );
-
-    // Move to BackgroundShellRow -> Install wrappers, then Install completion.
     press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::ApplySetup(SetupOperation::InstallShell)
     );
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
@@ -1439,7 +1453,8 @@ fn tools_view() -> ToolsView {
     }
 }
 
-/// #201 phase 4: the Tools category lists servers and skills with a checkbox per CLI.
+/// #201 phase 4 / Package G: Tools lists named per-provider rows in one editable column
+/// with matrix values in the supporting track at wider viewports.
 #[test]
 fn tools_shows_servers_and_skills_with_a_checkbox_per_cli() {
     let mut state = opened();
@@ -1448,14 +1463,26 @@ fn tools_shows_servers_and_skills_with_a_checkbox_per_cli() {
     shows(
         &state,
         &[
-            "Tools",
-            "[ Add server… ] [ Add skill… ] [ Sync profiles ]",
-            "MCP SERVERS claude codex",
-            "mem [x] [ ]",
-            "SKILLS claude codex",
-            "pdf [ ] own",
+            "[ Add server… ]",
+            "[ Add skill… ]",
+            "[ Sync profiles ]",
+            "mem (claude)",
+            "● on",
+            "mem (codex)",
+            "○ off",
+            "pdf (claude)",
+            "pdf (codex)",
+            "own",
         ],
     );
+    let wide = screen_at(&state, 120, 40);
+    for needle in [
+        "Tools matrix",
+        "MCP SERVERS claude codex",
+        "SKILLS claude codex",
+    ] {
+        assert!(wide.contains(needle), "missing `{needle}` in:\n{wide}");
+    }
 }
 
 #[test]
@@ -1463,7 +1490,10 @@ fn tools_toggles_the_cli_under_the_cursor() {
     let mut state = opened();
     state.set_tools(tools_view());
     go_tab(&mut state, Tab::Tools);
-    press(&mut state, KeyCode::Down);
+    // Skip Add server, Add skill, Sync profiles -> land on mem (claude).
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
     assert_eq!(
         press(&mut state, KeyCode::Char(' ')),
         SettingsEffect::Tool(ToolChange::Toggle {
@@ -1473,9 +1503,7 @@ fn tools_toggles_the_cli_under_the_cursor() {
             on: false,
         })
     );
-    press(&mut state, KeyCode::Right);
-    press(&mut state, KeyCode::Right);
-    assert_eq!(state.sub_cursor, 1, "stops at the last CLI");
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::Tool(ToolChange::Toggle {
@@ -1485,11 +1513,14 @@ fn tools_toggles_the_cli_under_the_cursor() {
             on: true,
         })
     );
-    // The CLI's own skill is left alone, and says so.
+    // Move down to pdf (claude) then pdf (codex): CLI's own skill is left alone and says so.
     press(&mut state, KeyCode::Down);
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(press(&mut state, KeyCode::Char(' ')), SettingsEffect::None);
-    shows(&state, &["codex has its own 'pdf'; toly leaves it alone."]);
+    shows(
+        &state,
+        &["codex owns 'pdf' in its native config; toly leaves it alone."],
+    );
 }
 
 #[test]
@@ -1512,12 +1543,12 @@ fn tools_add_takes_typed_words_and_sync_runs_at_once() {
             words: "mem -- npx 'a b'".to_owned(),
         })
     );
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
     shows(&state, &["toly skill add"]);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
     assert!(matches!(state.overlay, SettingsOverlay::None));
-    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::Tool(ToolChange::Sync)
@@ -1535,4 +1566,869 @@ fn tools_without_accounts_or_entries_says_why_it_is_empty() {
         ..ToolsView::default()
     });
     shows(&state, &["No MCP servers in your home's files"]);
+}
+
+#[test]
+fn settings_index_snapshots_match_prototype() {
+    use crate::tui::testing::{ColorCapability, RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+    let theme = Theme::default();
+
+    for (viewport, golden) in [
+        (Viewport::COMPACT, "settings-index-80x24"),
+        (Viewport::LAPTOP, "settings-index-120x40"),
+        (Viewport::FULL_SCREEN, "settings-index-200x55"),
+    ] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_color_capability(ColorCapability::TrueColor);
+        frame.assert_unique_marker(SELECTION_MARKER);
+        let text = frame.text();
+        assert!(
+            !text.contains("Preferences"),
+            "no Preferences heading:\n{text}"
+        );
+        assert!(!text.contains("1 Home"), "no top tab bar:\n{text}");
+        assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
+        let rows = frame.rows();
+        assert!(
+            rows[1].contains("▸ Interface"),
+            "categories must start on first body row at {viewport}:\n{text}"
+        );
+        if viewport != Viewport::COMPACT {
+            assert!(
+                text.contains("Theme") && text.contains("auto"),
+                "selected category values missing beside index at {viewport}:\n{text}"
+            );
+            assert!(
+                rows[1].contains("Theme"),
+                "preview must start on first body row without repeated title at {viewport}:\n{text}"
+            );
+            assert!(
+                !text.contains("Appearance and input in the dashboard"),
+                "index preview must not repeat category description:\n{text}"
+            );
+            assert!(text.contains("Doctor"), "Doctor link missing:\n{text}");
+        }
+        frame.assert_snapshot(golden);
+    }
+}
+
+#[test]
+fn settings_category_snapshots_match_prototype() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut state = opened();
+    let theme = Theme::default();
+    for (viewport, golden) in [
+        (Viewport::COMPACT, "settings-interface-80x24"),
+        (Viewport::LAPTOP, "settings-interface-120x40"),
+    ] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        let text = frame.text();
+        assert!(!text.contains("APPEARANCE"), "no group heading:\n{text}");
+        assert!(!text.contains("Settings /"), "no title heading:\n{text}");
+        assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
+        assert!(
+            frame.rows()[1].contains("▸ Theme"),
+            "fields must start on first body row at {viewport}:\n{text}"
+        );
+        frame.assert_snapshot(golden);
+    }
+
+    go_tab(&mut state, Tab::Statusline);
+    let sl_frame = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        SettingsFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    assert!(!sl_frame.text().contains("GENERAL"), "no group heading");
+    assert!(!sl_frame.text().contains('\u{00b7}'), "no middot");
+    sl_frame.assert_snapshot("settings-statusline-120x40");
+
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+    let tools_frame = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        SettingsFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    assert!(!tools_frame.text().contains('\u{00b7}'), "no middot");
+    tools_frame.assert_snapshot("settings-tools-120x40");
+}
+
+#[test]
+fn arrow_right_opens_category_and_arrow_left_returns_to_index() {
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+    assert_eq!(state.pane, SettingsPane::Categories);
+
+    // → opens Interface category; ← returns to index.
+    assert_eq!(press(&mut state, KeyCode::Right), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Items);
+    assert_eq!(state.tab, Tab::Interface);
+    assert_eq!(press(&mut state, KeyCode::Left), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
+
+    // Navigating to Routing and pressing → opens Routing directly.
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(state.tab, Tab::Routing);
+    assert_eq!(
+        press(&mut state, KeyCode::Right),
+        SettingsEffect::OpenRouting
+    );
+
+    // Navigating to the end (Doctor) and pressing → or Enter opens Doctor.
+    for _ in 0..7 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut state, KeyCode::Right),
+        SettingsEffect::OpenDoctor
+    );
+}
+
+#[test]
+fn settings_table_of_sizes_invariants() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut index_state = SettingsState::default();
+    index_state.open();
+    index_state.show(Preferences::of(&AppConfig::default()));
+    let mut category_state = opened();
+    go_tab(&mut category_state, Tab::Autocompact);
+    let theme = Theme::default();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let index_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            SettingsFrame {
+                state: &index_state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        index_frame.assert_bounds();
+        index_frame.assert_unique_marker(SELECTION_MARKER);
+        index_frame.assert_footer_at(h - 1, &["Enter Open", "Esc Back", "? Help"]);
+        let text = index_frame.text();
+        assert!(
+            text.contains("Interface"),
+            "index missing Interface at {w}x{h}"
+        );
+        if w >= 100 {
+            assert!(
+                text.contains("Theme") && text.contains("auto"),
+                "index preview missing at {w}x{h}:\n{text}"
+            );
+        }
+
+        let cat_frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            SettingsFrame {
+                state: &category_state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        cat_frame.assert_bounds();
+        cat_frame.assert_unique_marker(SELECTION_MARKER);
+        cat_frame.assert_footer_at(h - 1, &["Esc Back", "? Help"]);
+    }
+}
+
+#[test]
+fn settings_back_restores_category_row() {
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    // Move to Quota checks (index 2) and open it.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.tab, Tab::Quota);
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.pane, SettingsPane::Items);
+
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert_eq!(state.pane, SettingsPane::Categories);
+    assert_eq!(state.tab, Tab::Quota);
+    assert!(screen(&state).contains("▸ Quota checks"));
+}
+
+#[test]
+fn all_eleven_categories_remain_reachable() {
+    assert_eq!(Tab::ALL.len(), 11);
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    let mut seen = Vec::new();
+    for _ in 0..Tab::ALL.len() {
+        seen.push(state.tab);
+        if state.tab != Tab::Routing {
+            press(&mut state, KeyCode::Enter);
+            assert_eq!(state.pane, SettingsPane::Items, "{:?}", state.tab);
+            assert!(!state.visible_settings().is_empty(), "{:?}", state.tab);
+            press(&mut state, KeyCode::Esc);
+            assert_eq!(state.pane, SettingsPane::Categories);
+        }
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(seen, Tab::ALL);
+    assert!(state.doctor_selected);
+}
+
+#[test]
+fn doctor_and_routing_open_from_settings() {
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&AppConfig::default()));
+
+    while state.tab != Tab::Routing {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::OpenRouting
+    );
+
+    press(&mut state, KeyCode::End);
+    assert!(state.doctor_selected);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::OpenDoctor
+    );
+}
+
+#[test]
+fn selector_escape_restores_value() {
+    let mut state = opened();
+    shows(&state, &["▸ Theme ‹ auto ›"]);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Down), SettingsEffect::None);
+    shows(&state, &["▸ ○ dark"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+    shows(&state, &["▸ Theme ‹ auto ›"]);
+}
+
+#[test]
+fn movement_never_toggles_checkbox() {
+    let mut state = opened();
+    // Row 3 on Interface is Mouse (boolean checkbox, initially off).
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["▸ Mouse ○ off"]);
+
+    for key in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Char('h'),
+        KeyCode::Char('l'),
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Tab,
+        KeyCode::BackTab,
+    ] {
+        // Restore focus to Mouse before each horizontal/vertical probe.
+        while state.line != 3 {
+            let step = if state.line < 3 {
+                KeyCode::Down
+            } else {
+                KeyCode::Up
+            };
+            assert_eq!(press(&mut state, step), SettingsEffect::None);
+        }
+        assert_eq!(press(&mut state, key), SettingsEffect::None);
+        if state.pane == SettingsPane::Categories {
+            press(&mut state, KeyCode::Enter);
+        }
+    }
+    while state.line != 3 {
+        let step = if state.line < 3 {
+            KeyCode::Down
+        } else {
+            KeyCode::Up
+        };
+        press(&mut state, step);
+    }
+    shows(&state, &["▸ Mouse ○ off"]);
+
+    assert_eq!(
+        press(&mut state, KeyCode::Char(' ')),
+        SettingsEffect::Save(PreferenceChange::Mouse(true))
+    );
+}
+
+#[test]
+fn compound_controls_reachable_by_vertical_keys() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Statusline);
+    // Navigate strictly downward to reach copilot (4th provider toggle) without Left/Right.
+    let mut toggled_copilot = false;
+    for _ in 0..state.visible_settings().len() {
+        let shown = screen(&state);
+        if shown.contains("▸ ")
+            && shown
+                .lines()
+                .any(|l| l.contains("▸ ") && l.contains("copilot"))
+        {
+            assert_eq!(
+                press(&mut state, KeyCode::Char(' ')),
+                SettingsEffect::Save(PreferenceChange::StatuslineProvider(
+                    ProviderKind::Copilot,
+                    false
+                ))
+            );
+            toggled_copilot = true;
+            break;
+        }
+        press(&mut state, KeyCode::Down);
+    }
+    assert!(toggled_copilot, "copilot toggle unreachable by Down");
+
+    // Privacy: second action (View local ledger) reachable by Down alone.
+    go_tab(&mut state, Tab::Privacy);
+    let mut opened_ledger = false;
+    for _ in 0..state.visible_settings().len() {
+        if press(&mut state, KeyCode::Enter) == SettingsEffect::OpenTelemetry {
+            opened_ledger = true;
+            break;
+        }
+        if !matches!(state.overlay, SettingsOverlay::None) {
+            press(&mut state, KeyCode::Esc);
+        }
+        press(&mut state, KeyCode::Down);
+    }
+    assert!(opened_ledger, "View local ledger unreachable by Down");
+
+    // Background: every action reachable by Down alone.
+    go_tab(&mut state, Tab::Background);
+    let mut seen_effects = Vec::new();
+    for _ in 0..state.visible_settings().len() {
+        let eff = press(&mut state, KeyCode::Enter);
+        if let SettingsEffect::ApplySetup(op) = eff {
+            seen_effects.push(op);
+        } else if !matches!(state.overlay, SettingsOverlay::None) {
+            press(&mut state, KeyCode::Esc);
+        }
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(
+        seen_effects.len(),
+        4,
+        "expected 4 setup actions reachable vertically, got {seen_effects:?}"
+    );
+
+    // Advanced: Cache hits enabled & style reachable as vertical rows with vertical choice lists.
+    go_tab(&mut state, Tab::Advanced);
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Save(PreferenceChange::StatuslineMetricEnabled(
+            toly_store::TelemetryMetric::Hit,
+            Some(true),
+        ))
+    );
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Save(PreferenceChange::StatuslineMetricStyle(
+            toly_store::TelemetryMetric::Hit,
+            toly_store::StatuslineTelemetryStyle::Percent,
+        ))
+    );
+}
+
+#[test]
+fn disabled_metric_gives_reason() {
+    let mut cfg = AppConfig::default();
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&cfg));
+    go_tab(&mut state, Tab::Advanced);
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    for (w, h) in [(80, 24), (120, 40)] {
+        let rendered = screen_at(&state, w, h).to_lowercase();
+        assert!(
+            rendered.contains("status line is off"),
+            "missing disabled reason when bridge is off at {w}x{h}:\n{rendered}"
+        );
+    }
+
+    // With status line on and Cache hits defaulting to off, its style row explains why it is inactive.
+    cfg.set_statusline_enabled(true);
+    state.show(Preferences::of(&cfg));
+    press(&mut state, KeyCode::Down);
+    for (w, h) in [(80, 24), (120, 40)] {
+        let rendered = screen_at(&state, w, h).to_lowercase();
+        assert!(
+            rendered.contains("cache hits is off"),
+            "missing disabled reason on style row when metric is off at {w}x{h}:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn calibration_cancel_keeps_current_model() {
+    let mut state = opened();
+    go_tab(&mut state, Tab::Autocompact);
+    let model_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::ModelSelect)
+        .expect("ModelSelect");
+    for _ in 0..model_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    // Pick claude/claude-sonnet-5-5 vertically in a vertical choice list (no horizontal `◀ [`).
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    let choice_screen = screen(&state);
+    assert!(
+        !choice_screen.contains("◀ ["),
+        "model chooser must be a vertical list, got:\n{choice_screen}"
+    );
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["claude/claude-sonnet-5-5"]);
+
+    // Open ModelSelect again, move to another model, and Esc: keeps claude-sonnet-5-5.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    shows(&state, &["claude/claude-sonnet-5-5"]);
+
+    // Open Calibrate inline preview: default focus is Discard/Cancel; Enter/Esc does nothing and keeps model.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(matches!(
+        state.overlay,
+        SettingsOverlay::CalibrationInline(_)
+    ));
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+    shows(&state, &["claude/claude-sonnet-5-5"]);
+
+    // Re-open Calibration and press Esc -> also keeps current model and saves nothing.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    shows(&state, &["claude/claude-sonnet-5-5"]);
+}
+
+#[test]
+fn tool_toggle_names_provider() {
+    let mut state = opened();
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+
+    let mut visited_toggles = Vec::new();
+    for _ in 0..state.visible_settings().len() {
+        let row_screen = screen(&state);
+        if row_screen
+            .lines()
+            .any(|l| l.contains("▸ ") && l.contains("mem") && l.contains("codex"))
+        {
+            visited_toggles.push(("mem-codex", press(&mut state, KeyCode::Char(' '))));
+        } else if row_screen
+            .lines()
+            .any(|l| l.contains("▸ ") && l.contains("pdf") && l.contains("codex"))
+        {
+            visited_toggles.push(("pdf-codex", press(&mut state, KeyCode::Char(' '))));
+        }
+        press(&mut state, KeyCode::Down);
+    }
+
+    assert!(
+        visited_toggles.contains(&(
+            "mem-codex",
+            SettingsEffect::Tool(ToolChange::Toggle {
+                kind: ToolKind::Server,
+                name: "mem".to_owned(),
+                provider: ProviderKind::Codex,
+                on: true,
+            })
+        )),
+        "expected named mem/codex toggle via vertical navigation, got {visited_toggles:?}"
+    );
+    assert!(
+        visited_toggles.contains(&("pdf-codex", SettingsEffect::None)),
+        "expected own skill refusal on codex, got {visited_toggles:?}"
+    );
+}
+
+#[test]
+fn provider_update_shows_scope() {
+    use crate::ops::providers::ProviderUpdateTarget;
+    use std::path::PathBuf;
+
+    let mut state = opened();
+    state.set_provider_targets(vec![
+        ProviderUpdateTarget {
+            provider: ProviderKind::Claude,
+            binary_path: PathBuf::from("/usr/local/bin/claude"),
+            update_args: Some(vec!["update".to_owned()]),
+        },
+        ProviderUpdateTarget {
+            provider: ProviderKind::Codex,
+            binary_path: PathBuf::from("/usr/local/bin/codex"),
+            update_args: None,
+        },
+    ]);
+    go_tab(&mut state, Tab::Updates);
+    while state.line + 1 < state.visible_settings().len() {
+        press(&mut state, KeyCode::Down);
+    }
+
+    for (w, h) in [(80, 24), (120, 40), (200, 55)] {
+        let shown = screen_at(&state, w, h);
+        let lower = shown.to_lowercase();
+        assert!(
+            lower.contains("scope") && (lower.contains("path") || lower.contains("binar")),
+            "missing provider update scope at {w}x{h}:\n{shown}"
+        );
+    }
+}
+
+#[test]
+fn all_setting_variants_have_a_path() {
+    use toly_core::{AccountConfig, AccountId};
+
+    let account_id: AccountId = "claude-work".parse().expect("id");
+    let config = AppConfig {
+        accounts: vec![AccountConfig::new(
+            account_id,
+            ProviderKind::Claude,
+            "Claude Work".parse().expect("label"),
+        )],
+        ..AppConfig::default()
+    };
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    state.set_tools(tools_view());
+
+    let mut visited = Vec::new();
+    for tab in Tab::ALL {
+        if tab == Tab::Routing {
+            for s in tab.lines(state.preferences.as_ref()) {
+                visited.push(setting_kind_tag(s));
+            }
+            continue;
+        }
+        go_tab(&mut state, tab);
+        let count = state.visible_settings().len();
+        assert!(count > 0, "empty tab {tab:?}");
+        for step in 0..count {
+            assert_eq!(state.line, step, "vertical cursor mismatch in {tab:?}");
+            visited.push(setting_kind_tag(state.visible_settings()[step]));
+            let theme = Theme::default();
+            for (w, h) in [(80u16, 24u16), (120, 40), (200, 55)] {
+                let frame = crate::tui::testing::RenderedFrame::draw_at(w, h, |f| {
+                    SettingsFrame {
+                        state: &state,
+                        theme: &theme,
+                    }
+                    .render(f, f.area());
+                });
+                frame.assert_bounds();
+                frame.assert_footer_at(h - 1, &["Esc Back"]);
+            }
+            press(&mut state, KeyCode::Down);
+        }
+    }
+    assert!(
+        visited.len() >= 55,
+        "expected every compound control flattened into a vertical path, saw {}",
+        visited.len()
+    );
+}
+
+const fn setting_kind_tag(setting: Setting) -> &'static str {
+    match setting {
+        Setting::DefaultPolicy => "DefaultPolicy",
+        Setting::Autocompact => "Autocompact",
+        Setting::AutocompactPreset => "AutocompactPreset",
+        Setting::AutocompactCalibrationType => "AutocompactCalibrationType",
+        Setting::AutocompactCalibrationInterval => "AutocompactCalibrationInterval",
+        Setting::AutocompactActionsRow => "AutocompactActionsRow",
+        Setting::AutocompactHideDefer => "AutocompactHideDefer",
+        Setting::AutocompactProvider(_) => "AutocompactProvider",
+        Setting::AutocompactAccount(_) => "AutocompactAccount",
+        Setting::AutocompactTtl => "AutocompactTtl",
+        Setting::AutocompactWarmMargin => "AutocompactWarmMargin",
+        Setting::AutocompactColdMargin => "AutocompactColdMargin",
+        Setting::AutocompactHorizon => "AutocompactHorizon",
+        Setting::ModelSelect => "ModelSelect",
+        Setting::ModelMode => "ModelMode",
+        Setting::ModelContextWindow => "ModelContextWindow",
+        Setting::ModelCliff => "ModelCliff",
+        Setting::ModelLongContextInputMult => "ModelLongContextInputMult",
+        Setting::ModelLongContextOutputMult => "ModelLongContextOutputMult",
+        Setting::ModelTtl => "ModelTtl",
+        Setting::ModelMinCache => "ModelMinCache",
+        Setting::ModelReadWeight => "ModelReadWeight",
+        Setting::ModelWriteWeight => "ModelWriteWeight",
+        Setting::ModelOutputWeight => "ModelOutputWeight",
+        Setting::ModelInputUsd => "ModelInputUsd",
+        Setting::ModelOutputUsd => "ModelOutputUsd",
+        Setting::ModelWarmMargin => "ModelWarmMargin",
+        Setting::ModelColdMargin => "ModelColdMargin",
+        Setting::ModelHorizon => "ModelHorizon",
+        Setting::ModelReset => "ModelReset",
+        Setting::TelemetryPanel => "TelemetryPanel",
+        Setting::Animations => "Animations",
+        Setting::Theme => "Theme",
+        Setting::Mouse => "Mouse",
+        Setting::Mascot => "Mascot",
+        Setting::AutoRefresh => "AutoRefresh",
+        Setting::Interval(_) => "Interval",
+        Setting::StatuslineBridge => "StatuslineBridge",
+        Setting::StatuslineProvider(_) => "StatuslineProvider",
+        Setting::StatuslineDirection => "StatuslineDirection",
+        Setting::StatuslineStyle => "StatuslineStyle",
+        Setting::StatuslineColor => "StatuslineColor",
+        Setting::StatuslineShowReset => "StatuslineShowReset",
+        Setting::StatuslineTelemetry => "StatuslineTelemetry",
+        Setting::StatuslineTelemetryDetail => "StatuslineTelemetryDetail",
+        Setting::StatuslineTelemetryStyle => "StatuslineTelemetryStyle",
+        Setting::StatuslineCompactDiagnostics => "StatuslineCompactDiagnostics",
+        Setting::StatuslineCompactSavings => "StatuslineCompactSavings",
+        Setting::StatuslineCompactBreakEven => "StatuslineCompactBreakEven",
+        Setting::StatuslineMetricEnabled(_) => "StatuslineMetricEnabled",
+        Setting::StatuslineMetricStyle(_) => "StatuslineMetricStyle",
+        Setting::UpdateCheck => "UpdateCheck",
+        Setting::UpdateChannel => "UpdateChannel",
+        Setting::UpdatesActionsRow => "UpdatesActionsRow",
+        Setting::ProviderUpdatesRow => "ProviderUpdatesRow",
+        Setting::BackgroundTimerInterval => "BackgroundTimerInterval",
+        Setting::BackgroundInstallTimer => "BackgroundInstallTimer",
+        Setting::BackgroundEnableTimer => "BackgroundEnableTimer",
+        Setting::BackgroundInstallShell => "BackgroundInstallShell",
+        Setting::BackgroundInstallCompletion => "BackgroundInstallCompletion",
+        Setting::RoutingOpenRow => "RoutingOpenRow",
+        Setting::TelemetryShare => "TelemetryShare",
+        Setting::PrivacyViewSent => "PrivacyViewSent",
+        Setting::PrivacyViewLedger => "PrivacyViewLedger",
+        Setting::ConfigSync => "ConfigSync",
+        Setting::ToolAddServer => "ToolAddServer",
+        Setting::ToolAddSkill => "ToolAddSkill",
+        Setting::ToolSync => "ToolSync",
+        Setting::ToolServerCell { .. } => "ToolServerCell",
+        Setting::ToolSkillCell { .. } => "ToolSkillCell",
+    }
+}
+
+fn sample_calibration_report() -> toly_core::ModelCalibrationReport {
+    use toly_core::{
+        AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
+        CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport,
+        default_model_profile,
+    };
+
+    ModelCalibrationReport {
+        model_key: "claude/claude-opus-5-5".to_owned(),
+        provider: ProviderKind::Claude,
+        model: "claude-opus-5-5".to_owned(),
+        preset: AutocompactPreset::Balanced,
+        confidence: CalibrationConfidence::High,
+        recommendation: CalibrationRecommendation::Adaptive {
+            warm_trigger_tokens: 90_000,
+            cold_trigger_tokens: 60_000,
+        },
+        metrics: EmpiricalModelMetrics {
+            clean_sessions: 4,
+            clean_turns: 45,
+            observed_compactions: 1,
+            quota_burn_samples: 3,
+            observed_context_window: Some(200_000),
+            l0_median_tokens: Some(12_000),
+            l_post_median_tokens: Some(18_000),
+            effective_floor_tokens: 18_000,
+            static_overhead_tokens: Some(8_000),
+            growth_per_turn_median: 3_000.0,
+            avg_output_tokens: 600.0,
+            cold_miss_rate: 0.1,
+            empirical_ttl_secs: Some(300),
+            rebuild_fraction: 0.2,
+            reread_surge_tokens: 1_500.0,
+            summary_output_tokens: 1_000.0,
+            quota_pct_per_mtok_eq: Some(1.0),
+            effective_read_weight: 0.1,
+            effective_write_weight: 1.25,
+            effective_output_weight: 5.0,
+            weights_refined_from_quota: true,
+        },
+        replay: CounterfactualReplayResult {
+            replayed_sessions: 4,
+            replayed_turns: 45,
+            baseline_eq_tokens: 300_000.0,
+            calibrated_eq_tokens: 250_000.0,
+            savings_pct: 16.0,
+            estimated_quota_pct_saved: Some(0.1),
+            simulated_compactions: 1,
+            dead_compactions: 0,
+            avg_turns_per_cycle: 18.0,
+        },
+        base_profile: default_model_profile(ProviderKind::Claude, None),
+        calibrated_override: Some(toly_core::ModelProfileOverride {
+            warm_trigger_tokens: Some(90_000),
+            cold_trigger_tokens: Some(60_000),
+            auto_calibrated: true,
+            ..toly_core::ModelProfileOverride::default()
+        }),
+    }
+}
+
+#[test]
+fn settings_package_g_monochrome_goldens_and_all_sizes() {
+    use crate::ops::providers::ProviderUpdateTarget;
+    use crate::tui::testing::{ColorCapability, RenderedFrame, Viewport, assert_local_snapshot};
+    use crate::tui::theme::ColorCapability as ThemeCapability;
+    use std::path::PathBuf;
+
+    let mono_theme = Theme::with_capability(
+        toly_store::ThemeSetting::Auto,
+        ThemeCapability::Monochrome,
+        false,
+    );
+    let color_theme = Theme::default();
+
+    let mut sl_cfg = AppConfig::default();
+    sl_cfg.set_statusline_enabled(true);
+    let mut sl_state = opened();
+    sl_state.show(Preferences::of(&sl_cfg));
+    go_tab(&mut sl_state, Tab::Statusline);
+
+    let mut cal_state = opened();
+    cal_state.show(
+        Preferences::of(&AppConfig::default())
+            .with_calibration_reports(vec![sample_calibration_report()]),
+    );
+    go_tab(&mut cal_state, Tab::Autocompact);
+    for _ in 0..5 {
+        press(&mut cal_state, KeyCode::Down);
+    }
+    press(&mut cal_state, KeyCode::Enter);
+    assert!(matches!(
+        cal_state.overlay,
+        SettingsOverlay::CalibrationInline(_)
+    ));
+
+    // 3. settings-tools
+    let mut tools_state = opened();
+    tools_state.set_tools(tools_view());
+    go_tab(&mut tools_state, Tab::Tools);
+    for _ in 0..3 {
+        press(&mut tools_state, KeyCode::Down);
+    }
+
+    // 4. settings-update
+    let mut update_state = opened();
+    update_state.set_provider_targets(vec![
+        ProviderUpdateTarget {
+            provider: ProviderKind::Claude,
+            binary_path: PathBuf::from("/usr/local/bin/claude"),
+            update_args: Some(vec!["update".to_owned()]),
+        },
+        ProviderUpdateTarget {
+            provider: ProviderKind::Codex,
+            binary_path: PathBuf::from("/usr/local/bin/codex"),
+            update_args: None,
+        },
+    ]);
+    update_state.set_release_result(Ok(crate::ops::release::ReleaseCheck {
+        latest: "v9.2.0".to_owned(),
+        is_newer: true,
+    }));
+    go_tab(&mut update_state, Tab::Updates);
+    while update_state.line + 1 < update_state.visible_settings().len() {
+        press(&mut update_state, KeyCode::Down);
+    }
+
+    for (name, st, footer) in [
+        ("settings-statusline", &sl_state, "Esc Back"),
+        ("settings-calibration", &cal_state, "Esc Discard"),
+        ("settings-tools", &tools_state, "Esc Back"),
+        ("settings-update", &update_state, "Esc Back"),
+    ] {
+        let mono_frame = RenderedFrame::draw(Viewport::LAPTOP, |f| {
+            SettingsFrame {
+                state: st,
+                theme: &mono_theme,
+            }
+            .render(f, f.area());
+        });
+        mono_frame.assert_bounds();
+        mono_frame.assert_color_capability(ColorCapability::Monochrome);
+        mono_frame.assert_footer_at(Viewport::LAPTOP.rows - 1, &[footer]);
+        assert!(
+            !mono_frame.text().contains('\u{00b7}'),
+            "no middot in {name}"
+        );
+        assert_local_snapshot(name, &mono_frame.text());
+
+        for &(w, h) in &[
+            (80u16, 24u16),
+            (100, 30),
+            (120, 40),
+            (140, 45),
+            (200, 55),
+            (235, 55),
+            (300, 60),
+        ] {
+            let vp = Viewport::new(w, h);
+            let frame = RenderedFrame::draw(vp, |f| {
+                SettingsFrame {
+                    state: st,
+                    theme: &color_theme,
+                }
+                .render(f, f.area());
+            });
+            frame.assert_bounds();
+            frame.assert_color_capability(ColorCapability::TrueColor);
+            frame.assert_footer_at(h - 1, &[footer]);
+            assert!(!frame.text().contains('\u{00b7}'), "no middot at {vp}");
+        }
+    }
 }

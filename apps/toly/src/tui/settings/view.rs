@@ -1,33 +1,34 @@
-//! Drawing the settings screen inside the 80x24 minimum.
+//! Drawing the settings index and category pages across responsive tiers.
 
 use super::{
-    CalibrationPreviewState, LockedSelector, Preferences, ReleaseStatus, STATUSLINE_PROVIDERS,
-    Setting, SettingsOverlay, SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
-    statusline_metric_style_choices,
+    CalibrationChangeRow, CalibrationPreviewState, ChoiceListState, Preferences, ReleaseStatus,
+    Setting, SettingsOverlay, SettingsPane, SettingsState, Tab, UpdateConfirmState,
 };
 use crate::ops::tools::{ToolCell, ToolKind};
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    MainTab, locked_options_line, locked_selector_text, panel, render_footer, render_keys,
-    render_tab_bar, wrapped_line_count,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, SELECTION_PREFIX, ShellHints, ShellRegions,
+    ShellStatus, SpanningBands, TWO_TRACK_MIN_WIDTH, TrackOrder, UNSELECTED_PREFIX, action_prefix,
+    clip_line_cells, display_width, fit_cells, group_gap, render_responsive_shell, wrap_prose,
+    wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use toly_core::{CalibrationRecommendation, ModelCalibrationReport};
-use toly_store::TelemetryMetric;
+use toly_store::StatuslineDirection;
 
 /// Eighths-block glyphs for the inline cost-per-turn vs context-size chart.
-/// Bounds of the name column in the Tools category, in characters.
-const TOOL_NAME_MIN: usize = 12;
-const TOOL_NAME_MAX: usize = 28;
-/// Width of a `[x]` cell.
+/// Bounds of the name column in the Tools matrix supporting pane, in characters.
+const TOOL_NAME_MIN: usize = 10;
+const TOOL_NAME_MAX: usize = 24;
+/// Width of a tool checkbox or status cell (`●  `, `○  `, `own`).
 const TOOL_CELL_WIDTH: usize = 3;
 
 const UP_EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-/// Minimum body height needed to show the inline autocompact chart or diff below the policy rows.
+/// Minimum body height needed to show the inline autocompact chart below the policy rows.
 const MIN_AUTOCOMPACT_LOWER_HEIGHT: u16 = 11;
 /// Minimum clean sessions required before empirical autocompact calibration is plotted.
 const MIN_CALIBRATION_SESSIONS: usize = 3;
@@ -47,37 +48,34 @@ const CHART_X_TICKS: usize = 5;
 const PROVIDER_CMD_INDENT: usize = 13;
 /// Native provider compaction ceiling percentage of the context window.
 const NATIVE_COMPACT_PCT: u64 = 92;
-/// Width of the left-hand category sidebar in Settings.
-const CATEGORY_PANE_WIDTH: u16 = 16;
-/// Minimum right-pane width to show the full `Show for` label ahead of all 5 provider checkboxes.
-const WIDE_PROVIDERS_WIDTH: usize = 65;
-/// Rows reserved for the bottom description pane inside the right-hand Settings column.
-const DESC_ROWS: u16 = 2;
-/// Rows of the rule above the footer and the footer.
-const BOTTOM_ROWS: u16 = 2;
-/// Minimum columns of the name of a setting.
+/// Width of the category index column on `Laptop` and `FullScreen`.
+const INDEX_LIST_WIDTH: u16 = 20;
+/// Blank columns between the category index list and its live preview column.
+const INDEX_GUTTER_WIDTH: u16 = 6;
+/// Minimum columns of the name of a setting in wide lists.
 const NAME_WIDTH: usize = 22;
-/// Column width for the `shown` column in Advanced status-line metrics.
-const METRIC_SHOWN_WIDTH: usize = 19;
+/// Compact columns of the name of a setting in narrow `44`-cell category tracks.
+const COMPACT_NAME_WIDTH: usize = 20;
+/// Width of the key column in the Help view.
+const HELP_KEY_COL_WIDTH: usize = 16;
 
-/// Every key of the screen.
-const KEYS: &[(&str, &str)] = &[
-    ("1-6", "jump to a top tab"),
-    ("↑↓ / j k", "move in categories or items"),
+/// Local shortcuts shown under "Here" in Help.
+const HERE_KEYS: &[(&str, &str)] = &[
+    ("Up/Down", "Move between categories, settings, or choices"),
+    ("Right / Enter", "Open category or edit focused setting"),
+    ("Left / Esc", "Return to categories, cancel, or go back"),
+    ("Space", "Toggle boolean/tool or open choice list"),
+];
+
+/// Global shortcuts shown under "Everywhere" in Help.
+const EVERYWHERE_KEYS: &[(&str, &str)] = &[
     (
-        "→ / enter",
-        "enter items pane, toggle checkbox, or lock selector",
+        "1-6",
+        "Jump to Launch, Accounts, Sessions, Usage, Settings, Doctor",
     ),
-    (
-        "← / esc",
-        "back to categories, or from categories to top tabs",
-    ),
-    ("space", "toggle checkbox or lock selector"),
-    ("←→ (locked)", "cycle options; enter saves, esc restores"),
-    ("tab", "switch between categories and items"),
-    ("/", "command palette"),
-    ("? / esc", "close this help"),
-    ("q / ctrl+c", "quit"),
+    ("/", "Open Menu and search"),
+    ("?", "Close this help"),
+    ("q / Ctrl+C", "Quit"),
 ];
 
 /// Everything one frame of the settings screen is drawn from.
@@ -86,173 +84,754 @@ pub(in crate::tui) struct SettingsFrame<'a> {
     pub(in crate::tui) theme: &'a Theme,
 }
 
+#[derive(Clone, Copy)]
+struct RowContext {
+    selected: bool,
+    active: bool,
+    inactive: bool,
+    list_width: usize,
+    name_width: usize,
+}
+
 impl SettingsFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let block =
-            panel(" Settings ".to_owned(), true, self.theme).border_style(self.theme.line());
-        let inner = render_tab_bar(frame, block.inner(area), MainTab::Settings, self.theme);
-        frame.render_widget(block, area);
-        let [main, bottom] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
-        let [categories, divider, right] = Layout::horizontal([
-            Constraint::Length(CATEGORY_PANE_WIDTH),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(main);
-        self.render_categories(frame, categories);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::LEFT)
-                .border_style(self.theme.line()),
-            divider,
-        );
-        if let Some(preferences) = &self.state.preferences {
-            self.render_right_pane(frame, right, preferences);
-        }
-        let keys: &[(&str, &str)] = match &self.state.overlay {
-            SettingsOverlay::Locked(_) => &[("←→", "cycle"), ("enter", "save"), ("esc", "cancel")],
-            SettingsOverlay::CalibrationInline(_) => &[
-                ("↑↓", "scroll"),
-                ("←→", "save/discard"),
-                ("enter", "confirm"),
-                ("esc", "discard"),
-            ],
-            SettingsOverlay::UpdateConfirm { .. } => {
-                &[("←→", "choose"), ("enter", "confirm"), ("esc", "cancel")]
-            }
-            SettingsOverlay::ToolInput { .. } => &[("enter", "add"), ("esc", "cancel")],
-            _ => match self.state.pane {
-                SettingsPane::Categories => &[
-                    ("↑↓", "category"),
-                    ("→/enter", "items"),
-                    ("←/esc", "tabs"),
-                    ("/", "commands"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ],
-                SettingsPane::Items => &[
-                    ("↑↓", "choose"),
-                    ("←/esc", "categories"),
-                    ("space/enter", "edit"),
-                    ("?", "help"),
-                    ("q", "quit"),
-                ],
-            },
-        };
-        render_footer(frame, bottom, keys, self.theme);
         match &self.state.overlay {
-            SettingsOverlay::Help => render_keys(frame, area, KEYS, self.theme),
+            SettingsOverlay::Help => {
+                self.render_help(frame, area);
+                return;
+            }
             SettingsOverlay::PrivacyInfo => {
                 if let Some(preferences) = &self.state.preferences {
-                    self.render_privacy_modal(frame, area, preferences);
+                    self.render_privacy_info(frame, area, preferences);
+                    return;
                 }
             }
-            SettingsOverlay::None
-            | SettingsOverlay::Locked(_)
-            | SettingsOverlay::CalibrationInline(_)
-            | SettingsOverlay::UpdateConfirm { .. }
-            | SettingsOverlay::ToolInput { .. } => {}
+            SettingsOverlay::ChoiceList(list) => {
+                if let Some(preferences) = &self.state.preferences {
+                    self.render_choice_list(frame, area, list, preferences);
+                    return;
+                }
+            }
+            _ => {}
+        }
+
+        if self.state.pane == SettingsPane::Categories {
+            self.render_index(frame, area);
+        } else {
+            self.render_category(frame, area);
         }
     }
 
-    fn render_categories(&self, frame: &mut Frame<'_>, area: Rect) {
-        let focused = self.state.pane == SettingsPane::Categories;
-        let width = usize::from(area.width);
-        let lines: Vec<Line<'static>> = Tab::ALL
+    fn shell_status<'a>(
+        &'a self,
+        preferences: Option<&'a Preferences>,
+    ) -> Option<(String, ThemeRole)> {
+        if let Some(text) = &self.state.notice {
+            return Some((text.clone(), ThemeRole::Attention));
+        }
+        if let Some(prefs) = preferences
+            && prefs.older_accounts > 0
+        {
+            let accounts = match prefs.older_accounts {
+                1 => "1 account shares".to_owned(),
+                n => format!("{n} accounts share"),
+            };
+            return Some((
+                format!("! {accounts} as when added: see 6 Doctor"),
+                ThemeRole::Attention,
+            ));
+        }
+        None
+    }
+
+    fn override_footer(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        match &self.state.overlay {
+            SettingsOverlay::ChoiceList(_) => {
+                Some(&[("Up/Down", "Choose"), ("Enter", "Save"), ("Esc", "Cancel")])
+            }
+            SettingsOverlay::CalibrationInline(_) => Some(&[
+                ("Up/Down", "Scroll"),
+                ("Tab", "Save/Discard"),
+                ("Enter", "Confirm"),
+                ("Esc", "Discard"),
+            ]),
+            SettingsOverlay::UpdateConfirm(_) => Some(&[
+                ("Up/Down", "Scroll"),
+                ("Tab", "Choose"),
+                ("Enter", "Confirm"),
+                ("Esc", "Cancel"),
+            ]),
+            SettingsOverlay::ToolInput { .. } => Some(&[("Enter", "Add"), ("Esc", "Cancel")]),
+            _ => None,
+        }
+    }
+
+    fn render_index(&self, frame: &mut Frame<'_>, area: Rect) {
+        let prefs = self.state.preferences.as_ref();
+        let status_owned = self.shell_status(prefs);
+        let status = status_owned.as_ref().map(|(text, role)| ShellStatus {
+            text: text.as_str(),
+            role: *role,
+        });
+        let category_count = Tab::ALL.len() + 1;
+        let preview_count = if self.state.doctor_selected {
+            0
+        } else {
+            self.state.tab.lines(prefs).len()
+        };
+        let content_rows =
+            u16::try_from(category_count.max(preview_count) * 2 - 1).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings",
+            title_right: None,
+            context: "Global preferences",
+            selected_action: Some("Open"),
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: true,
+                help: true,
+                secondary: &[],
+                override_mode: self.override_footer(),
+            },
+            status,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
+        let wide = area.width >= TWO_TRACK_MIN_WIDTH;
+        if wide {
+            let [list_rect, _, preview_rect] = Layout::horizontal([
+                Constraint::Length(INDEX_LIST_WIDTH),
+                Constraint::Length(INDEX_GUTTER_WIDTH),
+                Constraint::Fill(1),
+            ])
+            .areas(regions.primary);
+            self.render_index_categories(frame, list_rect);
+            if !self.state.doctor_selected
+                && let Some(preferences) = prefs
+            {
+                self.render_index_preview(frame, preview_rect, preferences);
+            }
+        } else {
+            self.render_index_categories(frame, regions.primary);
+        }
+    }
+
+    fn render_index_categories(&self, frame: &mut Frame<'_>, area: Rect) {
+        let names: Vec<&str> = Tab::ALL
             .into_iter()
-            .map(|tab| {
-                let active = tab == self.state.tab;
-                let marker = if active { " > " } else { "   " };
-                let label = format!("{marker}{}", tab.name());
-                let pad = width.saturating_sub(label.chars().count());
-                let text = format!("{label}{}", " ".repeat(pad));
-                if active && focused {
-                    Line::styled(text, self.theme.selected())
-                } else if active {
-                    Line::styled(text, self.theme.heading())
-                } else {
-                    Line::styled(text, self.theme.ink())
-                }
-            })
+            .map(Tab::name)
+            .chain(std::iter::once("Doctor"))
             .collect();
+        let selected_idx = self.state.index_cursor();
+        let width = usize::from(area.width);
+        let gapped = names.len().saturating_mul(2).saturating_sub(1) <= usize::from(area.height);
+        let mut rendered: Vec<(Line<'static>, usize)> = Vec::new();
+        let mut selected_row = 0usize;
+        for (idx, name) in names.iter().enumerate() {
+            if idx > 0 && gapped {
+                rendered.push((Line::raw(""), 1));
+            }
+            let active = idx == selected_idx;
+            if active {
+                selected_row = rendered.len();
+            }
+            let prefix = action_prefix(active);
+            let label = fit_cells(name, width.saturating_sub(display_width(prefix)));
+            let style = if active {
+                self.theme.selected()
+            } else {
+                self.theme.ink()
+            };
+            rendered.push((Line::styled(format!("{prefix}{label}"), style), 1));
+        }
+        let visible = visible_window(rendered, selected_row, usize::from(area.height), self.theme);
+        frame.render_widget(Paragraph::new(visible), area);
+    }
+
+    fn render_index_preview(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
+        let items = self.state.tab.lines(Some(preferences));
+        let width = usize::from(area.width);
+        let max_rows = usize::from(area.height);
+        let gapped = items.len().saturating_mul(2).saturating_sub(1) <= max_rows;
+        let val_col = 30.min(width / 2);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for (idx, setting) in items.into_iter().enumerate() {
+            if lines.len() >= max_rows {
+                break;
+            }
+            if idx > 0 && gapped {
+                lines.push(Line::raw(""));
+                if lines.len() >= max_rows {
+                    break;
+                }
+            }
+            let name = setting.name(Some(preferences));
+            if name.is_empty() {
+                continue;
+            }
+            let value = self.index_setting_value(setting, preferences);
+            let label = fit_cells(&name, val_col.saturating_sub(1));
+            let pad = val_col.saturating_sub(display_width(&label));
+            let val_fit = fit_cells(&value, width.saturating_sub(val_col));
+            lines.push(Line::from(vec![
+                Span::styled(label, self.theme.ink()),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(val_fit, self.theme.role(ThemeRole::Supporting)),
+            ]));
+        }
         frame.render_widget(Paragraph::new(lines), area);
     }
 
-    fn render_right_pane(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
-        let right = Rect::new(
-            area.x.saturating_add(1),
-            area.y,
-            area.width.saturating_sub(1),
-            area.height,
-        );
-        let has_notice = self.state.notice.is_some() || preferences.older_accounts > 0;
-        let desc_rows = if has_notice { DESC_ROWS + 1 } else { DESC_ROWS };
-        let [body_area, rule_area, desc_area] = Layout::vertical([
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(desc_rows),
-        ])
-        .areas(right);
+    fn index_setting_value(&self, setting: Setting, preferences: &Preferences) -> String {
+        match setting {
+            Setting::ModelReset => "reset".to_owned(),
+            _ if setting.is_boolean() => {
+                if setting.bool_value(preferences) == Some(true) {
+                    "on".to_owned()
+                } else {
+                    "off".to_owned()
+                }
+            }
+            _ => self.state.setting_value(setting, preferences),
+        }
+    }
 
-        let show_autocompact_lower =
-            self.state.tab == Tab::Autocompact && body_area.height >= MIN_AUTOCOMPACT_LOWER_HEIGHT;
-        let (list_area, lower_area) = if show_autocompact_lower {
-            let [top, low] =
-                Layout::vertical([Constraint::Length(8), Constraint::Min(5)]).areas(body_area);
+    fn render_category(&self, frame: &mut Frame<'_>, area: Rect) {
+        let prefs = self.state.preferences.as_ref();
+        let status_owned = self.shell_status(prefs);
+        let status = status_owned.as_ref().map(|(text, role)| ShellStatus {
+            text: text.as_str(),
+            role: *role,
+        });
+        let content_rows = prefs.map_or(1, |p| self.category_content_rows(p));
+        let tracks = BodyTracks::TwoTracks(TrackOrder::NarrowerFirst);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings",
+            title_right: None,
+            context: self.state.tab.name(),
+            selected_action: Some(self.state.selected_action()),
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: true,
+                help: true,
+                secondary: &[],
+                override_mode: self.override_footer(),
+            },
+            status,
+            tracks,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let Some(preferences) = prefs else {
+            return;
+        };
+        self.render_category_body(frame, regions, preferences);
+    }
+
+    fn category_content_rows(&self, preferences: &Preferences) -> u16 {
+        let count = self.state.visible_settings().len();
+        let left_rows = if self.state.tab == Tab::Tools {
+            count.saturating_mul(2).saturating_add(4)
+        } else if count == 0 {
+            1
+        } else {
+            count * 2 - 1
+        };
+        let right_rows = match self.state.tab {
+            Tab::Autocompact => {
+                let has_chart = preferences
+                    .calibration_reports
+                    .iter()
+                    .any(|r| r.metrics.clean_sessions >= MIN_CALIBRATION_SESSIONS);
+                if has_chart { 18 } else { 14 }
+            }
+            Tab::Statusline => 7,
+            Tab::Tools => self.state.tools.servers.len() + self.state.tools.skills.len() + 10,
+            _ => 8,
+        };
+        let mut total = left_rows.max(right_rows);
+        if self.state.tab == Tab::Updates {
+            total = total.max(count * 2 + self.state.maintenance.providers.len() + 6);
+        }
+        u16::try_from(total).unwrap_or(u16::MAX)
+    }
+
+    fn render_category_body(
+        &self,
+        frame: &mut Frame<'_>,
+        regions: ShellRegions,
+        preferences: &Preferences,
+    ) {
+        if regions.preview.is_none() {
+            match &self.state.overlay {
+                SettingsOverlay::CalibrationInline(inline) => {
+                    self.render_inline_calibration_diff(
+                        frame,
+                        regions.primary,
+                        preferences,
+                        inline,
+                    );
+                    return;
+                }
+                SettingsOverlay::UpdateConfirm(modal) => {
+                    self.render_update_confirm(frame, regions.primary, modal, false);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let show_compact_lower = regions.preview.is_none()
+            && self.state.tab == Tab::Autocompact
+            && regions.primary.height >= MIN_AUTOCOMPACT_LOWER_HEIGHT;
+        let (list_area, lower_area) = if show_compact_lower {
+            let [top, low] = Layout::vertical([Constraint::Length(7), Constraint::Min(5)])
+                .areas(regions.primary);
             (top, Some(low))
         } else {
-            (body_area, None)
+            (regions.primary, None)
         };
+
         let lines = self.setting_lines(
             preferences,
             usize::from(list_area.height),
             usize::from(list_area.width),
         );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
+        let clipped: Vec<Line<'static>> = lines
+            .into_iter()
+            .map(|line| clip_line_cells(&line, usize::from(list_area.width)))
+            .collect();
+        frame.render_widget(Paragraph::new(clipped), list_area);
+
         if let Some(low) = lower_area {
+            self.render_autocompact_chart(frame, low, preferences, true);
+        }
+
+        if let Some(preview) = regions.preview {
+            self.render_category_supporting(frame, preview, preferences);
+        }
+    }
+
+    fn render_category_supporting(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        preferences: &Preferences,
+    ) {
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+        let selected = self.state.visible_settings().get(self.state.line).copied();
+        let hint_text = selected.map_or("", |s| s.hint(Some(preferences)));
+        let width = usize::from(area.width);
+
+        if self.state.tab == Tab::Autocompact {
             if let SettingsOverlay::CalibrationInline(inline) = &self.state.overlay {
-                self.render_inline_calibration_diff(frame, low, preferences, inline);
+                self.render_inline_calibration_diff(frame, area, preferences, inline);
+                return;
+            }
+            let heading = self.section_heading("Calibration curve", width);
+            let hint_lines: Vec<Line<'static>> = if hint_text.is_empty() {
+                Vec::new()
             } else {
-                self.render_autocompact_chart(frame, low, preferences);
+                wrap_prose(hint_text, width)
+                    .into_iter()
+                    .map(|part| Line::styled(part, self.theme.muted()))
+                    .collect()
+            };
+            let hint_h = u16::try_from(hint_lines.len()).unwrap_or(0).min(3);
+            let [hdr, _, chart_area, hint_area] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+                Constraint::Length(hint_h),
+            ])
+            .areas(area);
+            frame.render_widget(Paragraph::new(heading), hdr);
+            self.render_autocompact_chart(frame, chart_area, preferences, false);
+            if hint_h > 0 {
+                frame.render_widget(Paragraph::new(hint_lines), hint_area);
+            }
+            return;
+        }
+
+        if self.state.tab == Tab::Updates
+            && let SettingsOverlay::UpdateConfirm(modal) = &self.state.overlay
+        {
+            self.render_update_confirm(frame, area, modal, true);
+            return;
+        }
+
+        self.render_scope_supporting(frame, area, preferences, selected, hint_text);
+    }
+
+    fn render_scope_supporting(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        preferences: &Preferences,
+        selected: Option<Setting>,
+        hint_text: &str,
+    ) {
+        let width = usize::from(area.width);
+        let mut lines = Vec::new();
+        if self.state.tab == Tab::Tools {
+            lines.push(self.section_heading("Tools matrix", width));
+            lines.push(Line::raw(""));
+            lines.extend(self.render_tool_matrix_lines());
+            lines.push(Line::raw(""));
+            lines.push(self.section_heading("Scope", width));
+            lines.push(Line::raw(""));
+            for part in wrap_prose(
+                "Shared MCP configs and linked skill folders across home and profiles.",
+                width,
+            ) {
+                lines.push(Line::styled(part, self.theme.role(ThemeRole::Supporting)));
+            }
+        } else if self.state.tab == Tab::Statusline {
+            lines.push(self.section_heading("Status line preview", width));
+            lines.push(Line::raw(""));
+            if preferences.statusline.enabled {
+                let pct = if preferences.statusline.direction == StatuslineDirection::Used {
+                    "13% used"
+                } else {
+                    "87% left"
+                };
+                let reset = if preferences.statusline.show_reset {
+                    "  11:09"
+                } else {
+                    ""
+                };
+                lines.push(Line::styled(
+                    format!("claude  {pct}{reset}"),
+                    self.theme.ink(),
+                ));
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    "Profile: claude-work  Scope: config.toml",
+                    self.theme.role(ThemeRole::Supporting),
+                ));
+            } else {
+                lines.push(Line::styled("Bridge disabled", self.theme.muted()));
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    "Scope: User configuration: config.toml",
+                    self.theme.role(ThemeRole::Supporting),
+                ));
+            }
+        } else {
+            lines.push(self.section_heading("Scope", width));
+            lines.push(Line::raw(""));
+            for part in wrap_prose(self.state.tab.description(), width) {
+                lines.push(Line::styled(part, self.theme.role(ThemeRole::Supporting)));
+            }
+            lines.push(Line::raw(""));
+            for scope_line in self.scope_lines_for(selected) {
+                for part in wrap_prose(&scope_line, width) {
+                    lines.push(Line::styled(part, self.theme.role(ThemeRole::Supporting)));
+                }
             }
         }
 
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::TOP)
-                .border_style(self.theme.line()),
-            rule_area,
-        );
-        self.render_description(frame, desc_area, preferences);
+        if let Some(setting) = selected
+            && let Some(reason) = self.state.disabled_reason(setting, preferences)
+        {
+            lines.push(Line::raw(""));
+            for part in wrap_prose(&reason, width) {
+                lines.push(Line::styled(part, self.theme.warn()));
+            }
+        }
+
+        if !hint_text.is_empty() {
+            lines.push(Line::raw(""));
+            for part in wrap_prose(hint_text, width) {
+                lines.push(Line::styled(part, self.theme.muted()));
+            }
+        }
+        let clipped: Vec<Line<'static>> = lines
+            .into_iter()
+            .take(usize::from(area.height))
+            .map(|l| clip_line_cells(&l, width))
+            .collect();
+        frame.render_widget(Paragraph::new(clipped), area);
     }
 
-    fn render_description(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
-        let settings = self.state.visible_settings();
-        let selected = match &self.state.overlay {
-            SettingsOverlay::Locked(locked) => Some(locked.setting),
-            _ => settings.get(self.state.line).copied(),
+    fn scope_lines_for(&self, selected: Option<Setting>) -> Vec<String> {
+        match selected {
+            Some(Setting::UpdatesActionsRow) => vec![
+                format!(
+                    "Scope: replaces the installed toly binary ({}) — config.toml and accounts stay untouched.",
+                    match &self.state.maintenance.release {
+                        ReleaseStatus::Available(tag) => format!("target {tag}"),
+                        ReleaseStatus::UpToDate => "up to date".to_owned(),
+                        ReleaseStatus::Checking => "checking".to_owned(),
+                        ReleaseStatus::Failed(_) => "check failed".to_owned(),
+                        ReleaseStatus::Idle => "release binary".to_owned(),
+                    }
+                ),
+                format!(
+                    "Channel: {}",
+                    self.state
+                        .preferences
+                        .as_ref()
+                        .map_or_else(|| "stable".to_owned(), |p| p.update_channel.to_string())
+                ),
+            ],
+            Some(Setting::ProviderUpdatesRow) => {
+                let mut out = vec![
+                    "Scope: host provider CLI binaries discovered on PATH; user accounts and config.toml stay untouched.".to_owned(),
+                ];
+                for target in &self.state.maintenance.providers {
+                    let action = target
+                        .command_preview()
+                        .unwrap_or_else(|| "package manager / manual".to_owned());
+                    out.push(format!("{}: {action}", target.provider));
+                }
+                out
+            }
+            Some(Setting::BackgroundInstallTimer | Setting::BackgroundEnableTimer) => vec![
+                "Scope: systemd user timer units on this machine (not config.toml).".to_owned(),
+            ],
+            Some(Setting::BackgroundInstallShell | Setting::BackgroundInstallCompletion) => vec![
+                "Scope: user shell configuration and completion scripts on this machine."
+                    .to_owned(),
+            ],
+            _ => vec!["User configuration: config.toml".to_owned()],
+        }
+    }
+
+    fn render_choice_list(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        list: &ChoiceListState,
+        preferences: &Preferences,
+    ) {
+        let setting_label = self.state.row_label(list.setting, Some(preferences));
+        let context = format!("{} / {setting_label}", self.state.tab.name());
+        let rows_needed =
+            u16::try_from(list.choices.len().saturating_mul(2).max(1)).unwrap_or(u16::MAX);
+        let status_owned = self.shell_status(Some(preferences));
+        let status = status_owned.as_ref().map(|(text, role)| ShellStatus {
+            text: text.as_str(),
+            role: *role,
+        });
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings",
+            title_right: None,
+            context: &context,
+            selected_action: Some("Save"),
+            hints: ShellHints {
+                esc_label: Some("Cancel"),
+                menu: true,
+                help: true,
+                secondary: &[],
+                override_mode: self.override_footer(),
+            },
+            status,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive {
+                content_rows: rows_needed,
+            },
         };
-        let mut lines = Vec::new();
-        if let Some(setting) = selected {
-            lines.push(Line::styled(
-                setting.hint(Some(preferences)),
-                self.theme.muted(),
-            ));
-        }
-        if let Some(text) = &self.state.notice {
-            lines.push(Line::styled(text.clone(), self.theme.ink()));
-        } else if preferences.older_accounts > 0 {
-            let accounts = match preferences.older_accounts {
-                1 => "1 account shares".to_owned(),
-                n => format!("{n} accounts share"),
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let list_width = usize::from(regions.primary.width);
+        let gapped = list.choices.len().saturating_mul(2) <= usize::from(regions.primary.height);
+        let mut rendered: Vec<(Line<'static>, usize)> = Vec::new();
+        let mut selected_row = 0usize;
+        for (idx, (label, _, in_force)) in list.choices.iter().enumerate() {
+            if idx > 0 && gapped {
+                rendered.push((Line::raw(""), 1));
+            }
+            let focused = idx == list.cursor;
+            if focused {
+                selected_row = rendered.len();
+            }
+            let marker = action_prefix(focused);
+            let bullet = if *in_force { "●" } else { "○" };
+            let suffix = if *in_force { "  (current)" } else { "" };
+            let text = fit_cells(&format!("{marker}{bullet} {label}{suffix}"), list_width);
+            let style = if focused {
+                self.theme.selected()
+            } else {
+                self.theme.ink()
             };
-            lines.push(Line::styled(
-                format!("! {accounts} as when added: see 6 Doctor"),
-                self.theme.warn(),
-            ));
+            rendered.push((Line::styled(text, style), 1));
         }
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+        let visible = visible_window(
+            rendered,
+            selected_row,
+            usize::from(regions.primary.height),
+            self.theme,
+        );
+        frame.render_widget(Paragraph::new(visible), regions.primary);
+
+        if let Some(preview) = regions.preview {
+            let hint_text = list.setting.hint(Some(preferences));
+            if self.state.tab == Tab::Autocompact {
+                let heading = self.section_heading("Calibration curve", usize::from(preview.width));
+                let [hdr, _, chart_area] = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
+                ])
+                .areas(preview);
+                frame.render_widget(Paragraph::new(heading), hdr);
+                self.render_autocompact_chart(frame, chart_area, preferences, false);
+            } else {
+                self.render_scope_supporting(
+                    frame,
+                    preview,
+                    preferences,
+                    Some(list.setting),
+                    hint_text,
+                );
+            }
+        }
+    }
+
+    fn section_heading(&self, title: &str, width: usize) -> Line<'static> {
+        let title_w = display_width(title);
+        let rule_len = width.saturating_sub(title_w + 2);
+        let mut spans = vec![Span::styled(
+            title.to_owned(),
+            self.theme.heading().add_modifier(Modifier::BOLD),
+        )];
+        if rule_len > 1 {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled("─".repeat(rule_len), self.theme.line()));
+        }
+        Line::from(spans)
+    }
+
+    fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
+        let width = usize::from(area.width.saturating_sub(4));
+        let desc_w = width.saturating_sub(2 + HELP_KEY_COL_WIDTH + 1).max(8);
+        let indent = format!("{UNSELECTED_PREFIX}{}", " ".repeat(HELP_KEY_COL_WIDTH + 1));
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for (heading, entries) in [("Here", HERE_KEYS), ("Everywhere", EVERYWHERE_KEYS)] {
+            if !lines.is_empty() {
+                lines.push(group_gap());
+            }
+            lines.push(Line::styled(
+                format!("{UNSELECTED_PREFIX}{heading}"),
+                self.theme
+                    .role(ThemeRole::Heading)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            for &(key, desc) in entries {
+                for (idx, chunk) in wrap_prose(desc, desc_w).into_iter().enumerate() {
+                    if idx == 0 {
+                        let key_fit = fit_cells(key, HELP_KEY_COL_WIDTH);
+                        let pad = HELP_KEY_COL_WIDTH.saturating_sub(display_width(&key_fit));
+                        lines.push(Line::from(vec![
+                            Span::styled(UNSELECTED_PREFIX, self.theme.role(ThemeRole::Ink)),
+                            Span::styled(
+                                format!("{key_fit}{}", " ".repeat(pad)),
+                                self.theme.role(ThemeRole::Heading),
+                            ),
+                            Span::raw(" "),
+                            Span::styled(chunk, self.theme.role(ThemeRole::Ink)),
+                        ]));
+                    } else {
+                        lines.push(Line::styled(
+                            format!("{indent}{chunk}"),
+                            self.theme.role(ThemeRole::Ink),
+                        ));
+                    }
+                }
+            }
+        }
+        let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings / Help",
+            title_right: None,
+            context: "Settings shortcuts",
+            selected_action: None,
+            hints: ShellHints {
+                esc_label: Some("Close"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(&[
+                    ("Up/Down", "Scroll"),
+                    ("Esc", "Close"),
+                    ("?", "Close"),
+                    ("q", "Close"),
+                ]),
+            },
+            status: None,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let height = usize::from(regions.primary.height);
+        let scroll = self
+            .state
+            .help_scroll
+            .min(lines.len().saturating_sub(height));
+        let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+        frame.render_widget(Paragraph::new(visible), regions.primary);
+    }
+
+    fn render_privacy_info(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
+        let status = if preferences.telemetry_share {
+            "enabled"
+        } else {
+            "disabled (nothing is uploaded)"
+        };
+        let lines = vec![
+            Line::styled(
+                format!("What quota telemetry sends ({status})"),
+                self.theme.heading().add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+            Line::styled("Sent when enabled:", self.theme.accent()),
+            Line::raw("  provider, model, CLI version, plan tier, effort, token counts,"),
+            Line::raw("  quota window % drop, context band, compaction count, reported USD."),
+            Line::raw(""),
+            Line::styled("Never sent:", self.theme.accent()),
+            Line::raw("  account IDs, session IDs, prompts, code, file paths, credentials,"),
+            Line::raw("  or wall-clock times of day."),
+        ];
+        let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings / Privacy",
+            title_right: None,
+            context: "Telemetry details",
+            selected_action: None,
+            hints: ShellHints {
+                esc_label: Some("Close"),
+                menu: false,
+                help: false,
+                secondary: &[],
+                override_mode: Some(&[("Enter", "Close"), ("Esc", "Close")]),
+            },
+            status: None,
+            tracks: BodyTracks::SingleColumn,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            regions.primary,
+        );
     }
 
     fn setting_lines(
@@ -266,97 +845,107 @@ impl SettingsFrame<'_> {
         let mut rendered: Vec<(Line<'static>, usize)> = Vec::new();
         let mut current_group = "";
         let mut selected_display_row = 0usize;
+        let name_width = if list_width >= 60 {
+            NAME_WIDTH
+        } else {
+            COMPACT_NAME_WIDTH
+        };
 
         for (idx, &setting) in settings.iter().enumerate() {
             let group = setting.group();
             if group != current_group {
+                let first_group = current_group.is_empty();
                 current_group = group;
-                let heading = if matches!(setting, Setting::ToolServer(_) | Setting::ToolSkill(_)) {
-                    self.tool_heading(group)
-                } else if group == "METRICS IN STATUS LINE" {
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<w$}", "METRICS IN STATUS LINE", w = NAME_WIDTH + 2),
-                            self.theme.heading(),
-                        ),
-                        Span::styled(
-                            format!("{:<METRIC_SHOWN_WIDTH$}", "shown"),
-                            self.theme.muted(),
-                        ),
-                        Span::styled("style", self.theme.muted()),
-                    ])
-                } else {
-                    Line::styled(group, self.theme.heading())
-                };
-                let rows = wrapped_rows(&heading, list_width);
-                rendered.push((heading, rows));
+                self.push_group_heading(setting, group, first_group, &mut rendered);
+            }
+            if idx > 0
+                && !matches!(
+                    setting,
+                    Setting::ToolServerCell { .. } | Setting::ToolSkillCell { .. }
+                )
+            {
+                rendered.push((Line::raw(""), 1));
             }
             self.push_pre_row_info(setting, list_width, &mut rendered);
             let selected = idx == self.state.line;
             if selected {
                 selected_display_row = rendered.len();
             }
-            let locked = match &self.state.overlay {
-                SettingsOverlay::Locked(locked) if selected && locked.setting == setting => {
-                    Some(locked)
-                }
-                _ => None,
-            };
-            let line = self.render_setting_row(
-                setting,
-                preferences,
+            let ctx = RowContext {
                 selected,
-                items_focused,
+                active: selected && items_focused,
+                inactive: self.state.is_setting_inactive(setting, preferences),
                 list_width,
-                locked,
-            );
-            let rows = wrapped_rows(&line, list_width);
-            rendered.push((line, rows));
-            if let Some(locked) = locked {
-                let labels: Vec<&str> = locked.choices.iter().map(|(l, ..)| l.as_str()).collect();
-                let opts = locked_options_line(&labels, locked.cursor, 4, list_width, self.theme);
-                let opt_rows = wrapped_rows(&opts, list_width);
-                rendered.push((opts, opt_rows));
+                name_width,
+            };
+            let line = self.render_setting_row(setting, preferences, ctx);
+            rendered.push((line, 1));
+            self.push_post_row_info(setting, selected, preferences, list_width, &mut rendered);
+        }
+
+        visible_window(rendered, selected_display_row, body_height, self.theme)
+    }
+
+    fn push_group_heading(
+        &self,
+        setting: Setting,
+        group: &'static str,
+        first_group: bool,
+        rendered: &mut Vec<(Line<'static>, usize)>,
+    ) {
+        if matches!(
+            setting,
+            Setting::ToolServerCell { .. } | Setting::ToolSkillCell { .. }
+        ) {
+            if !first_group {
+                rendered.push((Line::raw(""), 1));
             }
-            if setting == Setting::UpdatesActionsRow
-                && let SettingsOverlay::UpdateConfirm { tag, confirm } = &self.state.overlay
-            {
-                let cancel_span = if *confirm {
-                    Span::styled("[ Cancel ]", self.theme.muted())
-                } else {
-                    Span::styled("[ > Cancel ]", self.theme.selected())
-                };
-                let install_span = if *confirm {
-                    Span::styled(format!("[ > Install {tag} ]"), self.theme.selected())
-                } else {
-                    Span::styled(format!("[ Install {tag} ]"), self.theme.accent())
-                };
-                let confirm_line = Line::from(vec![
-                    Span::styled(format!("  Update to {tag}?  "), self.theme.heading()),
-                    cancel_span,
-                    Span::raw("  "),
-                    install_span,
-                ]);
-                let c_rows = wrapped_rows(&confirm_line, list_width);
-                rendered.push((confirm_line, c_rows));
+            rendered.push((Line::styled(group, self.theme.heading()), 1));
+            rendered.push((Line::raw(""), 1));
+        }
+    }
+
+    fn push_post_row_info(
+        &self,
+        setting: Setting,
+        selected: bool,
+        preferences: &Preferences,
+        list_width: usize,
+        rendered: &mut Vec<(Line<'static>, usize)>,
+    ) {
+        if selected && let Some(reason) = self.state.disabled_reason(setting, preferences) {
+            for part in wrap_prose(&reason, list_width.saturating_sub(2).max(12)) {
+                let line = Line::styled(format!("  {part}"), self.theme.warn());
+                let rows = wrapped_rows(&line, list_width);
+                rendered.push((line, rows));
             }
-            if setting == Setting::ToolsActionsRow {
-                for line in self.tool_notes() {
+        }
+        if let SettingsOverlay::ToolInput { kind, .. } = &self.state.overlay {
+            let show_input = (*kind == ToolKind::Server && setting == Setting::ToolAddServer)
+                || (*kind == ToolKind::Skill && setting == Setting::ToolAddSkill);
+            if show_input {
+                for line in self.tool_input_lines() {
                     let rows = wrapped_rows(&line, list_width);
                     rendered.push((line, rows));
                 }
             }
-            if setting == Setting::ProviderUpdatesRow {
-                let note = Line::styled(
-                    "  Uninstall: CLI only — run `toly uninstall` in your shell.",
-                    self.theme.muted(),
-                );
+        }
+        if setting == Setting::ToolSync {
+            for line in self.tool_empty_notes() {
+                let rows = wrapped_rows(&line, list_width);
+                rendered.push((line, rows));
+            }
+        }
+        if setting == Setting::ProviderUpdatesRow {
+            for part in wrap_prose(
+                "Uninstall: CLI only — run `toly uninstall` in your shell.",
+                list_width.saturating_sub(2).max(12),
+            ) {
+                let note = Line::styled(format!("  {part}"), self.theme.muted());
                 let n_rows = wrapped_rows(&note, list_width);
                 rendered.push((note, n_rows));
             }
         }
-
-        visible_window(rendered, selected_display_row, body_height, self.theme)
     }
 
     fn push_pre_row_info(
@@ -370,7 +959,7 @@ impl SettingsFrame<'_> {
             rendered.push((line, rows));
         };
         match setting {
-            Setting::PrivacyActionsRow => push(Line::styled(
+            Setting::PrivacyViewSent => push(Line::styled(
                 "  Numbers only: tokens, % drop, model. No ids/paths/prompts.",
                 self.theme.muted(),
             )),
@@ -383,11 +972,17 @@ impl SettingsFrame<'_> {
                     ReleaseStatus::Failed(err) => format!("check failed: {err}"),
                 };
                 push(Line::styled(
-                    format!("  toly v{} · {status}", env!("CARGO_PKG_VERSION")),
+                    format!("  toly v{}: {status}", env!("CARGO_PKG_VERSION")),
                     self.theme.ink(),
                 ));
             }
             Setting::ProviderUpdatesRow => {
+                for part in wrap_prose(
+                    "Scope: host binaries on PATH (config untouched).",
+                    list_width.saturating_sub(2).max(12),
+                ) {
+                    push(Line::styled(format!("  {part}"), self.theme.supporting()));
+                }
                 if self.state.maintenance.providers.is_empty() {
                     push(Line::styled(
                         "  No provider CLIs discovered on PATH.",
@@ -419,7 +1014,7 @@ impl SettingsFrame<'_> {
                 );
                 push(Line::styled(format!("  Timer: {status}"), self.theme.ink()));
             }
-            Setting::BackgroundShellRow => {
+            Setting::BackgroundInstallShell => {
                 let (wrappers, comps) = match &self.state.maintenance.setup {
                     Some(s) => (s.shell_summary(), s.completion_summary()),
                     None => (
@@ -428,7 +1023,7 @@ impl SettingsFrame<'_> {
                     ),
                 };
                 push(Line::styled(
-                    format!("  Wrappers: {wrappers}  ·  Completion: {comps}"),
+                    format!("  Wrappers: {wrappers}  Completion: {comps}"),
                     self.theme.ink(),
                 ));
             }
@@ -440,27 +1035,17 @@ impl SettingsFrame<'_> {
         &self,
         setting: Setting,
         preferences: &Preferences,
-        selected: bool,
-        items_focused: bool,
-        list_width: usize,
-        locked: Option<&LockedSelector>,
+        ctx: RowContext,
     ) -> Line<'static> {
-        let active = selected && items_focused;
-        let inactive = SettingsState::is_setting_inactive(setting, preferences);
+        let RowContext {
+            selected, active, ..
+        } = ctx;
         match setting {
-            Setting::StatuslineProvidersRow => {
-                self.render_providers_row(preferences, selected, active, inactive, list_width)
-            }
-            Setting::StatuslineMetricRow(metric) => {
-                self.render_metric_row(metric, preferences, selected, active, inactive, locked)
-            }
-            Setting::ToolsActionsRow => self.render_button_row(
-                &["Add server…", "Add skill…", "Sync profiles"],
-                selected,
-                active,
-            ),
-            Setting::ToolServer(_) | Setting::ToolSkill(_) => {
-                self.render_tool_row(setting, selected, active)
+            Setting::ToolAddServer => self.render_button_row("Add server…", selected, active),
+            Setting::ToolAddSkill => self.render_button_row("Add skill…", selected, active),
+            Setting::ToolSync => self.render_button_row("Sync profiles", selected, active),
+            Setting::ToolServerCell { .. } | Setting::ToolSkillCell { .. } => {
+                self.render_tool_cell_row(setting, ctx)
             }
             Setting::AutocompactActionsRow => {
                 let cal_label = if preferences.calibration_reports.is_empty() {
@@ -468,15 +1053,16 @@ impl SettingsFrame<'_> {
                 } else {
                     format!("Calibrate ({})", preferences.calibration_reports.len())
                 };
-                self.render_button_row(&[&cal_label], selected, active)
+                self.render_button_row(&cal_label, selected, active)
             }
-            Setting::PrivacyActionsRow => self.render_button_row(
-                &["View what is sent", "View local ledger"],
-                selected,
-                active,
-            ),
+            Setting::PrivacyViewSent => {
+                self.render_button_row("View what is sent", selected, active)
+            }
+            Setting::PrivacyViewLedger => {
+                self.render_button_row("View local ledger", selected, active)
+            }
             Setting::RoutingOpenRow => {
-                self.render_button_row(&["Open Routing queues & chains"], selected, active)
+                self.render_button_row("Open Routing queues & chains", selected, active)
             }
             Setting::UpdatesActionsRow => {
                 let label = match &self.state.maintenance.release {
@@ -484,239 +1070,239 @@ impl SettingsFrame<'_> {
                     ReleaseStatus::Checking => "Checking...".to_owned(),
                     _ => "Check now".to_owned(),
                 };
-                self.render_button_row(&[&label], selected, active)
+                self.render_button_row(&label, selected, active)
             }
-            Setting::ProviderUpdatesRow => {
-                self.render_button_row(&["Update all"], selected, active)
-            }
-            Setting::BackgroundTimerRow => {
+            Setting::ProviderUpdatesRow => self.render_button_row("Update all", selected, active),
+            Setting::BackgroundInstallTimer => {
                 let mins = self.state.maintenance.selected_timer_minutes();
                 let install = format!("Install timer ({mins}m)");
-                self.render_button_row(&[&install, "Enable timer"], selected, active)
+                self.render_button_row(&install, selected, active)
             }
-            Setting::BackgroundShellRow => self.render_button_row(
-                &["Install wrappers", "Install completion"],
-                selected,
-                active,
-            ),
-            _ => {
-                let marker = if selected { "> " } else { "  " };
-                let name = setting.name(Some(preferences));
-                let value_text = if let Some(locked) = locked {
-                    let preview = locked
-                        .choices
-                        .get(locked.cursor)
-                        .map_or("", |(label, ..)| label.as_str());
-                    locked_selector_text(preview)
-                } else if let Some(on) = setting.bool_value(preferences) {
-                    if on { "[x] on" } else { "[ ] off" }.to_owned()
-                } else if setting == Setting::ModelReset {
-                    "[ reset to defaults ]".to_owned()
-                } else {
-                    let val = self.state.setting_value(setting, preferences);
-                    format!("‹ {val} ›")
-                };
-                let note = setting.inline_note(preferences);
-                let mut spans = vec![
-                    Span::raw(format!("{marker}{name:<NAME_WIDTH$}")),
-                    Span::raw(value_text),
-                ];
-                if let Some(note_text) = note
-                    && locked.is_none()
-                {
-                    spans.push(Span::styled(format!("   {note_text}"), self.theme.muted()));
-                }
-                let text_len: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-                if active {
-                    let pad = list_width.saturating_sub(text_len);
-                    spans.push(Span::raw(" ".repeat(pad)));
-                    Line::from(spans).style(self.theme.selected())
-                } else if inactive {
-                    Line::from(spans).style(self.theme.muted())
-                } else {
-                    Line::from(spans)
-                }
+            Setting::BackgroundEnableTimer => {
+                self.render_button_row("Enable timer", selected, active)
             }
+            Setting::BackgroundInstallShell => {
+                self.render_button_row("Install wrappers", selected, active)
+            }
+            Setting::BackgroundInstallCompletion => {
+                self.render_button_row("Install completion", selected, active)
+            }
+            _ => self.render_standard_setting_row(setting, preferences, ctx),
         }
     }
 
-    fn render_providers_row(
+    fn render_standard_setting_row(
         &self,
+        setting: Setting,
         preferences: &Preferences,
-        selected: bool,
-        active: bool,
-        inactive: bool,
-        list_width: usize,
+        ctx: RowContext,
     ) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
-        let label_style = if active {
-            self.theme.heading()
-        } else if inactive {
-            self.theme.muted()
+        let marker = if ctx.selected {
+            SELECTION_PREFIX
         } else {
-            self.theme.ink()
+            UNSELECTED_PREFIX
         };
-        let label = if list_width >= WIDE_PROVIDERS_WIDTH {
-            format!("{marker}Show for  ")
+        let name = setting.name(Some(preferences));
+        let value_text = if let Some(on) = setting.bool_value(preferences) {
+            if on { "● on" } else { "○ off" }.to_owned()
+        } else if setting == Setting::ModelReset {
+            "[ reset to defaults ]".to_owned()
         } else {
-            format!("{marker}For ")
+            let val = self.state.setting_value(setting, preferences);
+            format!("‹ {val} ›")
         };
-        let mut spans = vec![Span::styled(label, label_style)];
-        let focused_idx = self.state.sub_cursor % STATUSLINE_PROVIDERS.len();
-        for (idx, provider) in STATUSLINE_PROVIDERS.into_iter().enumerate() {
-            if idx > 0 {
-                spans.push(Span::raw(" "));
+        let note = setting.inline_note(preferences);
+        let label_fit = fit_cells(&name, ctx.name_width);
+        let label_w = display_width(&label_fit);
+        let max_name_col = ctx
+            .list_width
+            .saturating_sub(display_width(marker) + display_width(&value_text) + 1);
+        let target_col = ctx.name_width.min(max_name_col).max(label_w);
+        let pad_label = target_col.saturating_sub(label_w);
+        let mut spans = vec![
+            Span::raw(format!("{marker}{label_fit}{} ", " ".repeat(pad_label))),
+            Span::raw(value_text),
+        ];
+        if let Some(note_text) = note {
+            let cur_len: usize = spans.iter().map(|s| display_width(&s.content)).sum();
+            let extra = format!("   {note_text}");
+            if cur_len + display_width(&extra) <= ctx.list_width {
+                spans.push(Span::styled(extra, self.theme.muted()));
             }
-            let on = preferences.statusline.providers.enabled_for(provider);
-            let box_str = if on { "[x]" } else { "[ ]" };
-            let chip = format!("{box_str} {provider}");
-            let style = if active && idx == focused_idx {
-                self.theme.selected()
-            } else if inactive {
-                self.theme.muted()
-            } else {
-                self.theme.ink()
-            };
-            spans.push(Span::styled(chip, style));
         }
-        Line::from(spans)
+        let text_len: usize = spans.iter().map(|s| display_width(&s.content)).sum();
+        if ctx.active {
+            let pad = ctx.list_width.saturating_sub(text_len);
+            spans.push(Span::raw(" ".repeat(pad)));
+            Line::from(spans).style(self.theme.selected())
+        } else if ctx.inactive {
+            Line::from(spans).style(self.theme.muted())
+        } else {
+            Line::from(spans)
+        }
     }
 
-    fn render_metric_row(
-        &self,
-        metric: TelemetryMetric,
-        preferences: &Preferences,
-        selected: bool,
-        active: bool,
-        inactive: bool,
-        locked: Option<&LockedSelector>,
-    ) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
-        let name = Setting::StatuslineMetricRow(metric).name(Some(preferences));
-        let shown_val = statusline_metric_enabled_choices(metric, preferences)
-            .into_iter()
-            .find_map(|(label, _, in_force)| in_force.then_some(label))
-            .unwrap_or_default();
-        let style_val = statusline_metric_style_choices(metric, preferences)
-            .into_iter()
-            .find_map(|(label, _, in_force)| in_force.then_some(label))
-            .unwrap_or_default();
-        let col = self.state.sub_cursor % 2;
-        let base_style = if inactive {
-            self.theme.muted()
+    fn render_tool_cell_row(&self, setting: Setting, ctx: RowContext) -> Line<'static> {
+        let Some((_, name, provider, cell)) = self.state.tool_cell_info(setting) else {
+            return Line::default();
+        };
+        let marker = if ctx.selected {
+            SELECTION_PREFIX
         } else {
-            self.theme.ink()
+            UNSELECTED_PREFIX
         };
-        let name_style = if active {
-            self.theme.heading()
+        let label = fit_tool_cell_label(name, provider, ctx.name_width);
+        let pad_label = ctx.name_width.saturating_sub(display_width(&label));
+        let state_text = match cell {
+            ToolCell::On => "● on",
+            ToolCell::Off => "○ off",
+            ToolCell::Own => "own",
+        };
+        let mut spans = vec![
+            Span::raw(format!("{marker}{label}{} ", " ".repeat(pad_label))),
+            Span::raw(state_text),
+        ];
+        let text_len: usize = spans.iter().map(|s| display_width(&s.content)).sum();
+        if ctx.active {
+            let pad = ctx.list_width.saturating_sub(text_len);
+            spans.push(Span::raw(" ".repeat(pad)));
+            Line::from(spans).style(self.theme.selected())
+        } else if cell == ToolCell::Own {
+            Line::from(spans).style(self.theme.muted())
         } else {
-            base_style
-        };
-        let shown_chip = match locked {
-            Some(l) if l.column == 0 => locked_selector_text(
-                l.choices
-                    .get(l.cursor)
-                    .map_or(shown_val.as_str(), |(label, ..)| label.as_str()),
-            ),
-            _ => format!("‹ {shown_val} ›"),
-        };
-        let shown_pad = METRIC_SHOWN_WIDTH.saturating_sub(shown_chip.chars().count());
-        let style_chip = match locked {
-            Some(l) if l.column == 1 => locked_selector_text(
-                l.choices
-                    .get(l.cursor)
-                    .map_or(style_val.as_str(), |(label, ..)| label.as_str()),
-            ),
-            _ => format!("‹ {style_val} ›"),
-        };
-        let shown_style = if active && col == 0 {
-            self.theme.selected()
-        } else {
-            base_style
-        };
-        let style_col_style = if active && col == 1 {
-            self.theme.selected()
-        } else {
-            base_style
-        };
-        Line::from(vec![
-            Span::styled(format!("{marker}{name:<NAME_WIDTH$}"), name_style),
-            Span::styled(shown_chip, shown_style),
-            Span::raw(" ".repeat(shown_pad)),
-            Span::styled(style_chip, style_col_style),
-        ])
+            Line::from(spans)
+        }
     }
 
-    /// Width of the name column in the Tools category, marker included.
-    fn tool_name_width(&self) -> usize {
+    /// Matrix table rendered in the Tools supporting pane alongside the single editable sequence.
+    fn render_tool_matrix_lines(&self) -> Vec<Line<'static>> {
         let tools = &self.state.tools;
-        tools
+        if tools.providers.is_empty() {
+            return vec![Line::styled(
+                "No registered CLI providers yet.",
+                self.theme.muted(),
+            )];
+        }
+        if tools.servers.is_empty() && tools.skills.is_empty() {
+            return vec![Line::styled(
+                "No shared MCP servers or skills yet.",
+                self.theme.muted(),
+            )];
+        }
+        let focused = self.state.visible_settings().get(self.state.line).copied();
+        let name_col = tools
             .servers
             .iter()
             .chain(&tools.skills)
-            .map(|row| row.name.chars().count())
+            .map(|r| display_width(&r.name))
             .max()
-            .unwrap_or_default()
+            .unwrap_or(0)
             .clamp(TOOL_NAME_MIN, TOOL_NAME_MAX)
-            + 4
+            + 2;
+        let mut out = Vec::new();
+        for (heading, kind, rows) in [
+            ("MCP SERVERS", ToolKind::Server, &tools.servers),
+            ("SKILLS", ToolKind::Skill, &tools.skills),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(Line::raw(""));
+            }
+            let mut hdr_spans = vec![Span::styled(
+                format!("{heading:<name_col$}"),
+                self.theme.heading(),
+            )];
+            for provider in &tools.providers {
+                hdr_spans.push(Span::styled(
+                    format!(
+                        "{:<w$}",
+                        provider.to_string(),
+                        w = Self::tool_column_width(*provider)
+                    ),
+                    self.theme.muted(),
+                ));
+            }
+            out.push(Line::from(hdr_spans));
+            for (item_idx, row) in rows.iter().enumerate() {
+                let row_name = fit_cells(&row.name, name_col.saturating_sub(2));
+                let mut spans = vec![Span::styled(
+                    format!("  {row_name:<w$}", w = name_col.saturating_sub(2)),
+                    self.theme.ink(),
+                )];
+                for (prov_idx, (provider, cell)) in
+                    tools.providers.iter().zip(&row.cells).enumerate()
+                {
+                    let is_focused = matches!(
+                        (focused, kind),
+                        (Some(Setting::ToolServerCell { item, provider: p }), ToolKind::Server)
+                            | (Some(Setting::ToolSkillCell { item, provider: p }), ToolKind::Skill)
+                            if item == item_idx && p == prov_idx
+                    );
+                    let (glyph, base_style) = match cell {
+                        ToolCell::On => ("●  ", self.theme.ink()),
+                        ToolCell::Off => ("○  ", self.theme.ink()),
+                        ToolCell::Own => ("own", self.theme.muted()),
+                    };
+                    let style = if is_focused {
+                        self.theme.selected()
+                    } else {
+                        base_style
+                    };
+                    spans.push(Span::styled(glyph, style));
+                    spans.push(Span::raw(
+                        " ".repeat(Self::tool_column_width(*provider) - TOOL_CELL_WIDTH),
+                    ));
+                }
+                out.push(Line::from(spans));
+            }
+        }
+        out
     }
 
-    /// Width of one CLI's column in the Tools category.
+    /// Width of one CLI's column in the Tools matrix.
     fn tool_column_width(provider: toly_core::ProviderKind) -> usize {
         provider.to_string().len().max(TOOL_CELL_WIDTH) + 2
     }
 
-    /// `MCP SERVERS` or `SKILLS`, with each CLI's name above its column.
-    fn tool_heading(&self, group: &'static str) -> Line<'static> {
-        let mut spans = vec![Span::styled(
-            format!("{group:<w$}", w = self.tool_name_width()),
-            self.theme.heading(),
-        )];
-        for provider in &self.state.tools.providers {
-            spans.push(Span::styled(
-                format!(
-                    "{:<w$}",
-                    provider.to_string(),
-                    w = Self::tool_column_width(*provider)
-                ),
+    /// Input lines displayed when typing an MCP server or skill specification.
+    fn tool_input_lines(&self) -> Vec<Line<'static>> {
+        let SettingsOverlay::ToolInput { kind, input } = &self.state.overlay else {
+            return Vec::new();
+        };
+        let text = input.as_str();
+        let (before, after) = text
+            .char_indices()
+            .nth(input.cursor_chars())
+            .map_or((text, ""), |(at, _)| text.split_at(at));
+        vec![
+            Line::from(vec![
+                Span::styled(format!("  {} ", kind.command()), self.theme.muted()),
+                Span::styled(before.to_owned(), self.theme.ink()),
+                Span::styled("▏", self.theme.accent()),
+                Span::styled(after.to_owned(), self.theme.ink()),
+            ]),
+            Line::styled(
+                match kind {
+                    ToolKind::Server => {
+                        "  e.g. mem -- npx -y mem-server, docs --url https://…, --secret KEY=FILE"
+                    }
+                    ToolKind::Skill => {
+                        "  e.g. ~/code/my-skill, https://github.com/o/skills --path skills/pdf"
+                    }
+                },
                 self.theme.muted(),
-            ));
-        }
-        Line::from(spans)
+            ),
+        ]
     }
 
-    /// What goes under the Tools buttons: the words being typed, or why the lists are empty.
-    fn tool_notes(&self) -> Vec<Line<'static>> {
-        if let SettingsOverlay::ToolInput { kind, input } = &self.state.overlay {
-            let text = input.as_str();
-            let (before, after) = text
-                .char_indices()
-                .nth(input.cursor_chars())
-                .map_or((text, ""), |(at, _)| text.split_at(at));
-            return vec![
-                Line::from(vec![
-                    Span::styled(format!("  {} ", kind.command()), self.theme.muted()),
-                    Span::styled(before.to_owned(), self.theme.ink()),
-                    Span::styled("▏", self.theme.accent()),
-                    Span::styled(after.to_owned(), self.theme.ink()),
-                ]),
-                Line::styled(
-                    match kind {
-                        ToolKind::Server => {
-                            "  e.g. mem -- npx -y mem-server · docs --url https://… · --secret KEY=FILE"
-                        }
-                        ToolKind::Skill => {
-                            "  e.g. ~/code/my-skill · https://github.com/o/skills --path skills/pdf"
-                        }
-                    },
-                    self.theme.muted(),
-                ),
-            ];
-        }
+    /// Guidance shown when Tools has no accounts or no shared entries yet.
+    fn tool_empty_notes(&self) -> Vec<Line<'static>> {
         let tools = &self.state.tools;
         if tools.providers.is_empty() {
             return vec![Line::styled(
-                "  Add an account first: there is a column for each CLI you have one for.",
+                "  Add an account first: there is an entry for each CLI you have one for.",
                 self.theme.muted(),
             )];
         }
@@ -729,113 +1315,27 @@ impl SettingsFrame<'_> {
         Vec::new()
     }
 
-    /// One server or skill: its name, then a checkbox under each CLI.
-    fn render_tool_row(&self, setting: Setting, selected: bool, active: bool) -> Line<'static> {
-        let Some((_, row)) = self.state.tool_row(setting) else {
-            return Line::default();
-        };
-        let marker = if selected { "> " } else { "  " };
-        let width = self.tool_name_width();
-        let name: String = row.name.chars().take(width - 4).collect();
-        let label_style = if active {
-            self.theme.heading()
+    fn render_button_row(&self, label: &str, selected: bool, active: bool) -> Line<'static> {
+        let marker = action_prefix(selected);
+        let style = if active {
+            self.theme.selected()
         } else {
-            self.theme.ink()
+            self.theme.heading().add_modifier(Modifier::BOLD)
         };
-        let mut spans = vec![Span::styled(
-            format!("{marker}{name:<w$}", w = width - 2),
-            label_style,
-        )];
-        for (idx, (provider, cell)) in self
-            .state
-            .tools
-            .providers
-            .iter()
-            .zip(&row.cells)
-            .enumerate()
-        {
-            let (text, style) = match cell {
-                ToolCell::On => ("[x]", self.theme.ink()),
-                ToolCell::Off => ("[ ]", self.theme.ink()),
-                ToolCell::Own => ("own", self.theme.muted()),
-            };
-            let style = if active && idx == self.state.sub_cursor {
-                self.theme.selected()
-            } else {
-                style
-            };
-            spans.push(Span::styled(text, style));
-            spans.push(Span::raw(
-                " ".repeat(Self::tool_column_width(*provider) - TOOL_CELL_WIDTH),
-            ));
-        }
-        Line::from(spans)
-    }
-
-    fn render_button_row(&self, labels: &[&str], selected: bool, active: bool) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
-        let focused_idx = self.state.sub_cursor % labels.len().max(1);
-        let mut spans = vec![Span::raw(marker)];
-        for (idx, label) in labels.iter().enumerate() {
-            if idx > 0 {
-                spans.push(Span::raw("   "));
-            }
-            let style = if active && idx == focused_idx {
-                self.theme.selected()
-            } else {
-                self.theme.heading().add_modifier(Modifier::BOLD)
-            };
-            spans.push(Span::styled(format!("[ {label} ]"), style));
-        }
-        Line::from(spans)
-    }
-
-    fn render_privacy_modal(&self, frame: &mut Frame<'_>, area: Rect, preferences: &Preferences) {
-        let popup_w = area.width.saturating_sub(6).min(72);
-        let popup_h = area.height.saturating_sub(4).min(15);
-        let popup = Rect::new(
-            area.x + area.width.saturating_sub(popup_w) / 2,
-            area.y + area.height.saturating_sub(popup_h) / 2,
-            popup_w,
-            popup_h,
-        );
-        frame.render_widget(Clear, popup);
-        let block = panel(" What quota telemetry sends ".to_owned(), true, self.theme)
-            .style(self.theme.base());
-        let inner = block.inner(popup);
-        frame.render_widget(block, popup);
-        let status = if preferences.telemetry_share {
-            "enabled"
-        } else {
-            "disabled (nothing is uploaded)"
-        };
-        let lines = vec![
-            Line::styled(
-                format!("Sharing is currently {status}."),
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-            Line::styled("Sent when enabled:", self.theme.accent()),
-            Line::raw("  provider, model, CLI version, plan tier, effort, token counts,"),
-            Line::raw("  quota window % drop, context band, compaction count, reported USD."),
-            Line::raw(""),
-            Line::styled("Never sent:", self.theme.accent()),
-            Line::raw("  account IDs, session IDs, prompts, code, file paths, credentials,"),
-            Line::raw("  or wall-clock times of day."),
-            Line::raw(""),
-            Line::styled("Press enter or esc to close.", self.theme.muted()),
-        ];
-        let padded = Rect::new(
-            inner.x + 1,
-            inner.y,
-            inner.width.saturating_sub(2),
-            inner.height,
-        );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+        Line::from(vec![
+            Span::raw(marker),
+            Span::styled(format!("[ {label} ]"), style),
+        ])
     }
 
     /// Inline cost-per-turn vs context-size chart for the selected model in Settings -> Autocompact.
-    fn render_autocompact_chart(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
+    fn render_autocompact_chart(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        now: &Preferences,
+        draw_rule: bool,
+    ) {
         if area.height < 4 || area.width < 24 {
             return;
         }
@@ -850,21 +1350,25 @@ impl SettingsFrame<'_> {
             .calibration_reports
             .iter()
             .find(|r| r.model_key == model_key);
-        let mut lines = vec![Line::styled(
-            "─".repeat(usize::from(area.width)),
-            self.theme.line(),
-        )];
+        let mut lines = if draw_rule {
+            vec![Line::styled(
+                "─".repeat(usize::from(area.width)),
+                self.theme.line(),
+            )]
+        } else {
+            Vec::new()
+        };
         let clean = report.map_or(0, |r| r.metrics.clean_sessions);
         let Some(report) = report.filter(|_| clean >= MIN_CALIBRATION_SESSIONS) else {
             let missing = MIN_CALIBRATION_SESSIONS.saturating_sub(clean);
             let plural = if missing == 1 { "" } else { "s" };
             lines.push(Line::styled(
-                format!("COST PER TURN · {model_key}"),
+                format!("COST PER TURN ({model_key})"),
                 self.theme.heading(),
             ));
             lines.push(Line::styled(
                 format!(
-                    "{window_k}k window ({window_src}) · Need {missing} more clean session{plural} to calibrate ({clean}/{MIN_CALIBRATION_SESSIONS})."
+                    "{window_k}k window ({window_src}), Need {missing} more clean session{plural} to calibrate ({clean}/{MIN_CALIBRATION_SESSIONS})."
                 ),
                 self.theme.muted(),
             ));
@@ -914,14 +1418,14 @@ impl SettingsFrame<'_> {
 
         let title = if width >= 78 {
             format!(
-                "COST PER TURN ({unit}) · {}  (floor {}k, growth {:.1}k/turn)",
+                "COST PER TURN ({unit}): {}  (floor {}k, growth {:.1}k/turn)",
                 report.model_key,
                 floor / 1_000,
                 growth_k,
             )
         } else {
             format!(
-                "COST/TURN ({unit}) · {} ({}k+{:.1}k/t)",
+                "COST/TURN ({unit}): {} ({}k+{:.1}k/t)",
                 report.model_key,
                 floor / 1_000,
                 growth_k,
@@ -1020,10 +1524,10 @@ impl SettingsFrame<'_> {
         let trigger_k = trigger / 1_000;
         let text = if is_adaptive {
             let savings = report.replay.savings_pct.max(0.0);
-            format!("compact here ▲ ~{trigger_k}k · saves ~{savings:.0}%")
+            format!("compact here ▲ ~{trigger_k}k, saves ~{savings:.0}%")
         } else if let CalibrationRecommendation::KeepNative { reason } = report.recommendation {
             format!(
-                "native ▲ ~{trigger_k}k · native optimal ({})",
+                "native ▲ ~{trigger_k}k, native optimal ({})",
                 reason.short_label()
             )
         } else {
@@ -1054,9 +1558,31 @@ impl SettingsFrame<'_> {
         }
         let consequences = now.preview_calibration();
         let outcome = consequences.outcome;
+        let title_str = format!("CALIBRATE ({}) ", outcome.preset);
+        let summary_str = format!(
+            "{} adaptive, {} native, {} cleared, {} manual kept",
+            outcome.adaptive_models_applied,
+            outcome.native_models_kept,
+            outcome.stale_overrides_cleared,
+            outcome.manual_overrides_preserved,
+        );
+        let area_w = usize::from(area.width);
+        let mut hdr_lines = Vec::new();
+        if display_width(&title_str) + display_width(&summary_str) <= area_w {
+            hdr_lines.push(Line::from(vec![
+                Span::styled(title_str, self.theme.heading()),
+                Span::styled(summary_str, self.theme.muted()),
+            ]));
+        } else {
+            hdr_lines.push(Line::styled(title_str, self.theme.heading()));
+            hdr_lines.push(Line::styled(summary_str, self.theme.muted()));
+        }
+        let hdr_rows = u16::try_from(wrapped_line_count(&hdr_lines, area.width))
+            .unwrap_or(1)
+            .max(1);
         let [rule, header, diff_area, action_area] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(hdr_rows),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
@@ -1067,49 +1593,9 @@ impl SettingsFrame<'_> {
                 .border_style(self.theme.line()),
             rule,
         );
-        let hdr = Line::from(vec![
-            Span::styled(
-                format!("CALIBRATE ({}) ", outcome.preset),
-                self.theme.heading(),
-            ),
-            Span::styled(
-                format!(
-                    "{} adaptive, {} native, {} cleared, {} manual kept",
-                    outcome.adaptive_models_applied,
-                    outcome.native_models_kept,
-                    outcome.stale_overrides_cleared,
-                    outcome.manual_overrides_preserved,
-                ),
-                self.theme.muted(),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(hdr), header);
+        frame.render_widget(Paragraph::new(hdr_lines).wrap(Wrap { trim: false }), header);
 
-        let mut rows: Vec<Line<'static>> = Vec::new();
-        if consequences.rows.is_empty() {
-            rows.push(Line::styled(
-                "No session logs calibrated yet; saving records preset and timestamp only.",
-                self.theme.muted(),
-            ));
-        } else {
-            for row in &consequences.rows {
-                let style = if row.preserved_manual {
-                    self.theme.muted()
-                } else {
-                    self.theme.ink()
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(format!("  {}  ", row.model_key), self.theme.heading()),
-                    Span::styled(row.summary.replace("->", "→"), style),
-                ]));
-                if !row.impact.is_empty() {
-                    rows.push(Line::styled(
-                        format!("    {}", row.impact),
-                        self.theme.muted(),
-                    ));
-                }
-            }
-        }
+        let rows = self.calibration_diff_rows(&consequences.rows, usize::from(diff_area.width));
         let total = wrapped_line_count(&rows, diff_area.width);
         let max_scroll = total.saturating_sub(usize::from(diff_area.height));
         self.state.calibration_max_scroll.set(Some(max_scroll));
@@ -1121,32 +1607,177 @@ impl SettingsFrame<'_> {
             diff_area,
         );
 
+        let discard_span = if inline.confirm {
+            Span::styled("[ Discard ]", self.theme.muted())
+        } else {
+            Span::styled(
+                "[ ▸ Discard ]",
+                self.theme.selected().add_modifier(Modifier::BOLD),
+            )
+        };
         let save_span = if inline.confirm {
             Span::styled(
-                "[ Save ]",
+                "[ ▸ Save ]",
                 self.theme.selected().add_modifier(Modifier::BOLD),
             )
         } else {
             Span::styled("[ Save ]", self.theme.heading())
         };
-        let discard_span = if inline.confirm {
-            Span::styled("[ Discard ]", self.theme.muted())
-        } else {
-            Span::styled(
-                "[ Discard ]",
-                self.theme.selected().add_modifier(Modifier::BOLD),
-            )
-        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw("  "),
-                save_span,
-                Span::raw("   "),
                 discard_span,
+                Span::raw("   "),
+                save_span,
             ])),
             action_area,
         );
     }
+
+    /// Scrollable release update review with Cancel initially selected.
+    fn render_update_confirm(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        modal: &UpdateConfirmState,
+        draw_rule: bool,
+    ) {
+        if area.height < 4 || area.width < 24 {
+            return;
+        }
+        let width = usize::from(area.width);
+        let mut hdr_lines = vec![self.section_heading(&format!("Update to {}?", modal.tag), width)];
+        if !draw_rule {
+            hdr_lines = vec![Line::styled(
+                format!("Update to {}?", modal.tag),
+                self.theme.heading(),
+            )];
+        }
+        let hdr_rows = u16::try_from(hdr_lines.len()).unwrap_or(1);
+        let [header, body_area, action_area] = Layout::vertical([
+            Constraint::Length(hdr_rows),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        frame.render_widget(Paragraph::new(hdr_lines), header);
+
+        let channel = self
+            .state
+            .preferences
+            .as_ref()
+            .map_or_else(|| "stable".to_owned(), |p| p.update_channel.to_string());
+        let details = vec![
+            Line::styled(
+                format!("Current: toly v{}", env!("CARGO_PKG_VERSION")),
+                self.theme.ink(),
+            ),
+            Line::styled(format!("Target:  {}", modal.tag), self.theme.accent()),
+            Line::styled(format!("Channel: {channel}"), self.theme.muted()),
+            Line::raw(""),
+            Line::styled(
+                "Scope: replaces the installed toly binary on this machine.",
+                self.theme.supporting(),
+            ),
+            Line::styled(
+                "Accounts, sessions, and config.toml are not modified.",
+                self.theme.muted(),
+            ),
+            Line::styled(
+                "Uninstall remains CLI only: run `toly uninstall` in your shell.",
+                self.theme.muted(),
+            ),
+        ];
+        let total = wrapped_line_count(&details, body_area.width);
+        let max_scroll = total.saturating_sub(usize::from(body_area.height));
+        self.state.update_max_scroll.set(Some(max_scroll));
+        let scroll = u16::try_from(modal.scroll.min(max_scroll)).unwrap_or(u16::MAX);
+        frame.render_widget(
+            Paragraph::new(details)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            body_area,
+        );
+
+        let cancel_span = if modal.confirm {
+            Span::styled("[ Cancel ]", self.theme.muted())
+        } else {
+            Span::styled(
+                "[ ▸ Cancel ]",
+                self.theme.selected().add_modifier(Modifier::BOLD),
+            )
+        };
+        let install_span = if modal.confirm {
+            Span::styled(
+                format!("[ ▸ Install {} ]", modal.tag),
+                self.theme.selected().add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(format!("[ Install {} ]", modal.tag), self.theme.accent())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw("  "),
+                cancel_span,
+                Span::raw("   "),
+                install_span,
+            ])),
+            action_area,
+        );
+    }
+
+    fn calibration_diff_rows(
+        &self,
+        consequence_rows: &[CalibrationChangeRow],
+        diff_w: usize,
+    ) -> Vec<Line<'static>> {
+        if consequence_rows.is_empty() {
+            return vec![Line::styled(
+                "No session logs calibrated yet; saving records preset and timestamp only.",
+                self.theme.muted(),
+            )];
+        }
+        let mut rows = Vec::new();
+        for row in consequence_rows {
+            let style = if row.preserved_manual {
+                self.theme.muted()
+            } else {
+                self.theme.ink()
+            };
+            let summary_text = row.summary.replace("->", "→");
+            let key_cell = format!("  {}  ", row.model_key);
+            if display_width(&key_cell) + display_width(&summary_text) <= diff_w {
+                rows.push(Line::from(vec![
+                    Span::styled(key_cell, self.theme.heading()),
+                    Span::styled(summary_text, style),
+                ]));
+            } else {
+                rows.push(Line::styled(
+                    format!("  {}", row.model_key),
+                    self.theme.heading(),
+                ));
+                rows.push(Line::styled(format!("    {summary_text}"), style));
+            }
+            if !row.impact.is_empty() {
+                rows.push(Line::styled(
+                    format!("    {}", row.impact),
+                    self.theme.muted(),
+                ));
+            }
+        }
+        rows
+    }
+}
+
+/// Fits `<name> (<provider>)` inside `width` while keeping the provider name readable.
+fn fit_tool_cell_label(name: &str, provider: toly_core::ProviderKind, width: usize) -> String {
+    let suffix = format!(" ({provider})");
+    let suffix_w = display_width(&suffix);
+    if display_width(name) + suffix_w <= width {
+        return format!("{name}{suffix}");
+    }
+    let name_budget = width.saturating_sub(suffix_w).max(1);
+    format!("{}{suffix}", fit_cells(name, name_budget))
 }
 
 /// Maps a context token value in `[0, window]` onto a chart column in `0..cols`.
@@ -1411,8 +2042,9 @@ mod tests {
             .find(|line| line.contains("First-token latency"))
             .expect("First-token latency line");
         assert!(
-            metric_line.contains("First-token latency   ‹ default (off) ›"),
-            "expected gap after long metric name, got `{metric_line}`"
+            metric_line.contains("First-token latency")
+                && metric_line.contains("‹ default (off) ›"),
+            "expected clean row without overlap, got `{metric_line}`"
         );
     }
 

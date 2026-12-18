@@ -4,7 +4,7 @@
 use crate::ops::account::NewAccount;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{
     AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
     RelativeLink, ShareBetweenAccounts,
@@ -27,33 +27,51 @@ const PRIORITY_DIGITS: usize = 3;
 /// A line of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
+    Create,
     Provider,
     Name,
-    Binary,
     /// What happens to a login saved under the name.
     SavedLogin,
     LogIn,
-    Tools,
     Advanced,
     Label,
     Priority,
+    Binary,
+    Tools,
     /// More of the home to link into the profile.
     Share,
+    Cancel,
 }
 
 impl Row {
     pub(super) const fn name(self) -> &'static str {
         match self {
-            Self::Provider => "provider",
-            Self::Name => "name",
-            Self::Binary => "binary",
-            Self::SavedLogin => "old login",
-            Self::LogIn => "log in",
-            Self::Tools => "tools",
-            Self::Advanced => "advanced",
-            Self::Label => "label",
-            Self::Priority => "priority",
-            Self::Share => "share",
+            Self::Create => "Create",
+            Self::Provider => "Agent",
+            Self::Name => "Account ID",
+            Self::SavedLogin => "Saved login",
+            Self::LogIn => "Log in after creating",
+            Self::Advanced => "Advanced options",
+            Self::Label => "Label",
+            Self::Priority => "Priority",
+            Self::Binary => "Binary",
+            Self::Tools => "Isolate tools",
+            Self::Share => "Extra shared paths",
+            Self::Cancel => "Cancel",
+        }
+    }
+
+    pub(super) const fn verb(self) -> &'static str {
+        match self {
+            Self::Provider | Self::SavedLogin => "Change",
+            Self::Create
+            | Self::Name
+            | Self::Label
+            | Self::Priority
+            | Self::Binary
+            | Self::Share => "Create",
+            Self::LogIn | Self::Tools | Self::Advanced => "Toggle",
+            Self::Cancel => "Cancel",
         }
     }
 }
@@ -154,18 +172,41 @@ impl AddForm {
 
     /// The lines the form has for its provider.
     pub(super) fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::Provider, Row::Name];
+        let mut rows = vec![Row::Create, Row::Provider, Row::Name];
         if self.saved_login() {
             rows.push(Row::SavedLogin);
         }
-        rows.extend([Row::LogIn, Row::Tools, Row::Advanced]);
+        rows.extend([Row::LogIn, Row::Advanced]);
         if self.advanced {
-            rows.extend([Row::Label, Row::Priority, Row::Binary]);
+            rows.extend([Row::Label, Row::Priority, Row::Binary, Row::Tools]);
             if self.can_share() {
                 rows.push(Row::Share);
             }
         }
+        rows.push(Row::Cancel);
         rows
+    }
+
+    /// Suggested or typed account identifier shown before creation.
+    pub(super) fn display_id(&self) -> String {
+        let trimmed = self.name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+        if let Some(preview) = &self.preview {
+            return preview.default_id.to_string();
+        }
+        self.provider.to_string()
+    }
+
+    /// Primary button label reflecting the named target ID and login preference.
+    pub(super) fn create_label(&self) -> String {
+        let id = self.display_id();
+        if self.log_in {
+            format!("Create {id} and log in")
+        } else {
+            format!("Create {id}")
+        }
     }
 
     /// Whether the name has a saved login that adding would delete.
@@ -205,7 +246,13 @@ impl AddForm {
             Row::Label => Some(&mut self.label),
             Row::Priority => Some(&mut self.priority),
             Row::Share => Some(&mut self.share),
-            Row::Provider | Row::SavedLogin | Row::LogIn | Row::Tools | Row::Advanced => None,
+            Row::Create
+            | Row::Provider
+            | Row::SavedLogin
+            | Row::LogIn
+            | Row::Tools
+            | Row::Advanced
+            | Row::Cancel => None,
         }
     }
 
@@ -256,14 +303,26 @@ impl AddForm {
         Filled::Open
     }
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) -> Filled {
+    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Filled {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('g') {
+                self.submit()
+            } else {
+                Filled::Open
+            };
+        }
         let count = self.rows().len();
         let row = self.selected_row();
         let is_checkbox = matches!(row, Row::LogIn | Row::Tools | Row::Advanced);
         let is_selector = matches!(row, Row::Provider | Row::SavedLogin);
         match code {
             KeyCode::Esc => Filled::Cancelled,
-            KeyCode::Enter => self.submit(),
+            KeyCode::Enter => match row {
+                Row::Cancel => Filled::Cancelled,
+                Row::Advanced => self.change(Row::Advanced, true),
+                Row::LogIn | Row::Tools => self.change(row, true),
+                _ => self.submit(),
+            },
             KeyCode::Down | KeyCode::Tab => {
                 self.selected = (self.selected + 1) % count;
                 Filled::Open
@@ -339,11 +398,15 @@ impl AccountsState {
     }
 
     /// A key given to the open add form, which every key is while it is open.
-    pub(in crate::tui::accounts) fn handle_add_key(&mut self, code: KeyCode) -> AccountsEffect {
+    pub(in crate::tui::accounts) fn handle_add_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> AccountsEffect {
         let Some(form) = &mut self.add else {
             return AccountsEffect::None;
         };
-        let filled = form.handle_key(code);
+        let filled = form.handle_key(code, modifiers);
         if filled != Filled::Open {
             self.notice = None;
         }

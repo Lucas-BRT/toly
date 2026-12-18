@@ -554,7 +554,7 @@ impl PtyDashHarness {
         self.writer.flush().expect("flush pty");
     }
 
-    fn wait_all(&mut self, needles: &[&str]) -> String {
+    fn wait_screen(&mut self, description: &str, pred: impl Fn(&str) -> bool) -> String {
         use std::time::{Duration, Instant};
 
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -563,7 +563,7 @@ impl PtyDashHarness {
                 self.parser.process(&bytes);
             }
             let screen = self.parser.screen().contents();
-            if needles.iter().all(|needle| screen.contains(needle)) {
+            if pred(&screen) {
                 return screen;
             }
             if let Ok(bytes) = self.rx.recv_timeout(Duration::from_millis(40)) {
@@ -571,9 +571,15 @@ impl PtyDashHarness {
             }
         }
         panic!(
-            "timed out waiting for {needles:?} in RAM screen:\n{}",
+            "timed out waiting for {description} in RAM screen:\n{}",
             self.parser.screen().contents()
         );
+    }
+
+    fn wait_all(&mut self, needles: &[&str]) -> String {
+        self.wait_screen(&format!("{needles:?}"), |screen| {
+            needles.iter().all(|needle| screen.contains(needle))
+        })
     }
 
     fn wait_for(&mut self, needle: &str) -> String {
@@ -613,28 +619,60 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
 
     // 1. Open Usage screen via tab 4 and switch period to All.
     tui.send(b"4");
-    tui.wait_all(&["Usage", "[Today]", "group ‹ account ›", "SPEND"]);
+    tui.wait_all(&["Today", "By account", "Spend"]);
     tui.send(b"ppp");
-    tui.wait_all(&["[All]", "claude-main"]);
+    tui.wait_all(&["All time", "claude-main"]);
 
     // 2. Cycle group dimensions (`g` -> model -> day) and verify seeded day row.
     tui.send(b"gg");
-    tui.wait_all(&["group ‹ day ›", "2026-11-30"]);
+    tui.wait_all(&["By day", "▸ 2026-11-30"]);
 
     // 3. Resize PTY + vt100 parser to wide viewport (128x38), open details, and return.
     tui.resize(128, 38);
+    tui.wait_screen("resized Usage overview at 128x38", |screen| {
+        !screen.contains("Toly / Usage")
+            && screen.contains("By day")
+            && screen.contains("▸ 2026-11-30")
+            && screen.contains("Enter Details")
+    });
     tui.send(b"\r");
-    tui.wait_all(&["day · 2026-11-30", "Spend (API prices):"]);
+    tui.wait_all(&[
+        "2026-11-30",
+        "day 2026-11-30",
+        "Spend (reported):",
+        "Up/Down Scroll",
+    ]);
     tui.send(b"\x1b");
-    tui.wait_for("DAILY SPEND");
+    tui.wait_screen("Usage overview after Esc from detail", |screen| {
+        !screen.contains("Toly / Usage")
+            && screen.contains("▸ 2026-11-30")
+            && screen.contains("Enter Details")
+    });
 
-    // 4. Return to Home via tab bar, open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
+    // 4. Jump to Home via `1`, verify re-entering Usage via `4` from Detail resets to Overview across 200x55 resize,
+    //    then open Settings -> Autocompact -> lock Mode -> observe -> save -> quit.
     tui.send(b"1");
-    tui.wait_all(&["claude-main", "★ RUN"]);
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
+    tui.send(b"4");
+    tui.wait_all(&["By day", "▸ 2026-11-30"]);
+    tui.send(b"\r");
+    tui.wait_all(&["2026-11-30", "Up/Down Scroll"]);
+    tui.resize(200, 55);
+    tui.wait_all(&["2026-11-30", "Spend (reported):"]);
+    tui.send(b"1");
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
+    tui.send(b"4");
+    tui.wait_screen("Usage overview after jumping away from detail", |screen| {
+        !screen.contains("Toly / Usage")
+            && screen.contains("▸ 2026-11-30")
+            && screen.contains("Enter Details")
+    });
+    tui.send(b"1");
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
     tui.send(b"5");
-    tui.wait_all(&["Settings", "Interface", "APPEARANCE"]);
-    tui.send(b"jjjj\r");
-    tui.wait_all(&["Autocompact", "[ Calibrate ]"]);
+    tui.wait_all(&["Interface", "Theme", "Status line"]);
+    tui.send(b"jjj\r");
+    tui.wait_all(&["Model profile", "[ Calibrate ]"]);
 
     tui.send(b"\rl\r");
     tui.wait_for("observe");
@@ -644,6 +682,37 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     let status = tui.finish();
     assert!(status.success(), "toly exited with {status:?}");
     assert_eq!(load_config(&env).autocompact.mode, AutocompactMode::Observe);
+}
+
+#[cfg(unix)]
+#[test]
+fn pty_vt100_dash_usage_empty_data_control_returns_to_launch_on_digit_one() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "claude-main", "--no-login"]);
+
+    let Some(mut tui) = PtyDashHarness::spawn(&env, 80, 24) else {
+        return;
+    };
+    tui.wait_all(&["on claude-main", "Enter Run"]);
+
+    // 1. Open empty Usage screen via tab 4.
+    tui.send(b"4");
+    tui.wait_all(&["No telemetry recorded yet"]);
+
+    // 2. Resize preserves Usage; `1` returns to Launch with the shell title row removed.
+    tui.wait_screen("empty Usage overview after Esc", |screen| {
+        screen.contains("No telemetry recorded yet")
+    });
+    tui.resize(120, 40);
+    tui.wait_screen("empty Usage overview at 120x40", |screen| {
+        screen.contains("No telemetry recorded yet")
+    });
+    tui.send(b"1");
+    tui.wait_all(&["on claude-main", "▸ Run", "Enter Run"]);
+    tui.send(b"q");
+
+    let status = tui.finish();
+    assert!(status.success(), "toly exited with {status:?}");
 }
 
 #[test]

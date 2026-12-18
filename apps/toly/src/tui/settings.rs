@@ -206,7 +206,7 @@ impl Preferences {
                     "no replay".to_owned()
                 };
                 let impact = format!(
-                    "{conf} conf · {} turns · {est_save}",
+                    "{conf} conf, {} turns, {est_save}",
                     report.metrics.clean_turns
                 );
                 CalibrationChangeRow {
@@ -535,6 +535,22 @@ impl Tab {
         }
     }
 
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Interface => "Appearance and input in the dashboard.",
+            Self::Statusline => "Quota and telemetry inside each agent.",
+            Self::Quota => "Refresh cached quota while the dashboard is open.",
+            Self::Autocompact => "Context limits, cost curves and calibration.",
+            Self::Routing => "Choose a project policy, account preference or fallback chain.",
+            Self::Profiles => "Shared configuration across isolated profiles.",
+            Self::Tools => "MCP servers and skills shared with agent profiles.",
+            Self::Privacy => "Control anonymous sharing of numeric quota samples.",
+            Self::Updates => "Release channel and installed provider CLIs.",
+            Self::Background => "Probe timer, completion and shell wrappers.",
+            Self::Advanced => "Per-model overrides and status line metrics.",
+        }
+    }
+
     pub(super) fn lines(self, now: Option<&Preferences>) -> Vec<Setting> {
         match self {
             Self::Interface => vec![
@@ -543,17 +559,24 @@ impl Tab {
                 Setting::Mascot,
                 Setting::Mouse,
             ],
-            Self::Statusline => vec![
-                Setting::StatuslineBridge,
-                Setting::StatuslineProvidersRow,
-                Setting::StatuslineDirection,
-                Setting::StatuslineStyle,
-                Setting::StatuslineShowReset,
-                Setting::StatuslineColor,
-                Setting::StatuslineTelemetry,
-                Setting::StatuslineTelemetryDetail,
-                Setting::StatuslineTelemetryStyle,
-            ],
+            Self::Statusline => {
+                let mut rows = vec![Setting::StatuslineBridge];
+                rows.extend(
+                    STATUSLINE_PROVIDERS
+                        .into_iter()
+                        .map(Setting::StatuslineProvider),
+                );
+                rows.extend([
+                    Setting::StatuslineDirection,
+                    Setting::StatuslineStyle,
+                    Setting::StatuslineShowReset,
+                    Setting::StatuslineColor,
+                    Setting::StatuslineTelemetry,
+                    Setting::StatuslineTelemetryDetail,
+                    Setting::StatuslineTelemetryStyle,
+                ]);
+                rows
+            }
             Self::Quota => std::iter::once(Setting::AutoRefresh)
                 .chain(REFRESHED.map(Setting::Interval))
                 .collect(),
@@ -567,9 +590,17 @@ impl Tab {
             ],
             Self::Routing => vec![Setting::DefaultPolicy, Setting::RoutingOpenRow],
             Self::Profiles => vec![Setting::ConfigSync],
-            // The servers and skills follow from what is on disk: see `visible_settings`.
-            Self::Tools => vec![Setting::ToolsActionsRow],
-            Self::Privacy => vec![Setting::TelemetryShare, Setting::PrivacyActionsRow],
+            // Servers and skills expand per provider in `visible_settings`.
+            Self::Tools => vec![
+                Setting::ToolAddServer,
+                Setting::ToolAddSkill,
+                Setting::ToolSync,
+            ],
+            Self::Privacy => vec![
+                Setting::TelemetryShare,
+                Setting::PrivacyViewSent,
+                Setting::PrivacyViewLedger,
+            ],
             Self::Updates => vec![
                 Setting::UpdatesActionsRow,
                 Setting::UpdateCheck,
@@ -578,51 +609,58 @@ impl Tab {
             ],
             Self::Background => vec![
                 Setting::BackgroundTimerInterval,
-                Setting::BackgroundTimerRow,
-                Setting::BackgroundShellRow,
+                Setting::BackgroundInstallTimer,
+                Setting::BackgroundEnableTimer,
+                Setting::BackgroundInstallShell,
+                Setting::BackgroundInstallCompletion,
             ],
-            Self::Advanced => {
-                let mut rows = vec![
-                    Setting::StatuslineCompactDiagnostics,
-                    Setting::StatuslineCompactSavings,
-                    Setting::StatuslineCompactBreakEven,
-                ];
-                rows.extend(TelemetryMetric::ALL.map(Setting::StatuslineMetricRow));
-                rows.extend([
-                    Setting::AutocompactHideDefer,
-                    Setting::TelemetryPanel,
-                    Setting::AutocompactTtl,
-                    Setting::AutocompactWarmMargin,
-                    Setting::AutocompactColdMargin,
-                    Setting::AutocompactHorizon,
-                ]);
-                rows.extend(REFRESHED.map(Setting::AutocompactProvider));
-                rows.extend(
-                    (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
-                        .map(Setting::AutocompactAccount),
-                );
-                rows.extend([
-                    Setting::ModelMode,
-                    Setting::ModelContextWindow,
-                    Setting::ModelCliff,
-                    Setting::ModelLongContextInputMult,
-                    Setting::ModelLongContextOutputMult,
-                    Setting::ModelTtl,
-                    Setting::ModelMinCache,
-                    Setting::ModelReadWeight,
-                    Setting::ModelWriteWeight,
-                    Setting::ModelOutputWeight,
-                    Setting::ModelInputUsd,
-                    Setting::ModelOutputUsd,
-                    Setting::ModelWarmMargin,
-                    Setting::ModelColdMargin,
-                    Setting::ModelHorizon,
-                    Setting::ModelReset,
-                ]);
-                rows
-            }
+            Self::Advanced => advanced_lines(now),
         }
     }
+}
+
+fn advanced_lines(now: Option<&Preferences>) -> Vec<Setting> {
+    let mut rows = vec![
+        Setting::StatuslineCompactDiagnostics,
+        Setting::StatuslineCompactSavings,
+        Setting::StatuslineCompactBreakEven,
+    ];
+    for metric in TelemetryMetric::ALL {
+        rows.push(Setting::StatuslineMetricEnabled(metric));
+        rows.push(Setting::StatuslineMetricStyle(metric));
+    }
+    rows.extend([
+        Setting::AutocompactHideDefer,
+        Setting::TelemetryPanel,
+        Setting::AutocompactTtl,
+        Setting::AutocompactWarmMargin,
+        Setting::AutocompactColdMargin,
+        Setting::AutocompactHorizon,
+    ]);
+    rows.extend(REFRESHED.map(Setting::AutocompactProvider));
+    rows.extend(
+        (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
+            .map(Setting::AutocompactAccount),
+    );
+    rows.extend([
+        Setting::ModelMode,
+        Setting::ModelContextWindow,
+        Setting::ModelCliff,
+        Setting::ModelLongContextInputMult,
+        Setting::ModelLongContextOutputMult,
+        Setting::ModelTtl,
+        Setting::ModelMinCache,
+        Setting::ModelReadWeight,
+        Setting::ModelWriteWeight,
+        Setting::ModelOutputWeight,
+        Setting::ModelInputUsd,
+        Setting::ModelOutputUsd,
+        Setting::ModelWarmMargin,
+        Setting::ModelColdMargin,
+        Setting::ModelHorizon,
+        Setting::ModelReset,
+    ]);
+    rows
 }
 
 /// Which pane has keyboard focus in Settings.
@@ -674,7 +712,7 @@ pub(super) enum Setting {
     AutoRefresh,
     Interval(ProviderKind),
     StatuslineBridge,
-    StatuslineProvidersRow,
+    StatuslineProvider(ProviderKind),
     StatuslineDirection,
     StatuslineStyle,
     StatuslineColor,
@@ -685,24 +723,35 @@ pub(super) enum Setting {
     StatuslineCompactDiagnostics,
     StatuslineCompactSavings,
     StatuslineCompactBreakEven,
-    StatuslineMetricRow(TelemetryMetric),
+    StatuslineMetricEnabled(TelemetryMetric),
+    StatuslineMetricStyle(TelemetryMetric),
     UpdateCheck,
     UpdateChannel,
     UpdatesActionsRow,
     ProviderUpdatesRow,
     BackgroundTimerInterval,
-    BackgroundTimerRow,
-    BackgroundShellRow,
+    BackgroundInstallTimer,
+    BackgroundEnableTimer,
+    BackgroundInstallShell,
+    BackgroundInstallCompletion,
     RoutingOpenRow,
     TelemetryShare,
-    PrivacyActionsRow,
+    PrivacyViewSent,
+    PrivacyViewLedger,
     ConfigSync,
-    /// `[ Add server… ]  [ Add skill… ]  [ Sync profiles ]`.
-    ToolsActionsRow,
-    /// One MCP server of [`ToolsView::servers`], a checkbox per CLI.
-    ToolServer(usize),
-    /// One skill of [`ToolsView::skills`], a checkbox per CLI.
-    ToolSkill(usize),
+    ToolAddServer,
+    ToolAddSkill,
+    ToolSync,
+    /// One (server, provider) toggle row.
+    ToolServerCell {
+        item: usize,
+        provider: usize,
+    },
+    /// One (skill, provider) toggle row.
+    ToolSkillCell {
+        item: usize,
+        provider: usize,
+    },
 }
 
 /// A value a setting can take, and whether it is the one in force.
@@ -753,7 +802,7 @@ impl Setting {
         match self {
             Self::Theme | Self::Animations | Self::Mascot => "APPEARANCE",
             Self::Mouse => "INPUT",
-            Self::StatuslineBridge | Self::StatuslineProvidersRow => "GENERAL",
+            Self::StatuslineBridge | Self::StatuslineProvider(_) => "GENERAL",
             Self::StatuslineDirection
             | Self::StatuslineStyle
             | Self::StatuslineShowReset
@@ -768,19 +817,23 @@ impl Setting {
             | Self::AutocompactCalibrationInterval => "POLICY",
             Self::ModelSelect | Self::AutocompactActionsRow => "MODEL & ACTIONS",
             Self::DefaultPolicy | Self::RoutingOpenRow => "DEFAULT POLICY",
-            Self::TelemetryShare | Self::PrivacyActionsRow => "SHARING",
+            Self::TelemetryShare | Self::PrivacyViewSent | Self::PrivacyViewLedger => "SHARING",
             Self::ConfigSync => "SETTINGS",
-            Self::ToolServer(_) => "MCP SERVERS",
-            Self::ToolsActionsRow => "TOOLS",
-            Self::ToolSkill(_) => "SKILLS",
+            Self::ToolServerCell { .. } => "MCP SERVERS",
+            Self::ToolAddServer | Self::ToolAddSkill | Self::ToolSync => "TOOLS",
+            Self::ToolSkillCell { .. } => "SKILLS",
             Self::UpdatesActionsRow | Self::UpdateCheck | Self::UpdateChannel => "TOLY",
             Self::ProviderUpdatesRow => "PROVIDER CLIS",
-            Self::BackgroundTimerInterval | Self::BackgroundTimerRow => "PROBE TIMER",
-            Self::BackgroundShellRow => "SHELL INTEGRATION",
+            Self::BackgroundTimerInterval
+            | Self::BackgroundInstallTimer
+            | Self::BackgroundEnableTimer => "PROBE TIMER",
+            Self::BackgroundInstallShell | Self::BackgroundInstallCompletion => "SHELL INTEGRATION",
             Self::StatuslineCompactDiagnostics
             | Self::StatuslineCompactSavings
             | Self::StatuslineCompactBreakEven => "COMPACTION HINTS",
-            Self::StatuslineMetricRow(_) => "METRICS IN STATUS LINE",
+            Self::StatuslineMetricEnabled(_) | Self::StatuslineMetricStyle(_) => {
+                "METRICS IN STATUS LINE"
+            }
             Self::AutocompactHideDefer
             | Self::TelemetryPanel
             | Self::AutocompactTtl
@@ -808,13 +861,14 @@ impl Setting {
         }
     }
 
-    /// Whether this row renders as an inline `[x]` / `[ ]` boolean checkbox.
+    /// Whether this row renders as an inline `●` / `○` boolean checkbox.
     pub(super) const fn is_boolean(self) -> bool {
         matches!(
             self,
             Self::Mouse
                 | Self::AutoRefresh
                 | Self::StatuslineBridge
+                | Self::StatuslineProvider(_)
                 | Self::StatuslineShowReset
                 | Self::StatuslineTelemetry
                 | Self::StatuslineCompactDiagnostics
@@ -834,6 +888,9 @@ impl Setting {
             Self::Mouse => Some(now.mouse),
             Self::AutoRefresh => Some(now.refresh.enabled),
             Self::StatuslineBridge => Some(now.statusline.enabled),
+            Self::StatuslineProvider(provider) => {
+                Some(now.statusline.providers.enabled_for(provider))
+            }
             Self::StatuslineShowReset => Some(now.statusline.show_reset),
             Self::StatuslineTelemetry => Some(now.statusline.show_telemetry),
             Self::StatuslineCompactDiagnostics => Some(now.statusline.show_compact_diagnostics),
@@ -869,13 +926,18 @@ impl Setting {
             Self::AutocompactCalibrationType => "Calibration".to_owned(),
             Self::AutocompactCalibrationInterval => "Calibration interval".to_owned(),
             Self::AutocompactActionsRow
-            | Self::PrivacyActionsRow
+            | Self::PrivacyViewSent
+            | Self::PrivacyViewLedger
             | Self::UpdatesActionsRow
             | Self::ProviderUpdatesRow
-            | Self::BackgroundTimerRow
-            | Self::BackgroundShellRow
+            | Self::BackgroundInstallTimer
+            | Self::BackgroundEnableTimer
+            | Self::BackgroundInstallShell
+            | Self::BackgroundInstallCompletion
             | Self::RoutingOpenRow
-            | Self::ToolsActionsRow => String::new(),
+            | Self::ToolAddServer
+            | Self::ToolAddSkill
+            | Self::ToolSync => String::new(),
             Self::BackgroundTimerInterval => "Timer interval".to_owned(),
             Self::AutocompactHideDefer => "Hide defer advice".to_owned(),
             Self::AutocompactProvider(provider) | Self::Interval(provider) => {
@@ -912,7 +974,7 @@ impl Setting {
             Self::Mascot => "Mascot".to_owned(),
             Self::AutoRefresh => "Refresh while open".to_owned(),
             Self::StatuslineBridge => "Show status line".to_owned(),
-            Self::StatuslineProvidersRow => "Show for".to_owned(),
+            Self::StatuslineProvider(provider) => format!("Show for {provider}"),
             Self::StatuslineDirection => "Count".to_owned(),
             Self::StatuslineStyle => "Format".to_owned(),
             Self::StatuslineColor => "Color".to_owned(),
@@ -923,13 +985,16 @@ impl Setting {
             Self::StatuslineCompactDiagnostics => "Diagnostics".to_owned(),
             Self::StatuslineCompactSavings => "Savings estimate".to_owned(),
             Self::StatuslineCompactBreakEven => "Break-even point".to_owned(),
-            Self::StatuslineMetricRow(metric) => metric_plain_name(metric).to_owned(),
+            Self::StatuslineMetricEnabled(metric) => metric_plain_name(metric).to_owned(),
+            Self::StatuslineMetricStyle(metric) => {
+                format!("{} style", metric_plain_name(metric))
+            }
             Self::UpdateCheck => "Check for updates".to_owned(),
             Self::UpdateChannel => "Release channel".to_owned(),
             Self::TelemetryShare => "Share quota telemetry".to_owned(),
             Self::ConfigSync => "Sync from your home".to_owned(),
-            Self::ToolServer(_) => "MCP server".to_owned(),
-            Self::ToolSkill(_) => "Skill".to_owned(),
+            Self::ToolServerCell { .. } => "MCP server".to_owned(),
+            Self::ToolSkillCell { .. } => "Skill".to_owned(),
         }
     }
 
@@ -1027,7 +1092,9 @@ impl Setting {
             Self::TelemetryPanel => {
                 "Show the side-by-side usage summary panel next to quota in Account Details."
             }
-            Self::Animations => "Auto reduces motion over SSH.",
+            Self::Animations => {
+                "Full animations by default; choose reduced or off for a still mascot."
+            }
             Self::Theme => {
                 "Auto picks a theme from the terminal background; dark and light paint the Mata palette."
             }
@@ -1042,8 +1109,8 @@ impl Setting {
             Self::StatuslineBridge => {
                 "Shows account and quota in launched sessions; records quota without extra polling."
             }
-            Self::StatuslineProvidersRow => {
-                "Choose which providers get toly's status line. Use ←→ to pick a provider and space to toggle."
+            Self::StatuslineProvider(_) => {
+                "Toggle toly's status line integration for this provider."
             }
             Self::StatuslineDirection => "Show quota left until limit or quota already used.",
             Self::StatuslineStyle => "How each quota window is drawn in the status line.",
@@ -1069,41 +1136,44 @@ impl Setting {
             Self::StatuslineCompactBreakEven => {
                 "Append estimated break-even turns alongside compaction advice."
             }
-            Self::StatuslineMetricRow(metric) => match metric {
-                TelemetryMetric::Hit => {
-                    "Cache hit % visibility and style. ←→/space changes column; enter switches shown/style."
-                }
-                TelemetryMetric::Ctx => {
-                    "Context window visibility and style. ←→/space changes column; enter switches shown/style."
-                }
+            Self::StatuslineMetricEnabled(metric) => match metric {
+                TelemetryMetric::Hit => "Override cache hit % visibility in the status line.",
+                TelemetryMetric::Ctx => "Override context window visibility in the status line.",
                 TelemetryMetric::Tokens => {
-                    "Token breakdown (read/write/new/out). ←→/space changes column; enter switches shown/style."
+                    "Override token breakdown (read/write/new/out) visibility."
                 }
-                TelemetryMetric::Cost => {
-                    "Reported session cost visibility and style. ←→/space changes column; enter switches shown/style."
-                }
-                TelemetryMetric::Ttft => {
-                    "Average first-token latency diagnostic. ←→/space changes column; enter switches shown/style."
-                }
+                TelemetryMetric::Cost => "Override reported session cost visibility.",
+                TelemetryMetric::Ttft => "Override average first-token latency diagnostic.",
+                TelemetryMetric::Turns => "Override turn and compaction counts visibility.",
+                TelemetryMetric::CompactWarning => "Override compaction hint visibility.",
+            },
+            Self::StatuslineMetricStyle(metric) => match metric {
+                TelemetryMetric::Hit => "Display format for the cache hit % metric.",
+                TelemetryMetric::Ctx => "Display format for the context window metric.",
+                TelemetryMetric::Tokens => "Display format for the token breakdown metric.",
+                TelemetryMetric::Cost => "Display format for the reported session cost metric.",
+                TelemetryMetric::Ttft => "Display format for the first-token latency metric.",
                 TelemetryMetric::Turns => {
-                    "Turn and compaction counts. ←→/space changes column; enter switches shown/style."
+                    "Display format for the turn and compaction count metric."
                 }
-                TelemetryMetric::CompactWarning => {
-                    "Compaction hint visibility and style. ←→/space changes column; enter switches shown/style."
-                }
+                TelemetryMetric::CompactWarning => "Display format for the compaction hint metric.",
             },
             Self::UpdateCheck => "Check for newer toly releases in the background once per day.",
             Self::ConfigSync => {
                 "Before each run, profiles take your home's settings. What a profile changed itself is kept."
             }
-            Self::ToolsActionsRow => {
-                "Add takes what follows `toly mcp add` or `toly skill add`. Sync gives every profile your home's servers."
+            Self::ToolAddServer => {
+                "Takes what follows `toly mcp add` (for example `mem -- npx -y mem-server`)."
             }
-            Self::ToolServer(_) => {
-                "In each CLI's file in your home and its profiles. ←→ picks a CLI; space adds or removes it."
+            Self::ToolAddSkill => {
+                "Takes what follows `toly skill add` (path or repo URL to a skill directory)."
             }
-            Self::ToolSkill(_) => {
-                "Linked from toly's store. ←→ picks a CLI; space links or unlinks. own: the CLI's own, left alone."
+            Self::ToolSync => "Sync your home's MCP servers and skills across registered profiles.",
+            Self::ToolServerCell { .. } => {
+                "Toggle this MCP server in the named CLI's home and profile config files."
+            }
+            Self::ToolSkillCell { .. } => {
+                "Link or unlink this skill from toly's store for the named CLI (`own` is left untouched)."
             }
             Self::UpdateChannel => {
                 "stable: tagged releases from main. preview: rolling developer builds from develop."
@@ -1111,15 +1181,21 @@ impl Setting {
             Self::UpdatesActionsRow => {
                 "Check for newer toly releases or install an available update."
             }
-            Self::ProviderUpdatesRow => "Run built-in self-updaters for installed provider CLIs.",
+            Self::ProviderUpdatesRow => {
+                "Run built-in self-updaters for discovered host provider CLIs."
+            }
             Self::BackgroundTimerInterval => {
                 "How often the systemd user timer probes account quotas in the background."
             }
-            Self::BackgroundTimerRow => {
-                "Install or enable the systemd user timer that probes quotas in the background."
+            Self::BackgroundInstallTimer => {
+                "Install or update the systemd user timer at the chosen interval."
             }
-            Self::BackgroundShellRow => {
-                "Install shell wrappers and tab completion into your shell configuration."
+            Self::BackgroundEnableTimer => "Enable and start the installed systemd user timer now.",
+            Self::BackgroundInstallShell => {
+                "Install toly shell wrappers into your shell configuration."
+            }
+            Self::BackgroundInstallCompletion => {
+                "Install tab completion scripts into your shell configuration."
             }
             Self::RoutingOpenRow => {
                 "Open the full Routing screen to inspect provider queues, project overrides, and chains."
@@ -1127,9 +1203,8 @@ impl Setting {
             Self::TelemetryShare => {
                 "Opt-in: share anonymous numeric quota drops so community quota weights stay accurate."
             }
-            Self::PrivacyActionsRow => {
-                "Inspect the exact fields included in shared samples or open your local usage ledger."
-            }
+            Self::PrivacyViewSent => "Inspect the exact numeric fields included in shared samples.",
+            Self::PrivacyViewLedger => "Open the Usage screen to browse your local usage ledger.",
         }
     }
 
@@ -1158,15 +1233,16 @@ impl Setting {
             | Self::AutocompactHorizon
             | Self::TelemetryPanel => autocompact_choices(self, now),
             Self::AutocompactActionsRow
-            | Self::PrivacyActionsRow
+            | Self::PrivacyViewSent
+            | Self::PrivacyViewLedger
             | Self::UpdatesActionsRow
             | Self::ProviderUpdatesRow
             | Self::BackgroundTimerInterval
-            | Self::BackgroundTimerRow
-            | Self::BackgroundShellRow
+            | Self::BackgroundInstallTimer
+            | Self::BackgroundEnableTimer
+            | Self::BackgroundInstallShell
+            | Self::BackgroundInstallCompletion
             | Self::RoutingOpenRow
-            | Self::StatuslineProvidersRow
-            | Self::StatuslineMetricRow(_)
             | Self::ModelSelect
             | Self::ModelMode
             | Self::ModelContextWindow
@@ -1184,9 +1260,25 @@ impl Setting {
             | Self::ModelColdMargin
             | Self::ModelHorizon
             | Self::ModelReset
-            | Self::ToolsActionsRow
-            | Self::ToolServer(_)
-            | Self::ToolSkill(_) => Vec::new(),
+            | Self::ToolAddServer
+            | Self::ToolAddSkill
+            | Self::ToolSync
+            | Self::ToolServerCell { .. }
+            | Self::ToolSkillCell { .. } => Vec::new(),
+            Self::StatuslineProvider(provider) => {
+                let current = now.statusline.providers.enabled_for(provider);
+                [true, false]
+                    .map(|val| {
+                        (
+                            on_or_off(val).to_owned(),
+                            PreferenceChange::StatuslineProvider(provider, val),
+                            val == current,
+                        )
+                    })
+                    .to_vec()
+            }
+            Self::StatuslineMetricEnabled(metric) => statusline_metric_enabled_choices(metric, now),
+            Self::StatuslineMetricStyle(metric) => statusline_metric_style_choices(metric, now),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
                 ("full", AnimationSetting::Full),
@@ -1265,12 +1357,19 @@ const fn metric_plain_name(metric: TelemetryMetric) -> &'static str {
     }
 }
 
+/// Ordered telemetry style options offered in Settings.
+const TELEMETRY_STYLE_CHOICES: [StatuslineTelemetryStyle; 4] = [
+    StatuslineTelemetryStyle::Inherit,
+    StatuslineTelemetryStyle::Percent,
+    StatuslineTelemetryStyle::Blocks,
+    StatuslineTelemetryStyle::Compact,
+];
+
 /// Plain-language label for a [`StatuslineTelemetryStyle`] (`default` instead of `inherit`).
 const fn telemetry_style_label(style: StatuslineTelemetryStyle) -> &'static str {
     match style {
         StatuslineTelemetryStyle::Inherit => "default",
         StatuslineTelemetryStyle::Percent => "percent",
-        StatuslineTelemetryStyle::Ascii => "ascii",
         StatuslineTelemetryStyle::Blocks => "blocks",
         StatuslineTelemetryStyle::Compact => "compact",
     }
@@ -1298,7 +1397,6 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         Setting::StatuslineStyle => choice_list(
             &[
                 StatuslineStyle::Percent,
-                StatuslineStyle::Ascii,
                 StatuslineStyle::Blocks,
                 StatuslineStyle::Compact,
             ],
@@ -1332,22 +1430,16 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.statusline.telemetry_detail,
             PreferenceChange::StatuslineTelemetryDetail,
         ),
-        Setting::StatuslineTelemetryStyle => [
-            StatuslineTelemetryStyle::Inherit,
-            StatuslineTelemetryStyle::Percent,
-            StatuslineTelemetryStyle::Ascii,
-            StatuslineTelemetryStyle::Blocks,
-            StatuslineTelemetryStyle::Compact,
-        ]
-        .into_iter()
-        .map(|value| {
-            (
-                telemetry_style_label(value).to_owned(),
-                PreferenceChange::StatuslineTelemetryStyle(value),
-                value == now.statusline.telemetry_style,
-            )
-        })
-        .collect(),
+        Setting::StatuslineTelemetryStyle => TELEMETRY_STYLE_CHOICES
+            .into_iter()
+            .map(|value| {
+                (
+                    telemetry_style_label(value).to_owned(),
+                    PreferenceChange::StatuslineTelemetryStyle(value),
+                    value == now.statusline.telemetry_style,
+                )
+            })
+            .collect(),
         Setting::StatuslineCompactDiagnostics => switch(
             now.statusline.show_compact_diagnostics,
             PreferenceChange::StatuslineCompactDiagnostics,
@@ -1393,22 +1485,16 @@ pub(super) fn statusline_metric_style_choices(
     now: &Preferences,
 ) -> Vec<Choice> {
     let current = now.statusline.telemetry_metrics.get(metric).style;
-    [
-        StatuslineTelemetryStyle::Inherit,
-        StatuslineTelemetryStyle::Percent,
-        StatuslineTelemetryStyle::Ascii,
-        StatuslineTelemetryStyle::Blocks,
-        StatuslineTelemetryStyle::Compact,
-    ]
-    .into_iter()
-    .map(|value| {
-        (
-            telemetry_style_label(value).to_owned(),
-            PreferenceChange::StatuslineMetricStyle(metric, value),
-            value == current,
-        )
-    })
-    .collect()
+    TELEMETRY_STYLE_CHOICES
+        .into_iter()
+        .map(|value| {
+            (
+                telemetry_style_label(value).to_owned(),
+                PreferenceChange::StatuslineMetricStyle(metric, value),
+                value == current,
+            )
+        })
+        .collect()
 }
 
 /// Choices of the autocompact tab.
@@ -1797,12 +1883,10 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
     }
 }
 
-/// An inline selector locked for editing (`←→` cycles, `enter` saves, `esc` restores).
+/// A vertical list of choices for a single setting (`Up/Down` moves, `Enter` saves, `Esc` cancels).
 #[derive(Debug, Clone)]
-pub(super) struct LockedSelector {
+pub(super) struct ChoiceListState {
     pub(super) setting: Setting,
-    /// Column inside `StatuslineMetricRow` (`0` = shown, `1` = style).
-    pub(super) column: usize,
     pub(super) choices: Vec<Choice>,
     pub(super) cursor: usize,
 }
@@ -1820,6 +1904,8 @@ pub(super) enum SettingsEffect {
     OpenTelemetry,
     /// Open the full Routing screen.
     OpenRouting,
+    /// Open the Doctor diagnostics screen.
+    OpenDoctor,
     /// Check GitHub for a newer toly release.
     CheckRelease,
     /// Install an available toly release tag.
@@ -1839,6 +1925,14 @@ pub(super) struct CalibrationPreviewState {
     pub(super) confirm: bool,
 }
 
+/// Scrollable release update confirmation state (Cancel initially selected).
+#[derive(Debug, Clone, Default)]
+pub(super) struct UpdateConfirmState {
+    pub(super) tag: String,
+    pub(super) scroll: usize,
+    pub(super) confirm: bool,
+}
+
 /// Active overlay or inline confirmation on the Settings screen.
 #[derive(Debug, Clone, Default)]
 pub(super) enum SettingsOverlay {
@@ -1847,11 +1941,8 @@ pub(super) enum SettingsOverlay {
     Help,
     PrivacyInfo,
     CalibrationInline(CalibrationPreviewState),
-    UpdateConfirm {
-        tag: String,
-        confirm: bool,
-    },
-    Locked(LockedSelector),
+    UpdateConfirm(UpdateConfirmState),
+    ChoiceList(ChoiceListState),
     /// The words after `toly mcp add` or `toly skill add`, being typed.
     ToolInput {
         kind: ToolKind,
@@ -1859,10 +1950,7 @@ pub(super) enum SettingsOverlay {
     },
 }
 
-/// Buttons of the Tools category's first row.
-const TOOL_BUTTONS: usize = 3;
-
-/// Page step when scrolling the calibration preview modal.
+/// Page step when scrolling review panes (calibration diff or update review).
 const CALIBRATION_PREVIEW_PAGE: usize = 6;
 
 /// What the user has chosen on the settings screen.
@@ -1871,12 +1959,14 @@ pub(super) struct SettingsState {
     /// Absent until it is read, or when it cannot be.
     preferences: Option<Preferences>,
     tab: Tab,
+    /// Whether the `Doctor` destination row at the end of the Settings index is selected.
+    doctor_selected: bool,
     pane: SettingsPane,
     line: usize,
-    /// Focused sub-element inside compound rows (provider checkbox, button, or metric column).
-    sub_cursor: usize,
     model_cursor: usize,
+    help_scroll: usize,
     calibration_max_scroll: Cell<Option<usize>>,
+    update_max_scroll: Cell<Option<usize>>,
     maintenance: MaintenanceInfo,
     overlay: SettingsOverlay,
     notice: Option<String>,
@@ -1928,14 +2018,34 @@ impl SettingsState {
         self.maintenance.setup = Some(status);
     }
 
+    /// Returns the footer verb for the currently focused Settings row.
+    pub(in crate::tui) fn selected_action(&self) -> &'static str {
+        if self.pane == SettingsPane::Categories {
+            return "Open";
+        }
+        match self.visible_settings().get(self.line).copied() {
+            Some(
+                Setting::ToolAddServer
+                | Setting::ToolAddSkill
+                | Setting::ToolSync
+                | Setting::ToolServerCell { .. }
+                | Setting::ToolSkillCell { .. },
+            ) => "Configure",
+            Some(
+                Setting::RoutingOpenRow | Setting::PrivacyViewSent | Setting::PrivacyViewLedger,
+            ) => "Open",
+            _ => "Change",
+        }
+    }
+
     pub(in crate::tui) const fn captures_digits(&self) -> bool {
         !matches!(self.overlay, SettingsOverlay::None)
     }
 
     pub(super) fn show(&mut self, preferences: Preferences) {
-        let len = self.tab.lines(Some(&preferences)).len();
-        self.line = self.line.min(len.saturating_sub(1));
         self.preferences = Some(preferences);
+        let len = self.visible_settings().len();
+        self.line = self.line.min(len.saturating_sub(1));
     }
 
     /// Replaces what the Tools category shows, keeping the cursor inside it.
@@ -1950,47 +2060,73 @@ impl SettingsState {
 
     pub(super) fn visible_settings(&self) -> Vec<Setting> {
         if self.tab == Tab::Tools {
-            let mut rows = vec![Setting::ToolsActionsRow];
-            rows.extend((0..self.tools.servers.len()).map(Setting::ToolServer));
-            rows.extend((0..self.tools.skills.len()).map(Setting::ToolSkill));
+            let mut rows = vec![
+                Setting::ToolAddServer,
+                Setting::ToolAddSkill,
+                Setting::ToolSync,
+            ];
+            let prov_count = self.tools.providers.len();
+            for item in 0..self.tools.servers.len() {
+                for provider in 0..prov_count {
+                    rows.push(Setting::ToolServerCell { item, provider });
+                }
+            }
+            for item in 0..self.tools.skills.len() {
+                for provider in 0..prov_count {
+                    rows.push(Setting::ToolSkillCell { item, provider });
+                }
+            }
             return rows;
         }
         self.tab.lines(self.preferences.as_ref())
     }
 
-    /// The server or skill row behind `setting`, if it is one.
-    fn tool_row(&self, setting: Setting) -> Option<(ToolKind, &crate::ops::tools::ToolRow)> {
-        match setting {
-            Setting::ToolServer(at) => Some((ToolKind::Server, self.tools.servers.get(at)?)),
-            Setting::ToolSkill(at) => Some((ToolKind::Skill, self.tools.skills.get(at)?)),
-            _ => None,
-        }
+    /// Details of a per-provider server or skill row behind `setting`, if it is one.
+    pub(super) fn tool_cell_info(
+        &self,
+        setting: Setting,
+    ) -> Option<(ToolKind, &str, ProviderKind, ToolCell)> {
+        let (kind, item, prov_idx, rows) = match setting {
+            Setting::ToolServerCell { item, provider } => {
+                (ToolKind::Server, item, provider, &self.tools.servers)
+            }
+            Setting::ToolSkillCell { item, provider } => {
+                (ToolKind::Skill, item, provider, &self.tools.skills)
+            }
+            _ => return None,
+        };
+        let row = rows.get(item)?;
+        let &provider = self.tools.providers.get(prov_idx)?;
+        let &cell = row.cells.get(prov_idx)?;
+        Some((kind, row.name.as_str(), provider, cell))
     }
 
-    /// Space on a server or skill row: turns it on or off for the focused CLI.
-    fn toggle_tool(&mut self, setting: Setting) -> SettingsEffect {
-        let Some((kind, row)) = self.tool_row(setting) else {
-            return SettingsEffect::None;
-        };
-        let Some(&provider) = self.tools.providers.get(self.sub_cursor) else {
-            return SettingsEffect::None;
-        };
-        let name = row.name.clone();
-        match row.cells.get(self.sub_cursor) {
-            Some(ToolCell::Own) => {
-                self.notice = Some(format!(
-                    "{provider} has its own '{name}'; toly leaves it alone."
-                ));
-                SettingsEffect::None
-            }
-            Some(cell) => SettingsEffect::Tool(ToolChange::Toggle {
-                kind,
-                name,
-                provider,
-                on: *cell == ToolCell::Off,
-            }),
-            None => SettingsEffect::None,
+    /// Display name for a setting row, including `(provider)` for per-provider Tools cells.
+    pub(super) fn row_label(&self, setting: Setting, now: Option<&Preferences>) -> String {
+        if let Some((_, name, provider, _)) = self.tool_cell_info(setting) {
+            return format!("{name} ({provider})");
         }
+        setting.name(now)
+    }
+
+    /// Space / Enter on a named `(tool, provider)` row: turns it on or off for that CLI.
+    fn toggle_tool(&mut self, setting: Setting) -> SettingsEffect {
+        let Some((kind, name_str, provider, cell)) = self.tool_cell_info(setting) else {
+            return SettingsEffect::None;
+        };
+        let name = name_str.to_owned();
+        if cell == ToolCell::Own {
+            self.notice = Some(format!(
+                "{provider} has its own '{name}'; toly leaves it alone."
+            ));
+            return SettingsEffect::None;
+        }
+        SettingsEffect::Tool(ToolChange::Toggle {
+            kind,
+            name,
+            provider,
+            on: cell == ToolCell::Off,
+        })
     }
 
     /// Keys while typing the words of an Add.
@@ -2047,7 +2183,12 @@ impl SettingsState {
     }
 
     /// Returns `true` when `setting` has no effect under the current parent toggle/mode.
-    pub(super) fn is_setting_inactive(setting: Setting, now: &Preferences) -> bool {
+    pub(super) fn is_setting_inactive(&self, setting: Setting, now: &Preferences) -> bool {
+        self.disabled_reason(setting, now).is_some()
+    }
+
+    /// Plain-language explanation when `setting` has no effect or cannot be changed directly.
+    pub(super) fn disabled_reason(&self, setting: Setting, now: &Preferences) -> Option<String> {
         match setting {
             Setting::AutocompactPreset
             | Setting::AutocompactCalibrationType
@@ -2056,21 +2197,56 @@ impl SettingsState {
             | Setting::AutocompactTtl
             | Setting::AutocompactWarmMargin
             | Setting::AutocompactColdMargin
-            | Setting::AutocompactHorizon => now.autocompact.mode == AutocompactMode::Native,
-            Setting::StatuslineProvidersRow
+            | Setting::AutocompactHorizon
+                if now.autocompact.mode == AutocompactMode::Native =>
+            {
+                Some(
+                    "Disabled: Autocompact mode is native (choose observe or adaptive in Autocompact)."
+                        .to_owned(),
+                )
+            }
+            Setting::StatuslineProvider(_)
             | Setting::StatuslineDirection
             | Setting::StatuslineStyle
             | Setting::StatuslineColor
             | Setting::StatuslineShowReset
             | Setting::StatuslineTelemetry
+            | Setting::StatuslineTelemetryDetail
+            | Setting::StatuslineTelemetryStyle
             | Setting::StatuslineCompactDiagnostics
             | Setting::StatuslineCompactSavings
             | Setting::StatuslineCompactBreakEven
-            | Setting::StatuslineMetricRow(_) => !now.statusline.enabled,
-            Setting::StatuslineTelemetryDetail | Setting::StatuslineTelemetryStyle => {
-                !now.statusline.enabled || !now.statusline.show_telemetry
+            | Setting::StatuslineMetricEnabled(_)
+            | Setting::StatuslineMetricStyle(_)
+                if !now.statusline.enabled =>
+            {
+                Some(
+                    "Disabled: Show status line is off (enable it in Status line).".to_owned(),
+                )
             }
-            _ => false,
+            Setting::StatuslineTelemetryDetail | Setting::StatuslineTelemetryStyle
+                if !now.statusline.show_telemetry =>
+            {
+                Some("Disabled: Show summary is off (enable it in Status line).".to_owned())
+            }
+            Setting::StatuslineMetricStyle(metric)
+                if !metric_effectively_enabled(metric, now) =>
+            {
+                Some(format!(
+                    "Disabled: {} is off (enable it above before styling it).",
+                    metric_plain_name(metric)
+                ))
+            }
+            Setting::ToolServerCell { .. } | Setting::ToolSkillCell { .. } => {
+                if let Some((_, name, provider, ToolCell::Own)) = self.tool_cell_info(setting) {
+                    Some(format!(
+                        "Disabled: {provider} owns '{name}' in its native config; toly leaves it alone."
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -2087,13 +2263,13 @@ impl SettingsState {
     pub(super) fn preview_autocompact(&self, now: &Preferences) -> (String, AutocompactSettings) {
         let mut model_key = self.selected_model_key(now);
         let mut preview = now.autocompact.clone();
-        if let SettingsOverlay::Locked(locked) = &self.overlay {
-            if locked.setting == Setting::ModelSelect {
+        if let SettingsOverlay::ChoiceList(list) = &self.overlay {
+            if list.setting == Setting::ModelSelect {
                 let models = known_models(now);
-                if let Some(key) = models.get(locked.cursor) {
+                if let Some(key) = models.get(list.cursor) {
                     model_key.clone_from(key);
                 }
-            } else if let Some((_, change, _)) = locked.choices.get(locked.cursor) {
+            } else if let Some((_, change, _)) = list.choices.get(list.cursor) {
                 let mut temp = AppConfig {
                     autocompact: preview,
                     ..AppConfig::default()
@@ -2185,25 +2361,54 @@ impl SettingsState {
     }
 
     fn handle_update_confirm_key(&mut self, code: KeyCode) -> SettingsEffect {
-        let SettingsOverlay::UpdateConfirm { tag, confirm } = &mut self.overlay else {
+        let max_scroll = self.update_max_scroll.get();
+        let SettingsOverlay::UpdateConfirm(modal) = &mut self.overlay else {
             return SettingsEffect::None;
         };
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.overlay = SettingsOverlay::None;
             }
-            KeyCode::Left
+            KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Left
             | KeyCode::Right
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Char('h' | 'l' | 'j' | 'k')
-            | KeyCode::Tab
-            | KeyCode::BackTab => {
-                *confirm = !*confirm;
+            | KeyCode::Char('h' | 'l') => {
+                modal.confirm = !modal.confirm;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(max) = max_scroll
+                    && modal.scroll < max
+                {
+                    modal.scroll += 1;
+                } else if max_scroll.is_none() || max_scroll == Some(0) {
+                    modal.confirm = !modal.confirm;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if modal.scroll > 0 {
+                    modal.scroll -= 1;
+                } else {
+                    modal.confirm = !modal.confirm;
+                }
+            }
+            KeyCode::PageDown => {
+                let next = modal.scroll.saturating_add(CALIBRATION_PREVIEW_PAGE);
+                modal.scroll = max_scroll.map_or(next, |max| next.min(max));
+            }
+            KeyCode::PageUp => {
+                let cur = max_scroll.map_or(modal.scroll, |max| modal.scroll.min(max));
+                modal.scroll = cur.saturating_sub(CALIBRATION_PREVIEW_PAGE);
+            }
+            KeyCode::Home => modal.scroll = 0,
+            KeyCode::End => {
+                if let Some(max) = max_scroll {
+                    modal.scroll = max;
+                }
             }
             KeyCode::Enter => {
-                let confirmed = *confirm;
-                let chosen_tag = tag.clone();
+                let confirmed = modal.confirm;
+                let chosen_tag = modal.tag.clone();
                 self.overlay = SettingsOverlay::None;
                 if confirmed {
                     return SettingsEffect::UpdateToly(chosen_tag);
@@ -2214,34 +2419,38 @@ impl SettingsState {
         SettingsEffect::None
     }
 
-    fn handle_locked_key(&mut self, code: KeyCode) -> SettingsEffect {
-        let SettingsOverlay::Locked(locked) = &mut self.overlay else {
+    fn handle_choice_list_key(&mut self, code: KeyCode) -> SettingsEffect {
+        let SettingsOverlay::ChoiceList(list) = &mut self.overlay else {
             return SettingsEffect::None;
         };
-        let count = locked.choices.len();
+        let count = list.choices.len();
         match code {
-            KeyCode::Right | KeyCode::Char('l' | 'j') | KeyCode::Down => {
-                locked.cursor = stepped(locked.cursor, count, true);
+            KeyCode::Down | KeyCode::Char('j' | 'l') | KeyCode::Tab | KeyCode::Right => {
+                list.cursor = stepped(list.cursor, count, true);
             }
-            KeyCode::Left | KeyCode::Char('h' | 'k') | KeyCode::Up => {
-                locked.cursor = stepped(locked.cursor, count, false);
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                list.cursor = stepped(list.cursor, count, false);
             }
-            KeyCode::Esc => self.overlay = SettingsOverlay::None,
-            KeyCode::Enter => {
-                let setting = locked.setting;
-                let cursor = locked.cursor;
+            KeyCode::Home => list.cursor = 0,
+            KeyCode::End => list.cursor = count.saturating_sub(1),
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'q') => {
+                self.overlay = SettingsOverlay::None;
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let setting = list.setting;
+                let cursor = list.cursor;
                 if setting == Setting::ModelSelect {
                     self.model_cursor = cursor;
                     self.overlay = SettingsOverlay::None;
                     return SettingsEffect::None;
                 }
                 if setting == Setting::BackgroundTimerInterval {
-                    let last = TIMER_INTERVAL_PRESETS.len().saturating_sub(1);
-                    self.maintenance.timer_preset_idx = cursor.min(last);
+                    let max_idx = TIMER_INTERVAL_PRESETS.len().saturating_sub(1);
+                    self.maintenance.timer_preset_idx = cursor.min(max_idx);
                     self.overlay = SettingsOverlay::None;
                     return SettingsEffect::None;
                 }
-                let picked = locked
+                let picked = list
                     .choices
                     .get(cursor)
                     .filter(|(.., in_force)| !in_force)
@@ -2270,6 +2479,25 @@ impl SettingsState {
             SettingsOverlay::Help => {
                 if closes || code == KeyCode::Char('?') {
                     self.overlay = SettingsOverlay::None;
+                } else {
+                    match code {
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            self.help_scroll = self.help_scroll.saturating_add(1);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            self.help_scroll = self.help_scroll.saturating_sub(1);
+                        }
+                        KeyCode::PageDown => {
+                            self.help_scroll =
+                                self.help_scroll.saturating_add(CALIBRATION_PREVIEW_PAGE);
+                        }
+                        KeyCode::PageUp => {
+                            self.help_scroll =
+                                self.help_scroll.saturating_sub(CALIBRATION_PREVIEW_PAGE);
+                        }
+                        KeyCode::Home => self.help_scroll = 0,
+                        _ => {}
+                    }
                 }
                 return SettingsEffect::None;
             }
@@ -2282,10 +2510,10 @@ impl SettingsState {
             SettingsOverlay::CalibrationInline(_) => {
                 return self.handle_calibration_preview_key(code);
             }
-            SettingsOverlay::UpdateConfirm { .. } => {
+            SettingsOverlay::UpdateConfirm(_) => {
                 return self.handle_update_confirm_key(code);
             }
-            SettingsOverlay::Locked(_) => return self.handle_locked_key(code),
+            SettingsOverlay::ChoiceList(_) => return self.handle_choice_list_key(code),
             SettingsOverlay::ToolInput { .. } => {
                 return self.handle_tool_input_key(code, modifiers);
             }
@@ -2295,15 +2523,8 @@ impl SettingsState {
             return SettingsEffect::Quit;
         }
         if code == KeyCode::Char('?') {
+            self.help_scroll = 0;
             self.overlay = SettingsOverlay::Help;
-            return SettingsEffect::None;
-        }
-        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
-            self.pane = match self.pane {
-                SettingsPane::Categories => SettingsPane::Items,
-                SettingsPane::Items => SettingsPane::Categories,
-            };
-            self.notice = None;
             return SettingsEffect::None;
         }
         match self.pane {
@@ -2312,11 +2533,41 @@ impl SettingsState {
         }
     }
 
+    fn index_cursor(&self) -> usize {
+        if self.doctor_selected {
+            Tab::ALL.len()
+        } else {
+            Tab::ALL
+                .iter()
+                .position(|tab| *tab == self.tab)
+                .unwrap_or_default()
+        }
+    }
+
+    fn set_index_cursor(&mut self, index: usize) {
+        if index >= Tab::ALL.len() {
+            self.doctor_selected = true;
+        } else {
+            self.doctor_selected = false;
+            self.tab = Tab::ALL[index];
+        }
+        self.line = 0;
+        self.notice = None;
+    }
+
     fn handle_category_key(&mut self, code: KeyCode) -> SettingsEffect {
         match code {
-            KeyCode::Down | KeyCode::Char('j') => self.switch_tab(true),
-            KeyCode::Up | KeyCode::Char('k') => self.switch_tab(false),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.switch_tab(true),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.switch_tab(false),
+            KeyCode::Home => self.set_index_cursor(0),
+            KeyCode::End => self.set_index_cursor(Tab::ALL.len()),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                if self.doctor_selected {
+                    return SettingsEffect::OpenDoctor;
+                }
+                if self.tab == Tab::Routing {
+                    return SettingsEffect::OpenRouting;
+                }
                 self.pane = SettingsPane::Items;
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => return SettingsEffect::Back,
@@ -2327,106 +2578,52 @@ impl SettingsState {
 
     fn handle_item_key(&mut self, code: KeyCode) -> SettingsEffect {
         match code {
-            KeyCode::Esc => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 self.pane = SettingsPane::Categories;
                 self.notice = None;
                 SettingsEffect::None
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Home => {
+                self.line = 0;
+                self.notice = None;
+                SettingsEffect::None
+            }
+            KeyCode::End => {
+                self.line = self.visible_settings().len().saturating_sub(1);
+                self.notice = None;
+                SettingsEffect::None
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, true);
-                self.sub_cursor = 0;
+                self.notice = None;
                 SettingsEffect::None
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
                 let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, false);
-                self.sub_cursor = 0;
+                self.notice = None;
                 SettingsEffect::None
             }
-            KeyCode::Left | KeyCode::Char('h') => self.move_horizontal(false),
-            KeyCode::Right | KeyCode::Char('l') => self.move_horizontal(true),
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.notice = None;
+                SettingsEffect::None
+            }
             KeyCode::Char(' ') | KeyCode::Enter => self.activate_selected(),
             _ => SettingsEffect::None,
         }
     }
 
     fn switch_tab(&mut self, forward: bool) {
-        let at = Tab::ALL.iter().position(|tab| *tab == self.tab);
-        self.tab = Tab::ALL[stepped(at.unwrap_or_default(), Tab::ALL.len(), forward)];
-        self.line = 0;
-        self.sub_cursor = 0;
-        self.notice = None;
-    }
-
-    /// Moves focus horizontally inside compound rows without mutating checkboxes or selectors.
-    /// Pressing `←`/`h` at column 0 (or on any single-column row) returns to the category list.
-    fn move_horizontal(&mut self, forward: bool) -> SettingsEffect {
-        let Some(setting) = self.visible_settings().get(self.line).copied() else {
-            if !forward {
-                self.pane = SettingsPane::Categories;
-            }
-            return SettingsEffect::None;
-        };
-        self.notice = None;
-        match setting {
-            Setting::StatuslineProvidersRow => {
-                let last = STATUSLINE_PROVIDERS.len().saturating_sub(1);
-                if forward {
-                    self.sub_cursor = (self.sub_cursor + 1).min(last);
-                } else if self.sub_cursor > 0 {
-                    self.sub_cursor -= 1;
-                } else {
-                    self.pane = SettingsPane::Categories;
-                }
-            }
-            Setting::ToolServer(_) | Setting::ToolSkill(_) | Setting::ToolsActionsRow => {
-                let last = if setting == Setting::ToolsActionsRow {
-                    TOOL_BUTTONS - 1
-                } else {
-                    self.tools.providers.len().saturating_sub(1)
-                };
-                if forward {
-                    self.sub_cursor = (self.sub_cursor + 1).min(last);
-                } else if self.sub_cursor > 0 {
-                    self.sub_cursor -= 1;
-                } else {
-                    self.pane = SettingsPane::Categories;
-                }
-            }
-            Setting::PrivacyActionsRow
-            | Setting::BackgroundTimerRow
-            | Setting::BackgroundShellRow => {
-                if forward {
-                    self.sub_cursor = (self.sub_cursor + 1).min(1);
-                } else if self.sub_cursor > 0 {
-                    self.sub_cursor -= 1;
-                } else {
-                    self.pane = SettingsPane::Categories;
-                }
-            }
-            Setting::StatuslineMetricRow(_) => {
-                if forward {
-                    self.sub_cursor = 1;
-                } else if !self.sub_cursor.is_multiple_of(2) {
-                    self.sub_cursor = 0;
-                } else {
-                    self.pane = SettingsPane::Categories;
-                }
-            }
-            _ => {
-                if !forward {
-                    self.pane = SettingsPane::Categories;
-                }
-            }
-        }
-        SettingsEffect::None
+        let count = Tab::ALL.len() + 1;
+        let next = stepped(self.index_cursor(), count, forward);
+        self.set_index_cursor(next);
     }
 
     fn activate_button(&mut self, setting: Setting) -> SettingsEffect {
         self.notice = None;
-        match (setting, self.sub_cursor % 2) {
-            (Setting::AutocompactActionsRow, _) => {
+        match setting {
+            Setting::AutocompactActionsRow => {
                 self.calibration_max_scroll.set(None);
                 self.overlay = SettingsOverlay::CalibrationInline(CalibrationPreviewState {
                     scroll: 0,
@@ -2434,19 +2631,21 @@ impl SettingsState {
                 });
                 SettingsEffect::None
             }
-            (Setting::PrivacyActionsRow, 0) => {
+            Setting::PrivacyViewSent => {
                 self.overlay = SettingsOverlay::PrivacyInfo;
                 SettingsEffect::None
             }
-            (Setting::PrivacyActionsRow, _) => SettingsEffect::OpenTelemetry,
-            (Setting::RoutingOpenRow, _) => SettingsEffect::OpenRouting,
-            (Setting::UpdatesActionsRow, _) => match &self.maintenance.release {
+            Setting::PrivacyViewLedger => SettingsEffect::OpenTelemetry,
+            Setting::RoutingOpenRow => SettingsEffect::OpenRouting,
+            Setting::UpdatesActionsRow => match &self.maintenance.release {
                 ReleaseStatus::Checking => SettingsEffect::None,
                 ReleaseStatus::Available(tag) => {
-                    self.overlay = SettingsOverlay::UpdateConfirm {
+                    self.update_max_scroll.set(None);
+                    self.overlay = SettingsOverlay::UpdateConfirm(UpdateConfirmState {
                         tag: tag.clone(),
+                        scroll: 0,
                         confirm: false,
-                    };
+                    });
                     SettingsEffect::None
                 }
                 ReleaseStatus::Idle | ReleaseStatus::UpToDate | ReleaseStatus::Failed(_) => {
@@ -2454,25 +2653,25 @@ impl SettingsState {
                     SettingsEffect::CheckRelease
                 }
             },
-            (Setting::ProviderUpdatesRow, _) => SettingsEffect::UpdateProviders,
-            (Setting::BackgroundTimerRow, 0) => {
+            Setting::ProviderUpdatesRow => SettingsEffect::UpdateProviders,
+            Setting::BackgroundInstallTimer => {
                 let mins = self.maintenance.selected_timer_minutes();
                 SettingsEffect::ApplySetup(SetupOperation::InstallTimer(mins))
             }
-            (Setting::BackgroundTimerRow, _) => {
+            Setting::BackgroundEnableTimer => {
                 SettingsEffect::ApplySetup(SetupOperation::EnableTimer)
             }
-            (Setting::BackgroundShellRow, 0) => {
+            Setting::BackgroundInstallShell => {
                 SettingsEffect::ApplySetup(SetupOperation::InstallShell)
             }
-            (Setting::BackgroundShellRow, _) => {
+            Setting::BackgroundInstallCompletion => {
                 SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
             }
             _ => SettingsEffect::None,
         }
     }
 
-    /// `Space` / `Enter` toggles checkboxes, activates buttons, or locks a selector for editing.
+    /// `Space` / `Enter` toggles booleans, runs actions, or opens a vertical choice list.
     fn activate_selected(&mut self) -> SettingsEffect {
         let Some(preferences) = &self.preferences else {
             return SettingsEffect::None;
@@ -2482,69 +2681,39 @@ impl SettingsState {
         };
         self.notice = None;
         match setting {
-            Setting::ToolsActionsRow => {
-                return match self.sub_cursor {
-                    0 | 1 => {
-                        let kind = if self.sub_cursor == 0 {
-                            ToolKind::Server
-                        } else {
-                            ToolKind::Skill
-                        };
-                        self.overlay = SettingsOverlay::ToolInput {
-                            kind,
-                            input: TextInput::default(),
-                        };
-                        SettingsEffect::None
-                    }
-                    _ => SettingsEffect::Tool(ToolChange::Sync),
+            Setting::ToolAddServer => {
+                self.overlay = SettingsOverlay::ToolInput {
+                    kind: ToolKind::Server,
+                    input: TextInput::default(),
                 };
+                return SettingsEffect::None;
             }
-            Setting::ToolServer(_) | Setting::ToolSkill(_) => return self.toggle_tool(setting),
+            Setting::ToolAddSkill => {
+                self.overlay = SettingsOverlay::ToolInput {
+                    kind: ToolKind::Skill,
+                    input: TextInput::default(),
+                };
+                return SettingsEffect::None;
+            }
+            Setting::ToolSync => return SettingsEffect::Tool(ToolChange::Sync),
+            Setting::ToolServerCell { .. } | Setting::ToolSkillCell { .. } => {
+                return self.toggle_tool(setting);
+            }
             Setting::AutocompactActionsRow
-            | Setting::PrivacyActionsRow
+            | Setting::PrivacyViewSent
+            | Setting::PrivacyViewLedger
             | Setting::RoutingOpenRow
             | Setting::UpdatesActionsRow
             | Setting::ProviderUpdatesRow
-            | Setting::BackgroundTimerRow
-            | Setting::BackgroundShellRow => {
+            | Setting::BackgroundInstallTimer
+            | Setting::BackgroundEnableTimer
+            | Setting::BackgroundInstallShell
+            | Setting::BackgroundInstallCompletion => {
                 return self.activate_button(setting);
-            }
-            Setting::StatuslineProvidersRow => {
-                let provider = STATUSLINE_PROVIDERS[self.sub_cursor % STATUSLINE_PROVIDERS.len()];
-                let enabled = preferences.statusline.providers.enabled_for(provider);
-                return SettingsEffect::Save(PreferenceChange::StatuslineProvider(
-                    provider, !enabled,
-                ));
-            }
-            Setting::ModelReset => {
-                let key = self.selected_model_key(preferences);
-                return SettingsEffect::Save(PreferenceChange::ModelReset(key));
             }
             _ if setting.is_boolean() => {
                 let choices = self.choices_for(setting, preferences);
                 return cycle_choices(&choices, true);
-            }
-            Setting::StatuslineMetricRow(metric) => {
-                let column = self.sub_cursor % 2;
-                let choices = if column == 0 {
-                    statusline_metric_enabled_choices(metric, preferences)
-                } else {
-                    statusline_metric_style_choices(metric, preferences)
-                };
-                if choices.is_empty() {
-                    return SettingsEffect::None;
-                }
-                let cursor = choices
-                    .iter()
-                    .position(|(.., in_force)| *in_force)
-                    .unwrap_or_default();
-                self.overlay = SettingsOverlay::Locked(LockedSelector {
-                    setting,
-                    column,
-                    choices,
-                    cursor,
-                });
-                return SettingsEffect::None;
             }
             _ => {}
         }
@@ -2556,13 +2725,26 @@ impl SettingsState {
             .iter()
             .position(|(.., in_force)| *in_force)
             .unwrap_or_default();
-        self.overlay = SettingsOverlay::Locked(LockedSelector {
+        self.overlay = SettingsOverlay::ChoiceList(ChoiceListState {
             setting,
-            column: 0,
             choices,
             cursor,
         });
         SettingsEffect::None
+    }
+}
+
+/// Whether `metric` currently resolves to enabled under `now.statusline`.
+const fn metric_effectively_enabled(metric: TelemetryMetric, now: &Preferences) -> bool {
+    let resolved = now.statusline.effective_telemetry_metrics();
+    match metric {
+        TelemetryMetric::Hit => resolved.hit.enabled,
+        TelemetryMetric::Ctx => resolved.ctx.enabled,
+        TelemetryMetric::Tokens => resolved.tokens.enabled,
+        TelemetryMetric::Cost => resolved.cost.enabled,
+        TelemetryMetric::Ttft => resolved.ttft.enabled,
+        TelemetryMetric::Turns => resolved.turns.enabled,
+        TelemetryMetric::CompactWarning => resolved.compact_warning.enabled,
     }
 }
 

@@ -1,4 +1,4 @@
-//! Coats, color depth, and the fallback when color is unwanted or limited.
+//! Coats, color depth, and the monochrome fallback when color is disabled.
 
 use crate::pigment::Pigment;
 use ratatui::style::Color;
@@ -10,14 +10,10 @@ use toly_core::ProviderKind;
 /// Variable that disables color when set to any non-empty value
 /// (<https://no-color.org>).
 const NO_COLOR_VAR: &str = "NO_COLOR";
-/// Variable with which terminals advertise 24-bit color.
-const COLORTERM_VAR: &str = "COLORTERM";
-/// Values of [`COLORTERM_VAR`] that mean 24-bit color.
-const TRUECOLOR_VALUES: [&str; 2] = ["truecolor", "24bit"];
 /// Terminal type variable.
 const TERM_VAR: &str = "TERM";
-/// Suffix of terminfo names for direct (24-bit) color.
-const DIRECT_COLOR_SUFFIX: &str = "-direct";
+/// `TERM` value for dumb terminals without color support.
+const DUMB_TERM: &str = "dumb";
 
 /// Percentage of white mixed into a companion color to light its plates.
 const PLATE_LIGHTENING: u8 = 38;
@@ -52,21 +48,6 @@ const AGY_SHADES: [Rgb; 3] = [
 const COPILOT_SHADES: [Rgb; 2] = [Rgb::new(0xa4, 0x7a, 0xd6), Rgb::new(0xc3, 0xa3, 0xe8)];
 /// Shell colors of `OpenCode` companions.
 const OPENCODE_SHADES: [Rgb; 2] = [Rgb::new(0xb9, 0xc0, 0xc9), Rgb::new(0x8e, 0x97, 0xa3)];
-
-/// Channel levels of the color cube in the 256-color palette.
-const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
-/// Levels per side of the cube.
-const CUBE_SIDE: u8 = 6;
-/// Palette index of the first cube color.
-const CUBE_FIRST_INDEX: u8 = 16;
-/// Palette index of the first gray of the ramp.
-const GRAY_FIRST_INDEX: u8 = 232;
-/// Number of grays in the ramp.
-const GRAY_COUNT: u8 = 24;
-/// Level of the first gray.
-const GRAY_FIRST_LEVEL: u8 = 8;
-/// Distance between two grays.
-const GRAY_LEVEL_STEP: u8 = 10;
 
 /// A 24-bit color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,28 +103,6 @@ impl Rgb {
             channel(self.green, other.green),
             channel(self.blue, other.blue),
         )
-    }
-
-    /// The closest entry of the 256-color palette. The first 16 entries are
-    /// never picked because terminal themes redefine them.
-    #[must_use]
-    pub fn to_ansi256(self) -> u8 {
-        let levels = || (0u8..).zip(CUBE_LEVELS);
-        let cube = levels().flat_map(move |(r, red)| {
-            levels().flat_map(move |(g, green)| {
-                levels().map(move |(b, blue)| {
-                    let index = CUBE_FIRST_INDEX + (r * CUBE_SIDE + g) * CUBE_SIDE + b;
-                    (index, Self::new(red, green, blue))
-                })
-            })
-        });
-        let grays = (0..GRAY_COUNT).map(|step| {
-            let level = GRAY_FIRST_LEVEL + GRAY_LEVEL_STEP * step;
-            (GRAY_FIRST_INDEX + step, Self::new(level, level, level))
-        });
-        cube.chain(grays)
-            .min_by_key(|(_, candidate)| self.distance_squared(*candidate))
-            .map_or(CUBE_FIRST_INDEX, |(index, _)| index)
     }
 }
 
@@ -241,8 +200,6 @@ impl Coat {
 
 /// Spelling of [`ColorMode::TrueColor`].
 const TRUECOLOR_NAME: &str = "truecolor";
-/// Spelling of [`ColorMode::Ansi256`].
-const ANSI256_NAME: &str = "256";
 /// Spelling of [`ColorMode::Monochrome`].
 const MONOCHROME_NAME: &str = "none";
 
@@ -251,37 +208,31 @@ const MONOCHROME_NAME: &str = "none";
 pub enum ColorMode {
     /// 24-bit color.
     TrueColor,
-    /// The nearest entries of the 256-color palette.
-    Ansi256,
     /// No color at all: a silhouette in the terminal foreground with eyes and
     /// grooves left as holes. Coats cannot be told apart.
     Monochrome,
 }
 
 impl ColorMode {
-    /// Chooses from the environment: `NO_COLOR` wins, then an advertised
-    /// 24-bit terminal, otherwise 256 colors.
+    /// Chooses from the environment: `NO_COLOR` or `TERM=dumb` disables color;
+    /// otherwise 24-bit color is used.
     #[must_use]
     pub fn detect(env: impl Fn(&str) -> Option<OsString>) -> Self {
-        let value = |name: &str| env(name).and_then(|value| value.into_string().ok());
-        if env(NO_COLOR_VAR).is_some_and(|value| !value.is_empty()) {
+        let dumb = env(TERM_VAR)
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|term| term.eq_ignore_ascii_case(DUMB_TERM));
+        if env(NO_COLOR_VAR).is_some_and(|value| !value.is_empty()) || dumb {
             Self::Monochrome
-        } else if value(COLORTERM_VAR)
-            .is_some_and(|depth| TRUECOLOR_VALUES.contains(&depth.as_str()))
-            || value(TERM_VAR).is_some_and(|term| term.ends_with(DIRECT_COLOR_SUFFIX))
-        {
-            Self::TrueColor
         } else {
-            Self::Ansi256
+            Self::TrueColor
         }
     }
 
     /// The terminal color for `rgb`; `None` when nothing may be colored.
     #[must_use]
-    pub fn paint(self, rgb: Rgb) -> Option<Color> {
+    pub const fn paint(self, rgb: Rgb) -> Option<Color> {
         match self {
             Self::TrueColor => Some(Color::Rgb(rgb.red, rgb.green, rgb.blue)),
-            Self::Ansi256 => Some(Color::Indexed(rgb.to_ansi256())),
             Self::Monochrome => None,
         }
     }
@@ -289,7 +240,7 @@ impl ColorMode {
 
 /// A color mode name that is not recognized.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown color mode `{0}`: expected {TRUECOLOR_NAME}, {ANSI256_NAME} or {MONOCHROME_NAME}")]
+#[error("unknown color mode `{0}`: expected {TRUECOLOR_NAME} or {MONOCHROME_NAME}")]
 pub struct UnknownColorMode(String);
 
 impl FromStr for ColorMode {
@@ -298,7 +249,6 @@ impl FromStr for ColorMode {
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name {
             TRUECOLOR_NAME => Ok(Self::TrueColor),
-            ANSI256_NAME => Ok(Self::Ansi256),
             MONOCHROME_NAME => Ok(Self::Monochrome),
             other => Err(UnknownColorMode(other.to_owned())),
         }
@@ -308,9 +258,6 @@ impl FromStr for ColorMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::SpriteSize;
-    use crate::cells::SpriteFrame;
-    use crate::pose::Pose;
     use crate::testing::environment;
     use std::collections::HashSet;
 
@@ -320,18 +267,6 @@ mod tests {
     const CARAPACE: [Pigment; 3] = [Pigment::Shell, Pigment::Plate, Pigment::Groove];
     /// Pure red.
     const RED: Rgb = Rgb::new(255, 0, 0);
-    /// Palette index of pure red.
-    const RED_INDEX: u8 = 196;
-
-    fn every_coat() -> Vec<Coat> {
-        let mut coats = vec![Coat::natural()];
-        for provider in ProviderKind::ALL {
-            coats.extend(
-                (0..Coat::shade_count(provider)).map(|shade| Coat::companion(provider, shade)),
-            );
-        }
-        coats
-    }
 
     #[test]
     fn companion_coat_tints_only_the_carapace_like_the_prototype() {
@@ -372,80 +307,13 @@ mod tests {
     }
 
     #[test]
-    fn palette_conversion_picks_the_nearest_cube_or_gray_entry() {
-        for (rgb, index) in [
-            (BLACK, 16),
-            (WHITE, 231),
-            (RED, RED_INDEX),
-            (Rgb::new(95, 135, 175), 67),
-            (Rgb::new(128, 128, 128), 244),
-        ] {
-            assert_eq!(rgb.to_ansi256(), index, "{rgb}");
-        }
-    }
-
-    #[test]
-    fn carapace_stays_legible_in_256_colors() {
-        for coat in every_coat() {
-            let indexes: HashSet<_> = CARAPACE
-                .into_iter()
-                .map(|pigment| coat.color_of(pigment).to_ansi256())
-                .collect();
-            assert_eq!(indexes.len(), CARAPACE.len(), "{coat:?}");
-        }
-    }
-
-    #[test]
-    fn no_two_color_cell_collapses_in_256_colors() {
-        let cells = || {
-            SpriteSize::ALL.into_iter().flat_map(|size| {
-                Pose::all().flat_map(move |pose| SpriteFrame::of(size, pose).rows().flatten())
-            })
-        };
-        for coat in every_coat() {
-            for cell in cells() {
-                let (Some(ink), Some(ground)) = (cell.foreground(), cell.background()) else {
-                    continue;
-                };
-                assert_ne!(
-                    coat.color_of(ink).to_ansi256(),
-                    coat.color_of(ground).to_ansi256(),
-                    "{coat:?} {cell:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn shades_of_a_family_stay_distinct_in_256_colors() {
-        for provider in ProviderKind::ALL {
-            let shells: HashSet<_> = (0..Coat::shade_count(provider))
-                .map(|shade| {
-                    Coat::companion(provider, shade)
-                        .color_of(Pigment::Shell)
-                        .to_ansi256()
-                })
-                .collect();
-            assert_eq!(shells.len(), Coat::shade_count(provider), "{provider}");
-        }
-    }
-
-    #[test]
     fn color_mode_follows_the_environment() {
-        let cases: [(&[(&str, &str)], ColorMode); 7] = [
-            (&[], ColorMode::Ansi256),
-            (&[(TERM_VAR, "xterm-256color")], ColorMode::Ansi256),
-            (&[(TERM_VAR, "xterm-direct")], ColorMode::TrueColor),
-            (&[(COLORTERM_VAR, "truecolor")], ColorMode::TrueColor),
-            (&[(COLORTERM_VAR, "24bit")], ColorMode::TrueColor),
-            (
-                &[(NO_COLOR_VAR, "1"), (COLORTERM_VAR, "truecolor")],
-                ColorMode::Monochrome,
-            ),
-            (
-                &[(NO_COLOR_VAR, ""), (COLORTERM_VAR, "truecolor")],
-                ColorMode::TrueColor,
-            ),
+        let cases: [(&[(&str, &str)], ColorMode); 5] = [
+            (&[], ColorMode::TrueColor),
+            (&[(TERM_VAR, "xterm-256color")], ColorMode::TrueColor),
+            (&[(TERM_VAR, "dumb")], ColorMode::Monochrome),
+            (&[(NO_COLOR_VAR, "1")], ColorMode::Monochrome),
+            (&[(NO_COLOR_VAR, "")], ColorMode::TrueColor),
         ];
         for (variables, expected) in cases {
             assert_eq!(
@@ -459,18 +327,14 @@ mod tests {
     #[test]
     fn color_mode_paints_by_depth_and_parses_its_names() {
         assert_eq!(ColorMode::TrueColor.paint(RED), Some(Color::Rgb(255, 0, 0)));
-        assert_eq!(
-            ColorMode::Ansi256.paint(RED),
-            Some(Color::Indexed(RED_INDEX))
-        );
         assert_eq!(ColorMode::Monochrome.paint(RED), None);
         for (name, mode) in [
             (TRUECOLOR_NAME, ColorMode::TrueColor),
-            (ANSI256_NAME, ColorMode::Ansi256),
             (MONOCHROME_NAME, ColorMode::Monochrome),
         ] {
             assert_eq!(name.parse(), Ok(mode));
         }
+        assert!("256".parse::<ColorMode>().is_err());
         assert!("16".parse::<ColorMode>().is_err());
     }
 }

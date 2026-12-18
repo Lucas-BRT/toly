@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::testing::{rows_drawn, with_single_spaces};
+use crate::tui::testing::{RenderedFrame, Viewport};
 use crate::tui::theme::Theme;
 
 fn id(name: &str) -> AccountId {
@@ -65,19 +65,20 @@ fn press(state: &mut RoutingState, code: KeyCode) -> RoutingEffect {
 
 fn screen(state: &RoutingState) -> String {
     let theme = Theme::default();
-    with_single_spaces(&rows_drawn(|frame| {
+    RenderedFrame::draw_at(120, 40, |frame| {
         RoutingFrame {
             state,
             theme: &theme,
         }
         .render(frame, frame.area());
-    }))
+    })
+    .single_spaced_text()
 }
 
 fn on_first_chain() -> RoutingState {
     let mut state = opened();
-    // Rows: ProjectPolicy(0), ProjectChain(1), GlobalPolicy(2), Preferred(3), Chain(4).
-    for _ in 0..4 {
+    // Rows: ProjectPolicy(0), ProjectChain(1), Preferred(2), AddPreference(3), GlobalPolicy(4), Chain(5).
+    for _ in 0..5 {
         press(&mut state, KeyCode::Down);
     }
     state
@@ -100,46 +101,43 @@ fn saved_chain(name: &str, targets: &[&str], new: bool) -> RoutingEffect {
 }
 
 #[test]
-fn routing_shows_tab_bar_project_global_live_queue_and_inline_chains() {
+fn routing_shows_project_global_live_queue_and_chains() {
     let shown = screen(&opened());
 
     for line in [
-        "1 Home 2 Accounts 3 Sessions 4 Usage [5 Settings] 6 Doctor",
-        "PROJECT (this folder) ~/Projects/demo",
-        "writes .toly.toml: ~/Projects/demo/.toly.toml",
-        "> policy ‹ inherit (most-quota) ›",
-        "chain ‹ coding ›",
-        "GLOBAL (every project · config.toml)",
-        "global policy ‹ most-quota ›",
-        "prefer claude ‹ work ›",
-        "1 ★work 45% ──▶ 2 home 0% ✗",
+        "Project (.toly.toml)",
+        "▸ Project policy ‹ inherit (most-quota) ›",
+        "Default chain ‹ coding ›",
+        "Preferred Claude Code account ‹ work ›",
+        "+ Add preference",
+        "Global (config.toml)",
+        "Global policy ‹ most-quota ›",
+        "Fallback chains",
+        "coding",
+        "all-priority (built-in)",
+        "all-quota (built-in)",
+        "Selection queue",
+        "★ work",
+        "45%",
+        "× home",
+        "0%",
     ] {
         assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
-
-    let on_chains = screen(&on_first_chain());
-    for line in [
-        "FALLBACK CHAINS (global · config.toml)",
-        "> coding: codex ▶ claude:opus [ Edit ]",
-        "all-priority: claude ▶ codex (built-in)",
-        "all-quota: no enabled account (built-in)",
-    ] {
-        assert!(on_chains.contains(line), "no `{line}` in:\n{on_chains}");
-    }
+    assert!(!shown.contains("1 Home"), "no top tab bar:\n{shown}");
 }
 
 #[test]
 fn the_settings_show_each_value_and_where_the_policy_comes_from() {
-    // 1. Inherited from global (no project policy override): names global policy and .toly.toml.
+    // 1. Inherited from global (no project policy override).
     let inherited = screen(&opened());
     for expected in [
-        "PROJECT (this folder) ~/Projects/demo",
-        "writes .toly.toml: ~/Projects/demo/.toly.toml",
-        "> policy ‹ inherit (most-quota) ›",
-        "chain ‹ coding ›",
-        "GLOBAL (every project · config.toml)",
-        "global policy ‹ most-quota ›",
-        "prefer claude ‹ work ›",
+        "Project (.toly.toml)",
+        "▸ Project policy ‹ inherit (most-quota) ›",
+        "Default chain ‹ coding ›",
+        "Global (config.toml)",
+        "Global policy ‹ most-quota ›",
+        "Preferred Claude Code account ‹ work ›",
     ] {
         assert!(
             inherited.contains(expected),
@@ -147,7 +145,7 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
         );
     }
 
-    // 2. Explicit project override with new .toly.toml: distinguishes project vs global policy.
+    // 2. Explicit project override distinguishes project vs global policy.
     let mut overridden = view();
     overridden.file_exists = false;
     overridden.project_policy = Some(SelectionPolicy::Priority);
@@ -156,10 +154,10 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
     state.show(overridden);
     let shown = screen(&state);
     for expected in [
-        "creates .toly.toml: ~/Projects/demo/.toly.toml",
-        "> policy ‹ priority ›",
-        "GLOBAL (every project · config.toml)",
-        "global policy ‹ most-quota ›",
+        "Project (.toly.toml)",
+        "▸ Project policy ‹ priority ›",
+        "Global (config.toml)",
+        "Global policy ‹ most-quota ›",
     ] {
         assert!(shown.contains(expected), "no `{expected}` in:\n{shown}");
     }
@@ -201,39 +199,41 @@ fn lock_to_edit_selector_requires_enter_and_restores_on_esc() {
 #[test]
 fn every_selector_row_saves_and_project_ones_can_be_cleared() {
     let mut state = opened();
-    let mut pick = |rights: usize, lefts: usize| {
-        press(&mut state, KeyCode::Enter);
+    let pick = |state: &mut RoutingState, rights: usize, lefts: usize| {
+        press(state, KeyCode::Enter);
         for _ in 0..lefts {
-            press(&mut state, KeyCode::Left);
+            press(state, KeyCode::Left);
         }
         for _ in 0..rights {
-            press(&mut state, KeyCode::Right);
+            press(state, KeyCode::Right);
         }
-        let effect = press(&mut state, KeyCode::Enter);
-        press(&mut state, KeyCode::Down);
+        let effect = press(state, KeyCode::Enter);
+        press(state, KeyCode::Down);
         effect
     };
 
     assert_eq!(
-        pick(1, 0),
+        pick(&mut state, 1, 0),
         RoutingEffect::Save(RoutingChange::ProjectPolicy(Some(
             SelectionPolicy::MostQuota
         )))
     );
     assert_eq!(
-        pick(0, 1),
+        pick(&mut state, 0, 1),
         RoutingEffect::Save(RoutingChange::ProjectChain(None))
     );
     assert_eq!(
-        pick(2, 0),
-        RoutingEffect::Save(RoutingChange::GlobalPolicy(SelectionPolicy::SoonestReset))
-    );
-    assert_eq!(
-        pick(1, 0),
+        pick(&mut state, 1, 0),
         RoutingEffect::Save(RoutingChange::Preferred(
             ProviderKind::Claude,
             Some(id("home"))
         ))
+    );
+    // Skip AddPreference row to reach GlobalPolicy.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        pick(&mut state, 2, 0),
+        RoutingEffect::Save(RoutingChange::GlobalPolicy(SelectionPolicy::SoonestReset))
     );
 }
 
@@ -250,11 +250,18 @@ fn many_chains_scroll_with_the_selection() {
     let mut state = RoutingState::default();
     state.show(many);
     press(&mut state, KeyCode::End);
-    press(&mut state, KeyCode::Up);
 
-    let shown = screen(&state);
-    assert!(shown.contains("> chain-29: codex [ Edit ]"), "{shown}");
-    assert!(!shown.contains("chain-00:"), "{shown}");
+    let theme = Theme::default();
+    let shown = RenderedFrame::draw_at(80, 24, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    assert!(shown.contains("▸ chain-29"), "{shown}");
+    assert!(!shown.contains("chain-00"), "{shown}");
 }
 
 #[test]
@@ -263,43 +270,40 @@ fn a_long_list_of_accounts_scrolls_while_locked() {
     many.preferences[0].choices = (0..30)
         .map(|number| id(&format!("account-{number:02}")))
         .collect();
-    many.preferences[0].current = None;
+    many.preferences[0].current = Some(id("account-00"));
     let mut state = RoutingState::default();
     state.show(many);
-    // Row 3 = Preferred(0)
+    // Row 2 = Preferred(0)
     for code in [
         KeyCode::Down,
         KeyCode::Down,
-        KeyCode::Down,
         KeyCode::Enter,
+        KeyCode::Up,
         KeyCode::Up,
     ] {
         press(&mut state, code);
     }
 
     let shown = screen(&state);
-    assert!(shown.contains("> account-29"), "{shown}");
+    assert!(shown.contains("▸ account-29"), "{shown}");
     assert!(!shown.contains("account-00"), "{shown}");
 }
 
 #[test]
-fn a_long_path_keeps_its_end_in_view() {
-    let mut long = view();
-    long.file_exists = false;
-    long.file = format!("/{}/demo/.toly.toml", "deep".repeat(30));
-    let mut state = RoutingState::default();
-    state.show(long);
-
+fn chain_editor_hides_title_row_and_starts_with_chain_name() {
+    let mut state = on_first_chain();
+    press(&mut state, KeyCode::Enter);
     let shown = screen(&state);
-    assert!(shown.contains("creates .toly.toml: /"), "{shown}");
-    assert!(shown.contains("…/.toly.toml"), "{shown}");
+    assert!(shown.contains("Chain name coding"), "{shown}");
+    assert!(shown.contains("Fallback order"), "{shown}");
+    assert!(!shown.contains("Edit global chain"), "{shown}");
 }
 
 #[test]
 fn targets_are_moved_removed_and_added_after_the_selected_one() {
     let mut state = on_first_chain();
     press(&mut state, KeyCode::Enter);
-    assert!(screen(&state).contains("> 1 codex"));
+    assert!(screen(&state).contains("▸ 1 codex"));
     type_all(
         &mut state,
         &[KeyCode::Char('J'), KeyCode::Up, KeyCode::Char('a')],
@@ -307,7 +311,7 @@ fn targets_are_moved_removed_and_added_after_the_selected_one() {
     let adding = screen(&state);
     assert!(adding.contains("Add a target"), "{adding}");
     assert!(
-        adding.contains("> claude") && !adding.contains("> codex"),
+        adding.contains("▸ claude") && !adding.contains("▸ codex"),
         "{adding}"
     );
     press(&mut state, KeyCode::Enter);
@@ -336,7 +340,7 @@ fn a_new_chain_takes_a_free_name_and_at_least_one_target() {
     for letter in "q?".chars() {
         press(&mut state, KeyCode::Char(letter));
     }
-    assert!(screen(&state).contains("name [q?_]"));
+    assert!(screen(&state).contains("Chain name: name [q?_]"));
     press(&mut state, KeyCode::Enter);
     assert!(
         state
@@ -451,9 +455,9 @@ fn chain_name_editing_supports_cursor_navigation_and_clear() {
     }
     press(&mut state, KeyCode::Left);
     press(&mut state, KeyCode::Char('x'));
-    assert!(screen(&state).contains("name [ax|b]"));
+    assert!(screen(&state).contains("Chain name: name [ax|b]"));
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL);
-    assert!(screen(&state).contains("name [_]"));
+    assert!(screen(&state).contains("Chain name: name [_]"));
     for ch in "fast".chars() {
         press(&mut state, KeyCode::Char(ch));
     }
@@ -474,7 +478,7 @@ proptest::proptest! {
         keys in proptest::collection::vec(0usize..19, 0..48),
         viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+        use crate::tui::testing::VIEWPORTS;
 
         let mut state = opened();
         let palette = [
@@ -505,6 +509,7 @@ proptest::proptest! {
             let active_overlays = usize::from(state.editor.is_some())
                 + usize::from(state.deletion.is_some())
                 + usize::from(state.locked.is_some())
+                + usize::from(state.adding_preference.is_some())
                 + usize::from(state.help);
             proptest::prop_assert!(active_overlays <= 1, "overlapping overlays: {active_overlays}");
 
@@ -542,12 +547,394 @@ proptest::proptest! {
 
         let theme = Theme::default();
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Routing"], |frame| {
+        let frame = RenderedFrame::draw_at(w, h, |frame| {
             RoutingFrame {
                 state: &state,
                 theme: &theme,
             }
             .render(frame, frame.area());
         });
+        frame.assert_bounds();
+        let text = frame.single_spaced_text();
+        assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
+        assert!(text.contains("Esc") || text.contains("Type"), "{text}");
     }
+}
+
+fn prototype_routing_view() -> RoutingView {
+    let mut rv = view();
+    rv.preferences.push(Preference {
+        provider: ProviderKind::Codex,
+        current: None,
+        choices: vec![id("codex-host")],
+    });
+    rv.queues.push(ProviderQueue {
+        provider: ProviderKind::Codex,
+        entries: vec![
+            QueueEntry {
+                id: id("codex-host"),
+                status: "69%".to_owned(),
+                available: true,
+                preferred: false,
+            },
+            QueueEntry {
+                id: id("copilot-dev"),
+                status: "login needed ✗".to_owned(),
+                available: false,
+                preferred: false,
+            },
+            QueueEntry {
+                id: id("opencode-home"),
+                status: "off ✗".to_owned(),
+                available: false,
+                preferred: false,
+            },
+            QueueEntry {
+                id: id("claude-lab"),
+                status: "unmeasured ✗".to_owned(),
+                available: false,
+                preferred: false,
+            },
+        ],
+    });
+    rv
+}
+
+#[test]
+fn routing_snapshots_match_prototype() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(prototype_routing_view());
+    let theme = Theme::default();
+
+    for (viewport, golden) in [
+        (Viewport::COMPACT, "routing-80x24"),
+        (Viewport::LAPTOP, "routing-120x40"),
+        (Viewport::FULL_SCREEN, "routing-200x55"),
+    ] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            RoutingFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        let text = frame.text();
+        assert!(!text.contains('\u{00b7}'), "no middot:\n{text}");
+        assert!(!text.contains("1 Home"), "no top tab bar:\n{text}");
+        assert!(
+            text.contains("Project (.toly.toml)"),
+            "missing Project (.toly.toml) heading:\n{text}"
+        );
+        assert!(
+            text.contains("Global (config.toml)"),
+            "missing Global (config.toml) heading:\n{text}"
+        );
+        assert!(
+            text.contains("+ Add preference"),
+            "missing + Add preference row:\n{text}"
+        );
+        assert!(
+            !text.contains("Preferred Codex account") && !text.contains("prefer codex"),
+            "unconfigured provider must not be listed directly:\n{text}"
+        );
+        assert!(
+            !text.contains("New global chain"),
+            "no in-body New chain row:\n{text}"
+        );
+        assert!(
+            text.contains("all-priority  (built-in)"),
+            "missing built-in mark:\n{text}"
+        );
+        if viewport != Viewport::COMPACT {
+            assert!(
+                text.contains("Login required") && text.contains("Disabled"),
+                "missing state word when unmeasured:\n{text}"
+            );
+            assert!(
+                text.contains("━━━━"),
+                "missing 10-cell meter for measured queue entry:\n{text}"
+            );
+        }
+        frame.assert_snapshot(golden);
+    }
+
+    // Chain editor snapshot at 120x40.
+    let mut editor_state = state.clone();
+    // Navigate to `coding` chain and open editor.
+    for _ in 0..5 {
+        press(&mut editor_state, KeyCode::Down);
+    }
+    press(&mut editor_state, KeyCode::Enter);
+    let ed_frame = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &editor_state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    assert!(!ed_frame.text().contains('\u{00b7}'), "no middot in editor");
+    ed_frame.assert_snapshot("routing-chain-editor-120x40");
+}
+
+#[test]
+fn add_preference_row_selects_agent_and_account_and_n_opens_chain_editor() {
+    let mut rv = view();
+    rv.preferences.push(Preference {
+        provider: ProviderKind::Codex,
+        current: None,
+        choices: vec![id("codex-host")],
+    });
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(rv);
+
+    // Rows with active Claude preference: ProjectPolicy(0), ProjectChain(1), Preferred(Claude)(2), AddPreference(3), GlobalPolicy(4), Chain(5..).
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let shown = screen(&state);
+    assert!(
+        shown.contains("codex") || shown.contains("Codex"),
+        "expected agent chooser from + Add preference:\n{shown}"
+    );
+    // Pick Codex (either first unpreferred or move to it) and pick codex-host.
+    press(&mut state, KeyCode::Enter);
+    let effect = press(&mut state, KeyCode::Enter);
+    assert!(
+        matches!(
+            effect,
+            RoutingEffect::Save(RoutingChange::Preferred(_, Some(_)))
+        ),
+        "expected saving new provider preference, got {effect:?}"
+    );
+}
+
+#[test]
+fn routing_table_of_sizes_invariants() {
+    use crate::tui::testing::{RenderedFrame, SELECTION_MARKER, Viewport};
+
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(prototype_routing_view());
+    let theme = Theme::default();
+
+    let mut meter_len_120 = 0usize;
+    let mut meter_len_200 = 0usize;
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            RoutingFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_footer_at(h - 1, &["Enter Change", "Esc Back", "? Help"]);
+        let text = frame.text();
+        assert!(text.contains("Project (.toly.toml)"), "{w}x{h}:\n{text}");
+        if w >= 100 {
+            assert!(text.contains("Selection queue"), "{w}x{h}:\n{text}");
+            assert!(text.contains("Login required"), "{w}x{h}:\n{text}");
+        }
+        if w >= 120 {
+            let rows = frame.rows();
+            let heading_row = rows
+                .iter()
+                .find(|r| r.contains("Selection queue"))
+                .expect("selection queue heading");
+            let entry_row = rows
+                .iter()
+                .find(|r| r.contains("★ work"))
+                .expect("work entry row");
+            let heading_right = heading_row.trim_end().chars().count();
+            let entry_right = entry_row.trim_end().chars().count();
+            assert!(
+                heading_right.abs_diff(entry_right) <= 2,
+                "selection queue right edge mismatch at {w}x{h}: heading={heading_right} entry={entry_right}\n{heading_row}\n{entry_row}"
+            );
+            let blocks = entry_row
+                .chars()
+                .filter(|c| matches!(c, '━' | '╸' | '─'))
+                .count();
+            if w == 120 {
+                meter_len_120 = blocks;
+            } else if w == 200 {
+                meter_len_200 = blocks;
+            }
+        }
+    }
+    assert!(
+        meter_len_200 > meter_len_120,
+        "expected queue meter to grow from 120 ({meter_len_120}) to 200 ({meter_len_200})"
+    );
+}
+
+#[test]
+fn project_and_global_targets_are_distinct() {
+    let mut state = opened();
+    let theme = Theme::default();
+    let wide = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    wide.assert_bounds();
+    let text = wide.text();
+    assert!(text.contains("Project (.toly.toml)"), "{text}");
+    assert!(text.contains("Global (config.toml)"), "{text}");
+    wide.assert_snapshot("routing-scope");
+
+    // Locking a project setting warns that rewriting .toly.toml drops comments and offers Save project.
+    press(&mut state, KeyCode::Enter);
+    let locked_project = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    assert!(locked_project.contains("Save project"), "{locked_project}");
+    assert!(
+        locked_project.contains(".toly.toml") && locked_project.contains("comments"),
+        "expected .toly.toml comment warning:\n{locked_project}"
+    );
+    press(&mut state, KeyCode::Esc);
+
+    // Global policy shows Save global instead of Save project.
+    while !matches!(
+        state
+            .view
+            .as_ref()
+            .and_then(|v| v.rows().get(state.cursor).copied()),
+        Some(RoutingRow::GlobalPolicy)
+    ) {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let locked_global = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    assert!(locked_global.contains("Save global"), "{locked_global}");
+}
+
+#[test]
+fn queue_explains_skipped_account() {
+    let mut rv = prototype_routing_view();
+    rv.queues[0].entries.push(QueueEntry {
+        id: id("claude-cool"),
+        status: "cooldown 1h30m ✗".to_owned(),
+        available: false,
+        preferred: false,
+    });
+    let mut state = RoutingState::default();
+    state.open();
+    state.show(rv);
+
+    let theme = Theme::default();
+    let text = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    })
+    .single_spaced_text();
+    for expected in [
+        "Login required",
+        "Disabled",
+        "Never checked",
+        "Cooldown 1h30m",
+        "home",
+        "0%",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}`:\n{text}");
+    }
+}
+
+#[test]
+fn discard_restores_chain_order() {
+    let mut state = on_first_chain();
+    press(&mut state, KeyCode::Enter);
+    let theme = Theme::default();
+    let initial = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        RoutingFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    });
+    initial.assert_bounds();
+    initial.assert_snapshot("routing-chain");
+
+    // Reorder in draft (`1 codex`, `2 claude:opus` -> `1 claude:opus`, `2 codex`).
+    press(&mut state, KeyCode::Char('J'));
+    assert!(
+        screen(&state).contains("1 claude:opus"),
+        "{}",
+        screen(&state)
+    );
+
+    // A failed save surfaces notice without discarding the draft.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        saved_chain("coding", &["claude:opus", "codex"], false)
+    );
+    state.set_notice("disk full");
+    assert!(state.editor.is_some());
+    assert!(screen(&state).contains("disk full"));
+
+    // Discarding with Esc drops the draft and re-opening restores saved order.
+    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::None);
+    assert!(state.editor.is_none());
+    press(&mut state, KeyCode::Enter);
+    assert!(screen(&state).contains("▸ 1 codex"), "{}", screen(&state));
+}
+
+#[test]
+fn builtins_cannot_be_deleted() {
+    let mut state = on_first_chain();
+    press(&mut state, KeyCode::Down);
+    assert_eq!(press(&mut state, KeyCode::Char('x')), RoutingEffect::None);
+    assert!(state.deletion.is_none());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("built-in"))
+    );
+}
+
+#[test]
+fn chain_delete_starts_on_cancel() {
+    let mut state = on_first_chain();
+    assert_eq!(press(&mut state, KeyCode::Char('x')), RoutingEffect::None);
+    assert!(state.deletion.is_some());
+    let prompt = screen(&state);
+    assert!(prompt.contains("▸ Cancel"), "{prompt}");
+    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
+    assert!(state.deletion.is_none());
 }

@@ -1,0 +1,24 @@
+
+  ▸ Theme                  ‹ auto ›
+
+    Animations             ‹ auto ›
+
+    Mascot                 ‹ drawn ›
+
+    Mouse                  ○ off
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Change  Esc Back  / Menu  ? Help                ~/Projects/toly (main)

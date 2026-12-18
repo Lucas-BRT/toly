@@ -1,0 +1,24 @@
+
+  ▸ warn  mcp              settings differ
+
+    ▸ ✓ 2 checks passed
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Read finding  r Recheck  Esc Back  / Menu  ? Help

@@ -1,0 +1,40 @@
+
+
+  Claude Code on claude-work
+
+  ▸ Run Claude Code
+
+    Continue last on claude-work
+    Run with options
+
+
+
+
+
+  Accounts  ─────────────────────────────────────────────────────────────────    Recent sessions  ───────────    All ›
+
+    Account          Agent       State            Window      Quota left
+                                                                                   No recent sessions in demo
+    claude-work      Claude Code ○ Never checked  —           Unknown
+
+
+    codex-home       Codex       ○ Never checked  —           Unknown
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Run  o Options  c Continue  r Probe  / Menu  ? Help                                     ~/Projects/toly (main)

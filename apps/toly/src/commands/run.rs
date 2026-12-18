@@ -14,24 +14,52 @@ use toly_core::{
     SessionId,
 };
 
-/// How to pick the account: explicit id, fallback chain, or provider routing.
+/// Maximum characters echoed from an invalid target name in recovery errors.
+const MAX_TARGET_DISPLAY_CHARS: usize = 64;
+
+fn safe_target_name(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in raw.chars() {
+        if count >= MAX_TARGET_DISPLAY_CHARS {
+            truncated = true;
+            break;
+        }
+        if ch.is_control() {
+            for escaped in ch.escape_default() {
+                out.push(escaped);
+                count += 1;
+            }
+        } else {
+            out.push(ch);
+            count += 1;
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+/// How to pick the Account: explicit id, fallback chain, or Agent routing.
 #[derive(Debug, Args)]
 pub struct Target {
-    /// Provider (`agy`, `claude`, `codex`, `copilot`, `opencode`) or account id.
-    /// Optional when `--account` or `--chain` (or `.toly.toml` `fallback_chain`) is used.
+    /// Agent (`agy`, `claude`, `codex`, `copilot`, `opencode`) or Account id.
+    /// Optional when `--account` or `--chain` (or `.toly.toml` `fallback_chain`) is set.
     #[arg(
         value_name = "PROVIDER|ACCOUNT",
         add = ArgValueCandidates::new(run_target_candidates)
     )]
     provider_or_account: Option<String>,
-    /// Account id for the selected provider (shorthand for `--account <id>`).
+    /// Account id for the selected Agent (shorthand for `--account <id>`).
     #[arg(
         value_name = "ACCOUNT",
         conflicts_with = "account",
         add = ArgValueCandidates::new(run_account_candidates)
     )]
     account_arg: Option<AccountId>,
-    /// Force a specific account id instead of routing automatically.
+    /// Force a specific Account id instead of routing automatically.
     #[arg(long, add = ArgValueCandidates::new(run_account_candidates))]
     account: Option<AccountId>,
     /// Use a named cross-provider fallback chain from `config.toml`.
@@ -40,7 +68,7 @@ pub struct Target {
     /// Model bucket to check cooldowns against (defaults to `default`).
     #[arg(long, add = ArgValueCandidates::new(model_candidates))]
     model: Option<ModelBucket>,
-    /// Override the configured account selection policy.
+    /// Override the configured Account selection Policy.
     #[arg(long)]
     policy: Option<SelectionPolicy>,
 }
@@ -53,34 +81,35 @@ impl Target {
         if let Ok(provider) = raw.parse::<ProviderKind>() {
             return Ok((Some(provider), self.account.or(self.account_arg)));
         }
+        let safe = safe_target_name(&raw);
         if let Some(extra) = self.account_arg {
             bail!(
-                "'{raw}' is not a provider; unexpected extra argument '{extra}' (pass CLI arguments after `--`)"
+                "'{safe}' is not an Agent; unexpected extra argument '{extra}' (pass Agent arguments after `--`)"
             );
         }
         if self.account.is_some() {
-            bail!("'{raw}' is not a provider; pass a provider name or omit it with `--account`");
+            bail!("'{safe}' is not an Agent; pass an Agent name or omit it with `--account`");
         }
-        let account_id: AccountId = raw
-            .parse()
-            .map_err(|_| anyhow::anyhow!("unknown provider or account '{raw}'"))?;
+        let Ok(account_id) = raw.parse::<AccountId>() else {
+            bail!("unknown target '{safe}'; run `toly ls` to list accounts or `toly run --help`");
+        };
         if app.config.find_account(&account_id).is_none() {
-            bail!("unknown provider or account '{raw}'");
+            bail!("unknown target '{safe}'; run `toly ls` to list accounts or `toly run --help`");
         }
         Ok((None, Some(account_id)))
     }
 }
 
-/// Select the best account for a provider (or chain) and invoke its CLI. A rate limit ends the run and saves a cooldown for the next one.
+/// Choose an available Account and start your coding Agent. Rate limits save a cooldown.
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools, clippy::option_option)]
 pub struct Run {
     #[command(flatten)]
     target: Target,
-    /// Print the chosen account and isolated environment without spawning the CLI.
+    /// Print the chosen Account and isolated environment without launching the Agent.
     #[arg(long = "dry-run")]
     dry: bool,
-    /// Refresh usage before launch and select only an account with measured quota remaining.
+    /// Probe quota before launch and pick only an Account with measured quota remaining.
     #[arg(long, conflicts_with_all = ["account", "account_arg"])]
     require_quota: bool,
     /// Accepted and ignored: toly no longer moves a run to another account. Shell wrappers
@@ -150,7 +179,9 @@ impl Execute for Run {
         }
         if request.resume == Some(ResumeMode::Picker) {
             if request.dry_run || !std::io::stdout().is_terminal() {
-                bail!("`--resume` without a session id requires an interactive terminal");
+                bail!(
+                    "`--resume` without a session ID requires an interactive terminal; run `toly resume --list` and then pass `--resume <SESSION_ID>`"
+                );
             }
             let cwd = std::env::current_dir().context("failed to resolve current directory")?;
             return super::dash::open_sessions(
@@ -170,7 +201,7 @@ impl Execute for Run {
     }
 }
 
-/// Show which account would be used right now, with its executable and isolated environment.
+/// Preview which Account would be picked, with its executable and isolated environment.
 #[derive(Debug, Args)]
 pub struct Where {
     #[command(flatten)]

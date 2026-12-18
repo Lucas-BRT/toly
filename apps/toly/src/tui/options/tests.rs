@@ -5,6 +5,7 @@ use crate::cli::Cli;
 use crate::commands::Command;
 use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
 use crate::tui::snapshots::assert_snapshot;
+use crate::tui::testing::{RenderedFrame, Viewport};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, Utc};
@@ -333,7 +334,6 @@ fn footer_enter_hints_match_each_focused_field() {
         (Field::Arguments, "next"),
         (Field::RequireQuota, "toggle"),
         (Field::Launch, "launch"),
-        (Field::Cancel, "cancel"),
     ];
     for (field, want) in expected {
         state.focus = field;
@@ -353,10 +353,14 @@ fn presentation_clarifies_quota_group_cached_choice_and_policy() {
     let mut state = fixture.open();
     fixture.choose(&mut state, Field::Policy, 1);
     let drawn = draw_options(&state, &Ok(plan()));
-    for expected in ["WILL RUN", "WHY", "most-quota", "COMMAND"] {
+    assert!(drawn.contains("most-quota"), "{drawn}");
+    assert!(!drawn.contains("WILL RUN"), "{drawn}");
+    fixture.press(&mut state, KeyCode::Char('w'));
+    let explained = draw_options(&state, &Ok(plan()));
+    for expected in ["WILL RUN", "WHY", "COMMAND"] {
         assert!(
-            drawn.contains(expected),
-            "missing `{expected}` in:\n{drawn}"
+            explained.contains(expected),
+            "missing `{expected}` in:\n{explained}"
         );
     }
 }
@@ -431,7 +435,7 @@ fn enter_launches_only_from_its_button() {
         }
     }
     assert!(effects.iter().all(|effect| *effect == OptionsEffect::None));
-    for expected in [OptionsEffect::Launch, OptionsEffect::Back] {
+    for expected in [OptionsEffect::Launch, OptionsEffect::Launch] {
         assert_eq!(fixture.press(&mut state, KeyCode::Enter), expected);
         fixture.press(&mut state, KeyCode::Right);
     }
@@ -496,7 +500,7 @@ fn draw_options(state: &OptionsState, plan: &Result<RunPlan, String>) -> String 
             data: fixture.data(),
             theme,
             plan,
-            default_policy: "most-quota (project)",
+            default_policy: "most-quota",
             now: now(),
         }
         .render(frame);
@@ -567,13 +571,13 @@ proptest::proptest! {
         let theme = Theme::default();
         let plan = Ok(plan());
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &["Run options"], |frame| {
+        assert_frame_invariants(w, h, &[" on "], |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),
                 theme: &theme,
                 plan: &plan,
-                default_policy: "most-quota (project)",
+                default_policy: "most-quota",
                 now: now(),
             }
             .render(frame);
@@ -586,8 +590,51 @@ fn the_options_show_who_would_run_and_the_same_command() {
     let fixture = Fixture::new();
     let mut state = fixture.open();
     fixture.type_arguments(&mut state, "--resume");
+    fixture.press(&mut state, KeyCode::Char('w'));
 
     assert_snapshot("run-options", &draw_options(&state, &Ok(plan())));
+}
+
+#[test]
+fn run_options_match_the_prototype_at_each_tier() {
+    let fixture = Fixture::new();
+    let state = fixture.open();
+    for (viewport, name) in [
+        (Viewport::COMPACT, "run-options-80x24"),
+        (Viewport::LAPTOP, "run-options-120x40"),
+        (Viewport::FULL_SCREEN, "run-options-200x55"),
+    ] {
+        let theme = Theme::default();
+        let plan = Ok(plan());
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            OptionsFrame {
+                state: &state,
+                data: fixture.data(),
+                theme: &theme,
+                plan: &plan,
+                default_policy: "most-quota",
+                now: now(),
+            }
+            .render(frame);
+        });
+        assert_snapshot(name, &frame.text());
+        let text = frame.single_spaced_text();
+        assert!(text.contains(" on "), "{text}");
+        assert!(!text.contains("Cancel"), "{text}");
+        assert!(!text.contains("Why and command"), "{text}");
+    }
+}
+
+#[test]
+fn w_reveals_the_run_explanation_without_adding_a_footer_hint() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(state.show_why);
+    let text = draw_options(&state, &Ok(plan()));
+    assert!(text.contains("COMMAND"), "{text}");
+    assert!(!text.contains("Why and command"), "{text}");
+    assert!(!text.contains(" w "), "{text}");
 }
 
 #[test]
@@ -630,6 +677,7 @@ fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
     fixture.statuses[0].last_probe_error = Some(ProbeFailure::authentication("login expired"));
     let mut state = fixture.open();
     let raw = "claude-work (claude:default): login required (toly login claude-work); inspect with `toly ls claude`".to_owned();
+    fixture.press(&mut state, KeyCode::Char('w'));
     let drawn = draw_options(&state, &Err(raw));
     assert!(drawn.contains("! claude-work needs login"), "{drawn}");
     assert!(drawn.contains("Fix: l log in"), "{drawn}");
@@ -637,5 +685,191 @@ fn plain_login_error_replaces_raw_cli_error_and_l_triggers_login() {
     assert_eq!(
         fixture.press(&mut state, KeyCode::Char('l')),
         OptionsEffect::Login("claude-work".parse().expect("id"))
+    );
+}
+
+#[test]
+fn options_table_of_sizes_invariants() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    let theme = Theme::default();
+    let plan = Ok(plan());
+
+    for show_why in [false, true] {
+        if show_why && !state.show_why {
+            fixture.press(&mut state, KeyCode::Char('w'));
+        }
+        for (w, h) in [
+            (80u16, 24u16),
+            (100, 30),
+            (120, 40),
+            (140, 45),
+            (200, 55),
+            (235, 55),
+            (300, 60),
+        ] {
+            let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+                OptionsFrame {
+                    state: &state,
+                    data: fixture.data(),
+                    theme: &theme,
+                    plan: &plan,
+                    default_policy: "most-quota",
+                    now: now(),
+                }
+                .render(frame);
+            });
+            frame.assert_bounds();
+            frame.assert_footer_at(h - 2, &["↑↓ move", "? help", "esc back"]);
+            let text = frame.single_spaced_text();
+            assert!(text.contains("Claude Code on claude-work"), "{w}x{h}");
+            if show_why {
+                assert!(text.contains("COMMAND"), "{w}x{h}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_edit_then_ctrl_g_launches() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    // Space does not lock selectors (Space only on checkbox).
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(!state.is_locked(Field::Agent));
+
+    // Ctrl+G is disabled while editing a locked selector.
+    fixture.press(&mut state, KeyCode::Enter);
+    assert!(state.is_locked(Field::Agent));
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::None
+    );
+    fixture.press(&mut state, KeyCode::Esc);
+
+    // One settled edit on Policy, then Ctrl+G launches immediately without moving to Run.
+    fixture.choose(&mut state, Field::Policy, 1);
+    assert_ne!(state.focus, Field::Launch);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::Launch
+    );
+
+    // Ctrl+G is disabled while editing Arguments.
+    fixture.choose(&mut state, Field::Arguments, 0);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::None
+    );
+}
+
+#[test]
+fn escape_restores_choice() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+
+    fixture.choose(&mut state, Field::Policy, 0);
+    let original_policy = state.policy;
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(state.is_locked(Field::Policy));
+    fixture.press(&mut state, KeyCode::Down);
+    assert_ne!(state.policy, original_policy);
+    assert_eq!(fixture.press(&mut state, KeyCode::Esc), OptionsEffect::None);
+    assert!(!state.is_locked(Field::Policy));
+    assert_eq!(state.policy, original_policy);
+}
+
+#[test]
+fn args_capture_global_characters() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Arguments, 0);
+    assert!(state.captures_digits());
+
+    for ch in ['q', '?', '/', '1', 'w', 'l', 'j', 'k', ' '] {
+        assert_eq!(
+            fixture.press(&mut state, KeyCode::Char(ch)),
+            OptionsEffect::None,
+            "character `{ch}` should be captured literally"
+        );
+    }
+    assert!(!state.help);
+    assert!(!state.show_why);
+    assert_eq!(state.arguments(), "q?/1wljk ");
+}
+
+#[test]
+fn require_quota_unmeasured_requests_preflight() {
+    let mut fixture = Fixture::new();
+    fixture.statuses.clear();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::RequireQuota, 1);
+    assert!(state.require_quota);
+    let req = state.request().expect("valid request");
+    assert!(req.require_quota);
+    assert_eq!(req.account, None);
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    let drawn = draw_options(
+        &state,
+        &Err("no measured quota for claude; probe first".to_owned()),
+    );
+    assert!(drawn.contains("Will probe live quota first"), "{drawn}");
+    assert!(drawn.contains("--require-quota"), "{drawn}");
+}
+
+#[test]
+fn forced_account_explains_disabled_checkbox() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Target, 1);
+    fixture.choose(&mut state, Field::RequireQuota, 0);
+
+    // Space and Enter do not toggle RequireQuota on a forced account.
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char(' ')),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Enter),
+        OptionsEffect::None
+    );
+    assert!(!state.require_quota);
+    assert!(!state.request().expect("request").require_quota);
+
+    let drawn = draw_options(&state, &Ok(plan()));
+    assert!(
+        drawn.contains("not available for a named account"),
+        "{drawn}"
+    );
+}
+
+#[test]
+fn read_why_preserves_draft() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Policy, 1);
+    fixture.type_arguments(&mut state, "--verbose");
+    fixture.choose(&mut state, Field::RequireQuota, 1);
+    let draft_before = state.request().expect("draft");
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(state.show_why);
+    assert_snapshot("options-why", &draw_options(&state, &Ok(plan())));
+    assert_eq!(state.request().expect("draft while why open"), draft_before);
+
+    fixture.press(&mut state, KeyCode::Char('w'));
+    assert!(!state.show_why);
+    assert_eq!(
+        state.request().expect("draft after why closed"),
+        draft_before
     );
 }

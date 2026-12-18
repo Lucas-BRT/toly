@@ -1,0 +1,40 @@
+
+  ▸ error config           config.toml could not be parsed                config  ────────────────────────────────────
+                                                                          Checked updated 0s ago
+    warn  mcp              settings differ across profiles                error config
+
+    ▸ ✓ 2 checks passed                                                   config.toml could not be parsed
+
+                                                                          Fix syntax in config.toml.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Read finding  Tab Section  r Recheck  Esc Back  / Menu  ? Help                          ~/Projects/toly (main)

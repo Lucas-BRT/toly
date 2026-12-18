@@ -15,6 +15,7 @@ use toly_providers::{
     AdapterRegistry, AuthFlow, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
     MigrationMode, ProfileEnvironment,
 };
+use toly_store::{AppConfig, XdgPaths};
 
 /// What to import, and how.
 #[derive(Debug, Clone)]
@@ -100,13 +101,13 @@ pub(crate) struct Imported {
     pub(crate) needs_login: bool,
 }
 
-fn discover(app: &App) -> Vec<DiscoveredAgent> {
-    HostDiscovery.discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref())
+fn discover(paths: &XdgPaths) -> Vec<DiscoveredAgent> {
+    HostDiscovery.discover_all(&paths.home_dir, env::var_os("PATH").as_deref())
 }
 
-/// The installed CLIs, without changing anything.
-pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
-    discover(app)
+/// Discovers installed CLIs and saved logins from cloned config and path snapshots.
+pub(crate) fn candidates_for(config: &AppConfig, paths: &XdgPaths) -> Vec<ImportCandidate> {
+    discover(paths)
         .into_iter()
         .map(|agent| {
             let adapter = AdapterRegistry.adapter_for(agent.provider);
@@ -115,7 +116,7 @@ pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
                 agent.provider,
                 AccountLabel::default(),
             );
-            let source = match app.config.find_account(&account.id) {
+            let source = match config.find_account(&account.id) {
                 Some(owner) if owner.provider == agent.provider => ImportSource::Registered,
                 Some(owner) => ImportSource::NameTaken(owner.provider),
                 None if adapter
@@ -131,7 +132,7 @@ pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
                 }
                 None => ImportSource::Nothing,
             };
-            let profile = adapter.build_environment(&account, &app.paths.profiles_dir);
+            let profile = adapter.build_environment(&account, &paths.profiles_dir);
             ImportCandidate {
                 provider: agent.provider,
                 id: account.id,
@@ -237,7 +238,7 @@ impl ImportRequest {
     }
 
     fn run_with(&self, app: &mut App, out: &mut dyn Write) -> Result<Vec<Imported>> {
-        let discovered: Vec<_> = discover(app)
+        let discovered: Vec<_> = discover(&app.paths)
             .into_iter()
             .filter(|agent| self.include.is_empty() || self.include.contains(&agent.provider))
             .filter(|agent| !self.exclude.contains(&agent.provider))

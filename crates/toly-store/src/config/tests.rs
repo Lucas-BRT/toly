@@ -352,6 +352,54 @@ enabled = true
 }
 
 #[test]
+fn legacy_ascii_statusline_styles_load_as_blocks_and_cli_parse_rejects_ascii() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("config.toml");
+    let legacy_toml = r#"
+[statusline]
+enabled = true
+style = "ascii"
+telemetry_style = "ascii"
+
+[statusline.telemetry_metrics.hit]
+style = "ascii"
+"#;
+    std::fs::write(&path, legacy_toml).expect("write legacy config");
+
+    let loaded = AppConfig::load(&path).expect("legacy ascii config must load");
+    let effective = loaded.effective_statusline();
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
+    assert_eq!(effective.telemetry_style, StatuslineTelemetryStyle::Blocks);
+    assert_eq!(
+        effective.telemetry_metrics.hit.style,
+        StatuslineTelemetryStyle::Blocks
+    );
+
+    let reserialized = toml::to_string_pretty(&loaded).expect("serialize");
+    assert!(!reserialized.contains("ascii"), "{reserialized}");
+    assert!(
+        reserialized.contains("style = \"blocks\""),
+        "{reserialized}"
+    );
+
+    let style_err = "ascii"
+        .parse::<StatuslineStyle>()
+        .expect_err("FromStr must reject ascii");
+    assert_eq!(
+        style_err,
+        "invalid statusline style 'ascii'; expected percent, blocks or compact"
+    );
+
+    let tel_err = "ascii"
+        .parse::<StatuslineTelemetryStyle>()
+        .expect_err("FromStr must reject ascii");
+    assert_eq!(
+        tel_err,
+        "invalid statusline telemetry style 'ascii'; expected inherit, percent, blocks or compact"
+    );
+}
+
+#[test]
 fn resolve_model_profile_with_observed_respects_manual_overrides() {
     use crate::ObservedModelStats;
     use toly_core::{ModelProfileOverride, TokenUsage};

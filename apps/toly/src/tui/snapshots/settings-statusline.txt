@@ -1,0 +1,40 @@
+
+  ▸ Show status line     ● on                     Status line preview  ───────────────────────────────────────────────
+
+    Show for agy         ● on                     claude  87% left
+
+    Show for claude      ● on                     Profile: claude-work  Scope: config.toml
+
+    Show for codex       ● on                     Shows account and quota in launched sessions; records quota without
+                                                  extra polling.
+    Show for copilot     ● on
+
+    Show for opencode    ● on
+
+    Count                ‹ left ›
+
+    Format               ‹ percent ›
+
+    Show reset time      ○ off
+
+    Color                ‹ mascot ›
+
+    Show summary         ○ off
+
+    Detail               ‹ compact ›
+
+    Summary format       ‹ default ›
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Change  Esc Back  / Menu  ? Help                                                        ~/Projects/toly (main)
