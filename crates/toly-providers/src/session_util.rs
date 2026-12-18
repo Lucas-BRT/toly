@@ -8,19 +8,35 @@ use std::path::Path;
 /// Maximum characters kept in a normalized session title.
 const MAX_TITLE_CHARS: usize = 80;
 
-/// Strips leading `<local-command-caveat>...</local-command-caveat>` wrappers injected by CLIs.
+/// Internal XML wrapper tags injected by CLIs around non-prompt command metadata.
+const INTERNAL_WRAPPER_TAGS: &[&str] = &[
+    "local-command-caveat",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+];
+
+/// Strips leading internal CLI XML wrapper blocks (e.g. `<local-command-caveat>...</local-command-caveat>`).
 fn strip_caveat_tags(mut text: &str) -> &str {
-    const OPEN: &str = "<local-command-caveat>";
-    const CLOSE: &str = "</local-command-caveat>";
     loop {
         let trimmed = text.trim_start();
-        let Some(rest) = trimmed.strip_prefix(OPEN) else {
+        let mut stripped = false;
+        for tag in INTERNAL_WRAPPER_TAGS {
+            let open = format!("<{tag}>");
+            if let Some(rest) = trimmed.strip_prefix(&open) {
+                let close = format!("</{tag}>");
+                if let Some(end) = rest.find(&close) {
+                    text = &rest[end + close.len()..];
+                    stripped = true;
+                    break;
+                }
+                return "";
+            }
+        }
+        if !stripped {
             return trimmed;
-        };
-        if let Some(end) = rest.find(CLOSE) {
-            text = &rest[end + CLOSE.len()..];
-        } else {
-            return "";
         }
     }
 }
@@ -114,6 +130,19 @@ mod tests {
         assert_eq!(
             clean_title("Normal prompt").as_deref(),
             Some("Normal prompt")
+        );
+        assert_eq!(
+            clean_title(
+                "<local-command-caveat>caveat</local-command-caveat> <command-name>/model</command-name> <command-message>model</command-message> <command-args>opus</command-args>"
+            ),
+            None
+        );
+        assert_eq!(
+            clean_title(
+                "<command-name>/clear</command-name><command-message>clear</command-message> Real prompt"
+            )
+            .as_deref(),
+            Some("Real prompt")
         );
     }
 }
