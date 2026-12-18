@@ -122,6 +122,51 @@ impl World {
     fn interrupt(&self, interface: &mut Interface) -> Step {
         self.send(interface, KeyCode::Char('c'), KeyModifiers::CONTROL)
     }
+
+    fn render(&self, interface: &Interface, width: u16, height: u16) -> String {
+        let data = AccountsData {
+            accounts: &self.accounts,
+            statuses: &self.state.statuses,
+            now: Utc::now(),
+        };
+        let model = HomeModel::new(HomeData {
+            accounts: data.accounts,
+            statuses: data.statuses,
+            routes: &self.routes,
+            probed: None,
+            update: None,
+            now: data.now,
+        });
+        let shown = Shown {
+            surroundings: &self.surroundings,
+            routes: &self.routes,
+            preview: Some(&self.preview),
+            model: &model,
+            data,
+            probed: None,
+            profile: &|_| String::new(),
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("terminal");
+        interface
+            .draw(&mut terminal, shown, Duration::ZERO)
+            .expect("draw");
+        let lines: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(width))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        format!("{}\n", lines.join("\n"))
+    }
 }
 
 fn on(screen: Screen) -> Interface {
@@ -771,4 +816,109 @@ fn one_key_has_one_effect() {
     assert_eq!(interface.screen, Screen::Accounts);
     assert_eq!(world.press(&mut interface, KeyCode::Esc), Step::Stay);
     assert_eq!(interface.screen, Screen::Home);
+}
+
+#[test]
+fn menu_cancel_restores_original_account() {
+    let world = World::runnable();
+    let mut interface = on(Screen::Accounts);
+    interface
+        .accounts
+        .open(Some("codex-home".parse().expect("id")));
+    world.press(&mut interface, KeyCode::Char('/'));
+    assert_eq!(
+        interface.screen,
+        Screen::Accounts,
+        "Menu must be a layer over Accounts"
+    );
+    world.press(&mut interface, KeyCode::Esc);
+    assert_eq!(interface.screen, Screen::Accounts);
+    let data = AccountsData {
+        accounts: &world.accounts,
+        statuses: &world.state.statuses,
+        now: Utc::now(),
+    };
+    assert_eq!(
+        accounts::selected_subject(&interface, data),
+        Some(SubjectId::Account("codex-home".parse().expect("id")))
+    );
+}
+
+#[test]
+fn slash_in_text_and_session_filter_is_literal() {
+    let world = World::new();
+    let mut interface = on(Screen::Sessions);
+    world.press(&mut interface, KeyCode::Char('f'));
+    assert!(interface.sessions.is_searching());
+    world.press(&mut interface, KeyCode::Char('/'));
+    assert!(interface.sessions.is_searching());
+    assert!(interface.menu_origin.is_none());
+    world.press(&mut interface, KeyCode::Esc);
+    world.press(&mut interface, KeyCode::Char('/'));
+    assert_eq!(
+        interface.screen,
+        Screen::Sessions,
+        "Menu must preserve the active screen"
+    );
+}
+
+#[test]
+fn help_and_footer_only_advertise_active_keys() {
+    let world = World::runnable();
+    for (digit, screen, local) in [
+        ('1', Screen::Home, "Run"),
+        ('2', Screen::Accounts, "Filters"),
+        ('3', Screen::Sessions, "All folders"),
+        ('4', Screen::Telemetry, "Period/group"),
+        ('5', Screen::Settings, "Menu"),
+        ('6', Screen::Doctor, "Recheck"),
+    ] {
+        let mut interface = on(Screen::Home);
+        world.press(&mut interface, KeyCode::Char(digit));
+        assert_eq!(interface.screen, screen);
+        let browse = world.render(&interface, 120, 40);
+        let footer = browse.lines().last().expect("footer");
+        assert!(
+            footer.to_ascii_lowercase().contains("help"),
+            "{screen:?}: {footer}"
+        );
+        world.press(&mut interface, KeyCode::Char('?'));
+        assert_eq!(interface.screen, screen);
+        assert_eq!(interface.capture_mode(), CaptureMode::Modal);
+        let help = world.render(&interface, 120, 40);
+        assert!(help.contains(local), "{screen:?}: {help}");
+        assert!(help.contains("Ctrl-C"), "{screen:?}: {help}");
+        if screen == Screen::Home {
+            assert!(help.contains("Import"), "{help}");
+            assert!(help.contains("Continue"), "{help}");
+        }
+        world.press(&mut interface, KeyCode::Esc);
+        assert_eq!(interface.screen, screen);
+        assert!(interface.menu_origin.is_none());
+    }
+}
+
+#[test]
+fn menu_origin_and_help_snapshots() {
+    let world = World::runnable();
+    let mut interface = on(Screen::Accounts);
+    world.press(&mut interface, KeyCode::Char('/'));
+    for (width, height) in [
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let rendered = world.render(&interface, width, height);
+        assert!(rendered.contains("Find"));
+        assert!(rendered.lines().last().expect("footer").contains("Esc"));
+    }
+    crate::tui::snapshots::assert_snapshot("menu-origin", &world.render(&interface, 120, 40));
+    world.press(&mut interface, KeyCode::Esc);
+    world.press(&mut interface, KeyCode::Char('?'));
+    assert!(world.render(&interface, 80, 24).contains("Details"));
+    crate::tui::snapshots::assert_snapshot("help-keys", &world.render(&interface, 120, 40));
 }

@@ -2,8 +2,10 @@
 
 mod accounts;
 mod doctor;
+#[allow(dead_code)]
 pub(in crate::tui::run) mod home;
 pub(in crate::tui::run) mod launch;
+mod menu;
 mod options;
 mod routing;
 mod sessions;
@@ -28,6 +30,13 @@ use std::time::Duration;
 impl Interface {
     /// Classifies the active screen's input capture mode.
     pub(in crate::tui::run) fn capture_mode(&self) -> CaptureMode {
+        if self.menu_origin.is_some() {
+            return if self.home.is_help() {
+                CaptureMode::Modal
+            } else {
+                CaptureMode::TextEdit
+            };
+        }
         match self.screen {
             Screen::Home => home::capture_mode(self),
             Screen::Accounts => accounts::capture_mode(self),
@@ -45,6 +54,24 @@ impl Interface {
     /// Returns ordered contextual action hints for the currently active screen.
     #[allow(dead_code)]
     pub(in crate::tui::run) fn action_hints(&self, shown: Shown<'_>) -> Vec<ActionHint> {
+        if self.screen == Screen::Home
+            && self.home.is_help()
+            && let Some(origin) = &self.menu_origin
+        {
+            return vec![
+                ActionHint::new(
+                    "Enter",
+                    origin
+                        .saved_home
+                        .selected_verb(shown.model)
+                        .unwrap_or("Open"),
+                ),
+                ActionHint::new("Up/Down", "Choose"),
+                ActionHint::new("/", "Menu"),
+                ActionHint::new("?", "Help"),
+                ActionHint::new("q", "Quit"),
+            ];
+        }
         let mut hints = match self.screen {
             Screen::Home => home::hints(self, shown),
             Screen::Accounts => accounts::hints(self),
@@ -70,7 +97,6 @@ impl Interface {
     }
 
     /// Returns local key binding descriptions for the active screen.
-    #[allow(dead_code)]
     pub(in crate::tui::run) const fn local_bindings(&self) -> &'static [ActionHint] {
         match self.screen {
             Screen::Home => home::bindings(),
@@ -84,6 +110,46 @@ impl Interface {
             Screen::Welcome => welcome::bindings(),
             Screen::Summary => launch::bindings(),
         }
+    }
+
+    /// Bindings available at the saved origin, including shortcuts omitted from its footer.
+    pub(in crate::tui::run) fn help_bindings(&self, shown: Shown<'_>) -> Vec<ActionHint> {
+        let mut hints = self.action_hints(shown);
+        for hint in self.local_bindings() {
+            let available = match self.screen {
+                Screen::Home => match hint.key {
+                    "a" | "i" | "r" | "o" => true,
+                    "c" => self.menu_origin.as_ref().is_some_and(|origin| {
+                        origin.saved_home.launch_focus() == crate::tui::home::LaunchFocus::Decision
+                            && shown.model.displayed_account().is_some()
+                    }),
+                    "l" => self.menu_origin.as_ref().is_some_and(|origin| {
+                        origin.saved_home.launch_focus() == crate::tui::home::LaunchFocus::Decision
+                            && shown.model.login_problem_account().is_some()
+                    }),
+                    _ => false,
+                },
+                Screen::Sessions => true,
+                Screen::Telemetry => self.telemetry.in_overview(),
+                Screen::Accounts if self.accounts.in_detail() => {
+                    matches!(hint.key, "l" | "r" | "Space" | "o" | "e" | "x" | "T")
+                }
+                Screen::Accounts => {
+                    matches!(hint.key, "f" | "a" | "i" | "r")
+                        || (matches!(hint.key, "l" | "Space")
+                            && accounts::selected_subject(self, shown.data).is_some())
+                }
+                _ => false,
+            };
+            if available && !hints.iter().any(|item| item.key == hint.key) {
+                hints.push(*hint);
+            }
+        }
+        if self.screen != Screen::Options || !options::capture_mode(self).blocks_jumps() {
+            hints.push(ActionHint::new("1-6", "Jump to a destination"));
+        }
+        hints.push(ActionHint::new("Ctrl-C", "Quit"));
+        hints
     }
 
     /// Pushes a destination visit onto the focus stack and enters its screen.
@@ -214,6 +280,10 @@ impl Interface {
             return Step::Stay;
         }
 
+        if self.menu_origin.is_some() {
+            return menu::handle_key(self, code, modifiers, shown, elapsed);
+        }
+
         if self.menu_origin.is_none() {
             self.visits.sync_screen(self.screen);
         }
@@ -228,6 +298,10 @@ impl Interface {
         }
 
         if mode.blocks_jumps() {
+            if modifiers.is_empty() && code == KeyCode::Char('?') {
+                menu::open(self, shown, true);
+                return Step::Stay;
+            }
             if modifiers.is_empty()
                 && (matches!(code, KeyCode::Char('q' | '/'))
                     || matches!(code, KeyCode::Char(ch) if MainTab::from_digit(ch).is_some()))
@@ -267,7 +341,11 @@ impl Interface {
                 return self.jump_to_tab(tab);
             }
             if code == KeyCode::Char('/') && !self.adapter_owns_slash() {
-                home::open_menu(self, shown);
+                menu::open(self, shown, false);
+                return Step::Stay;
+            }
+            if code == KeyCode::Char('?') {
+                menu::open(self, shown, true);
                 return Step::Stay;
             }
             if code == KeyCode::Char('q') {

@@ -39,6 +39,16 @@ pub(super) fn hints(interface: &Interface) -> Vec<ActionHint> {
     if interface.telemetry.captures_digits() {
         return vec![ActionHint::new("Esc", "Close")];
     }
+    if !interface.telemetry.in_overview() {
+        return vec![
+            ActionHint::new("Up/Down", "Scroll"),
+            ActionHint::new("r", "Refresh"),
+            ActionHint::new("Esc", "Back"),
+            ActionHint::new("/", "Menu"),
+            ActionHint::new("?", "Help"),
+            ActionHint::new("q", "Quit"),
+        ];
+    }
     ordered_browse_hints(
         ActionHint::new("Enter", "Details"),
         &[
@@ -424,7 +434,13 @@ mod tests {
             // Help inside Detail captures `1`; Esc closes Help, second Esc closes Detail, then `1` jumps to Launch.
             assert_eq!(press(&mut interface, KeyCode::Enter, shown), Step::Stay);
             assert_eq!(press(&mut interface, KeyCode::Char('?'), shown), Step::Stay);
-            assert_eq!(capture_mode(&interface), CaptureMode::Modal);
+            assert_eq!(interface.capture_mode(), CaptureMode::Modal);
+            assert!(interface.menu_origin.is_some());
+            assert!(interface.home.is_help());
+            let help = draw_interface(&interface, shown, ACCEPT_VIEWPORTS[0]).single_spaced_text();
+            assert!(help.contains("Scroll"), "{help}");
+            assert!(!help.contains("Period/group"), "{help}");
+            assert!(!help.contains("Enter Details"), "{help}");
             assert_eq!(press(&mut interface, KeyCode::Char('1'), shown), Step::Stay);
             assert_eq!(interface.screen, Screen::Telemetry);
             assert_eq!(press(&mut interface, KeyCode::Esc, shown), Step::Stay);

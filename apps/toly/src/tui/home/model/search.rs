@@ -237,13 +237,14 @@ impl HomeModel {
                     .collect()
             };
         }
-        let pool: Vec<&Entry> = if palette_only {
+        let pool: Vec<&Entry> = if palette_only && !needle.contains(' ') {
             self.commands.iter().collect()
         } else {
             self.destinations
                 .iter()
                 .chain(&self.accounts)
                 .chain(&self.actions)
+                .chain(&self.commands)
                 .collect()
         };
         let mut matches: Vec<(MatchRank, &Entry)> = pool
@@ -251,7 +252,11 @@ impl HomeModel {
             .filter_map(|entry| Self::rank_match(entry, needle).map(|rank| (rank, entry)))
             .collect();
         // Stable, so each group keeps its listed order; sections stay together.
-        matches.sort_by_key(|(rank, entry)| (Self::section_order(entry.section), *rank));
+        matches.sort_by_key(|(rank, entry)| {
+            let exact_command = entry.section == "COMMANDS"
+                && entry.label.strip_prefix(PALETTE_PREFIX) == Some(needle);
+            (!exact_command, Self::section_order(entry.section), *rank)
+        });
         matches.into_iter().map(|(_, entry)| entry).collect()
     }
 
@@ -267,6 +272,12 @@ impl HomeModel {
 
     fn rank_match(entry: &Entry, needle: &str) -> Option<MatchRank> {
         let label = entry.label.to_lowercase();
+        if let Some(target) = needle.strip_prefix("login ")
+            && matches!(entry.action, Action::Login(_))
+            && label.contains(target.trim())
+        {
+            return Some(MatchRank::LabelPrefix);
+        }
         let bare = label.strip_prefix(PALETTE_PREFIX).unwrap_or(&label);
         if label.starts_with(needle) || bare.starts_with(needle) {
             return Some(MatchRank::LabelPrefix);

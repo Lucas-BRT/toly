@@ -107,26 +107,13 @@ impl Interface {
                     (Screen::Options, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
                 }
+                if self.menu_origin.is_some() {
+                    self.render_menu_layer(frame, &home, shown);
+                }
                 if self.legacy_tab_focus && self.screen != Screen::Welcome {
                     render_tab_bar_focus_overlay(frame, self.active_tab().step(true), &self.theme);
                 }
-                if let Some(menu) = &self.menu_origin {
-                    let frame_area = frame.area();
-                    if frame_area.width >= MIN_ORIGIN_BAR_WIDTH
-                        && frame_area.height >= MIN_ORIGIN_BAR_HEIGHT
-                    {
-                        let bar =
-                            Rect::new(frame_area.x + 1, frame_area.y + 1, frame_area.width - 2, 1);
-                        frame.render_widget(Clear, bar);
-                        render_menu_origin_bar(
-                            frame,
-                            bar,
-                            &self.visits.breadcrumb(),
-                            menu.origin.screen.label(),
-                            &self.theme,
-                        );
-                    }
-                }
+                self.render_origin(frame);
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
             .area;
@@ -140,6 +127,40 @@ impl Interface {
             .and_then(|_| home.next_change())
             .map_or(idle, |change| change.min(idle));
         Ok((area, wait))
+    }
+
+    fn render_origin(&self, frame: &mut ratatui::Frame<'_>) {
+        if let Some(menu) = &self.menu_origin {
+            let area = frame.area();
+            if area.width >= MIN_ORIGIN_BAR_WIDTH && area.height >= MIN_ORIGIN_BAR_HEIGHT {
+                let bar = Rect::new(area.x + 1, area.y, area.width - 2, 1);
+                frame.render_widget(Clear, bar);
+                render_menu_origin_bar(
+                    frame,
+                    bar,
+                    &self.visits.breadcrumb(),
+                    menu.origin.screen.label(),
+                    self.home.is_help(),
+                    &self.theme,
+                );
+            }
+        }
+    }
+
+    fn render_menu_layer(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        home: &HomeFrame<'_>,
+        shown: Shown<'_>,
+    ) {
+        frame.render_widget(Clear, frame.area());
+        if self.home.is_help() {
+            let hints = self.help_bindings(shown);
+            let rows: Vec<_> = hints.iter().map(|hint| (hint.key, hint.label)).collect();
+            home.render_context_help(frame, frame.area(), &rows);
+        } else {
+            home.render(frame, frame.area());
+        }
     }
 
     fn render_options(&self, frame: &mut ratatui::Frame<'_>, shown: Shown<'_>) {
@@ -162,13 +183,15 @@ fn render_menu_origin_bar(
     bar: Rect,
     breadcrumb: &str,
     origin_label: &str,
+    help: bool,
     theme: &Theme,
 ) {
     let total = usize::from(bar.width);
     let right = format!("From {origin_label} ");
     let right_len = right.chars().count();
     let max_left = total.saturating_sub(right_len + ORIGIN_BAR_MIN_GAP);
-    let left_raw = format!(" {breadcrumb} / Menu");
+    let title = if help { "Help" } else { "Menu" };
+    let left_raw = format!(" {breadcrumb} / {title}");
     let left = truncate_end(&left_raw, max_left);
     let left_len = left.chars().count();
     let gap = total.saturating_sub(left_len + right_len);

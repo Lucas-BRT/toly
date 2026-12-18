@@ -994,6 +994,56 @@ fn menu_search_and_empty_palette_snapshots() {
 }
 
 #[test]
+fn all_old_palette_verbs_resolve() {
+    let model = two_accounts().model();
+    for verb in [
+        "run",
+        "resume",
+        "accounts",
+        "telemetry",
+        "add",
+        "import",
+        "login",
+        "probe",
+        "routing",
+        "doctor",
+        "settings",
+        "setup",
+        "update",
+        "help",
+        "quit",
+    ] {
+        let query = format!("/{verb}");
+        assert!(
+            model
+                .search(&query)
+                .iter()
+                .any(|entry| entry.label.eq_ignore_ascii_case(&query)),
+            "missing {query}"
+        );
+        assert!(
+            model
+                .search(verb)
+                .iter()
+                .any(|entry| entry.label.eq_ignore_ascii_case(&query)),
+            "missing {verb} without slash"
+        );
+    }
+}
+
+#[test]
+fn menu_login_names_the_target() {
+    let model = two_accounts().model();
+    let results = model.search("/login codex-main");
+    assert!(
+        results
+            .iter()
+            .any(|entry| matches!(&entry.action, Action::Login(id) if id.as_str() == "codex-main")),
+        "named login missing: {results:?}"
+    );
+}
+
+#[test]
 fn navigation_clamps_and_tab_is_never_search() {
     let model = two_accounts().model();
     let mut home = HomeState::default();

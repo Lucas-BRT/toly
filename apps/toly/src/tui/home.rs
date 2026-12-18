@@ -366,6 +366,12 @@ impl HomeState {
         self.type_text(String::new());
     }
 
+    pub(in crate::tui) fn open_help(&mut self) {
+        self.typing = false;
+        self.help = true;
+        self.help_scroll = 0;
+    }
+
     fn type_text(&mut self, query: String) {
         self.query = TextInput::from_text(query);
         self.typing = true;

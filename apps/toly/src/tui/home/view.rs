@@ -89,7 +89,7 @@ impl HomeFrame<'_> {
     /// Renders Launch, Menu (`/`), or Help (`?`) via the shared `tui::view` shell.
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         if self.state.help {
-            self.render_help(frame, area);
+            self.render_help(frame, area, None);
         } else if self.state.typing {
             self.render_menu(frame, area);
         } else {
@@ -970,7 +970,16 @@ impl HomeFrame<'_> {
         frame.render_widget(Paragraph::new(shown), list_rect);
     }
 
-    fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
+    pub(in crate::tui) fn render_context_help(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        hints: &[(&str, &str)],
+    ) {
+        self.render_help(frame, area, Some(hints));
+    }
+
+    fn render_help(&self, frame: &mut Frame<'_>, area: Rect, hints: Option<&[(&str, &str)]>) {
         let override_hints: &[(&str, &str)] =
             &[("Up/Down", "Scroll"), ("Esc", "Close"), ("?", "Close")];
         let spec = ResponsiveShellSpec {
@@ -998,6 +1007,23 @@ impl HomeFrame<'_> {
 
         let body = regions.primary;
         let max_w = usize::from(body.width);
+        if let Some(hints) = hints {
+            let rows: Vec<(&str, String)> = hints
+                .iter()
+                .map(|(key, label)| (*key, (*label).to_owned()))
+                .collect();
+            let mut lines = Vec::new();
+            push_help_group(&mut lines, &rows, max_w, self.theme);
+            let offset = self
+                .state
+                .help_scroll
+                .min(lines.len().saturating_sub(usize::from(body.height)));
+            frame.render_widget(
+                Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
+                body,
+            );
+            return;
+        }
         let mut lines: Vec<Line<'static>> = Vec::new();
         lines.push(Line::styled(
             "Here",
