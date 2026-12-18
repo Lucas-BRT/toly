@@ -135,7 +135,15 @@ impl HomeModel {
         } else {
             let ready = readings
                 .iter()
-                .filter(|r| matches!(r.health, AccountHealth::Ready | AccountHealth::Partial))
+                .filter(|r| r.health == AccountHealth::Ready)
+                .count();
+            let partial = readings
+                .iter()
+                .filter(|r| r.health == AccountHealth::Partial)
+                .count();
+            let unknown = readings
+                .iter()
+                .filter(|r| r.health == AccountHealth::Unknown)
                 .count();
             // "4 ready" beside 5 accounts reads like one went missing.
             let mut summary = if ready == readings.len() {
@@ -143,6 +151,12 @@ impl HomeModel {
             } else {
                 format!("{ready} of {} ready", readings.len())
             };
+            if partial > 0 {
+                summary = format!("{summary} · {partial} partial");
+            }
+            if unknown > 0 {
+                summary = format!("{summary} · {unknown} not measured");
+            }
             if !logins.is_empty() {
                 let verb = if logins.len() == 1 { "needs" } else { "need" };
                 summary = format!("{summary} · {} {verb} login", logins.len());
