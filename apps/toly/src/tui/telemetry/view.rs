@@ -251,15 +251,17 @@ impl TelemetryFrame<'_> {
         let report = self.state.report_for(self.now);
         let prev_report = self.state.previous_report_for(self.now);
 
+        let mut has_detail_sessions = false;
         if self.state.focus == UsageFocus::Detail
             && let Some(row) = report.groups.get(self.state.selected_row)
         {
+            has_detail_sessions = !self.state.detail_sessions(&row.key).is_empty();
             self.render_detail(frame, padded(body_area), row);
         } else {
             self.render_overview(frame, padded(body_area), &report, prev_report.as_ref());
         }
 
-        self.render_footer(frame, bottom_area);
+        self.render_footer(frame, bottom_area, has_detail_sessions);
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
         }
@@ -441,15 +443,18 @@ impl TelemetryFrame<'_> {
             .border_style(self.theme.line());
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let mut value_spans = vec![Span::styled(
+            format!(" {value}"),
+            value_style.add_modifier(Modifier::BOLD),
+        )];
+        let fits =
+            1 + value.chars().count() + 1 + delta.chars().count() <= usize::from(inner.width);
+        if !delta.is_empty() && delta != "—" && fits {
+            value_spans.push(Span::styled(format!(" {delta}"), self.theme.muted()));
+        }
         let lines = vec![
             Line::styled(format!(" {title}"), self.theme.muted()),
-            Line::from(vec![
-                Span::styled(
-                    format!(" {value}"),
-                    value_style.add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!(" {delta}"), self.theme.muted()),
-            ]),
+            Line::from(value_spans),
         ];
         frame.render_widget(Paragraph::new(lines), inner);
     }
@@ -497,10 +502,15 @@ impl TelemetryFrame<'_> {
         let width = usize::from(area.width);
         let key_col = width.saturating_sub(42).clamp(12, 24);
         let group_hdr = self.state.group_by.as_str().to_ascii_uppercase();
+        let bar_hdr = if self.state.group_by == TelemetryGroupBy::Account {
+            "QUOTA USED"
+        } else {
+            "SHARE"
+        };
         let header = Line::styled(
             format!(
                 "  {:<key_col$} {:>4} {:>7} {:>5} {:>7}  {}",
-                group_hdr, "SES", "TOKENS", "HIT", "SPEND", "QUOTA USED",
+                group_hdr, "SES", "TOKENS", "HIT", "SPEND", bar_hdr,
             ),
             self.theme.heading(),
         );
@@ -694,16 +704,20 @@ impl TelemetryFrame<'_> {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
     }
 
-    fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn render_footer(&self, frame: &mut Frame<'_>, area: Rect, has_detail_sessions: bool) {
         let keys: &[(&str, &str)] = if self.state.locked.is_some() {
             &[("←→", "cycle"), ("enter", "save"), ("esc", "restore")]
         } else if self.state.focus == UsageFocus::Detail {
-            &[
-                ("↑↓", "sessions"),
-                ("r", "refresh"),
-                ("←/esc", "table"),
-                ("?", "help"),
-            ]
+            if has_detail_sessions {
+                &[
+                    ("↑↓", "sessions"),
+                    ("r", "refresh"),
+                    ("←/esc", "table"),
+                    ("?", "help"),
+                ]
+            } else {
+                &[("r", "refresh"), ("←/esc", "table"), ("?", "help")]
+            }
         } else {
             &[
                 ("p", "period"),
