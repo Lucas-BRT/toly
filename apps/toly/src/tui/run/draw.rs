@@ -61,7 +61,7 @@ impl Interface {
         };
         let area = terminal
             .draw(|frame| {
-                if !render_backdrop(frame, &self.theme) {
+                if !render_backdrop(frame, &self.theme) || self.render_preflight(frame) {
                     return;
                 }
                 match (self.screen, &self.ended) {

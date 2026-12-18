@@ -92,7 +92,33 @@ impl App {
         &mut self,
         req: &RunRequest,
         observer: &mut dyn RunObserver,
+        out: &mut dyn Write,
+    ) -> Result<AgentExit> {
+        self.run_agent_with_readings(req, observer, out, None)
+    }
+
+    /// Runs with readings owned by this request, without probing a second time.
+    pub(crate) fn run_agent_measured(
+        &mut self,
+        req: &RunRequest,
+        observer: &mut dyn RunObserver,
+        out: &mut dyn Write,
+        query: super::measured::MeasuredQuery,
+        readings: super::measured::MeasuredReadings,
+    ) -> Result<AgentExit> {
+        anyhow::ensure!(req.require_quota, "measured launch requires quota");
+        self.run_agent_with_readings(req, observer, out, Some((query, readings)))
+    }
+
+    fn run_agent_with_readings(
+        &mut self,
+        req: &RunRequest,
+        observer: &mut dyn RunObserver,
         mut out: &mut dyn Write,
+        measured: Option<(
+            super::measured::MeasuredQuery,
+            super::measured::MeasuredReadings,
+        )>,
     ) -> Result<AgentExit> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
@@ -100,7 +126,9 @@ impl App {
             .map(|(_, cfg)| cfg);
         let project = project_cfg.as_ref();
 
-        if let Some(exit) = self.run_with_host_configuration(req, &mut *out)? {
+        if measured.is_none()
+            && let Some(exit) = self.run_with_host_configuration(req, observer, &mut *out)?
+        {
             return Ok(exit);
         }
         if req.dry_run {
@@ -113,9 +141,24 @@ impl App {
 
         let router = AccountRouter::new(self.effective_policy(req, project))
             .require_quota(req.require_quota);
-        let selection = self.choose_account(req, project, &cwd, router)?;
+        let selection = if let Some((query, readings)) = measured {
+            anyhow::ensure!(
+                query.request() == req && query.cwd() == cwd && query.project_cfg() == project,
+                "measured launch no longer matches the current request or project"
+            );
+            query.consume()?;
+            self.select_from_measured(
+                &query,
+                &readings,
+                router,
+                &std::sync::atomic::AtomicBool::new(false),
+            )?
+        } else {
+            self.choose_account(req, project, &cwd, router)?
+        };
+        observer.validate_selection(&selection)?;
         let handover = self.handover(req, project, &selection)?;
-        self.ask_before_launch(observer, &selection, handover.as_ref())?;
+        self.ask_before_launch(observer, &selection, handover.as_ref(), req.require_quota)?;
         observer.launching(&selection);
         let result = self.launch_attempt(&cwd, req, project, selection, handover, false)?;
         if let Some(cooldown) = &result.cooldown {
@@ -130,6 +173,7 @@ impl App {
     fn run_with_host_configuration(
         &self,
         req: &RunRequest,
+        observer: &mut dyn RunObserver,
         out: &mut dyn Write,
     ) -> Result<Option<AgentExit>> {
         let Some(provider) = req.provider else {
@@ -153,6 +197,7 @@ impl App {
         if needs_routing {
             return Ok(None);
         }
+        observer.validate_host_configuration()?;
         let executable = toly_providers::HostDiscovery
             .resolve_executable(
                 provider.default_binary(),
@@ -207,6 +252,7 @@ impl App {
         observer: &mut dyn RunObserver,
         selection: &Selection,
         handover: Option<&Carried>,
+        require_quota: bool,
     ) -> Result<()> {
         if !confirm_handover(observer, handover, selection)? {
             bail!(
@@ -216,9 +262,15 @@ impl App {
                 selection.account.provider
             );
         }
-        if let Some(question) = self.paid_question(selection)
-            && !observer.confirm_paid_usage(&question)?
-        {
+        if let Some(question) = self.paid_question(selection) {
+            anyhow::ensure!(
+                !require_quota,
+                "'{}' was not launched: measured quota is no longer available",
+                question.account
+            );
+            if observer.confirm_paid_usage(&question)? {
+                return Ok(());
+            }
             bail!(
                 "'{}' was not launched: its plan limit is used up and paid usage was not \
                  accepted (toly asks only in a terminal)",

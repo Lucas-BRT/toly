@@ -461,6 +461,60 @@ impl tui::Host for DashHost<'_> {
             .plan_run(request, self.project.as_ref(), &self.cwd, state)
     }
 
+    fn measured_job(
+        &self,
+        request: &RunRequest,
+        state: &RuntimeState,
+    ) -> Option<
+        Box<
+            dyn FnOnce(
+                    std::sync::Arc<std::sync::atomic::AtomicBool>,
+                    Box<dyn Fn(AccountId) + Send>,
+                ) -> std::result::Result<
+                    (
+                        crate::run::routing::measured::MeasuredQuery,
+                        crate::run::routing::measured::MeasuredReadings,
+                        RunPlan,
+                    ),
+                    String,
+                > + Send,
+        >,
+    > {
+        let mut app = App {
+            paths: self.app.paths.clone(),
+            config: self.app.config.clone(),
+            state: state.clone(),
+        };
+        let request = request.clone();
+        let project = self.project.clone();
+        let cwd = self.cwd.clone();
+        Some(Box::new(move |cancel, progress| {
+            let query = app
+                .prepare_measured_query(&request, project.as_ref(), &cwd)
+                .map_err(|e| format!("{e:#}"))?;
+            let readings = query
+                .measure_with_progress(&mut app.state, &cancel, &mut |id| progress(id))
+                .map_err(|e| format!("{e:#}"))?;
+            let plan = app
+                .plan_measured_run(&query, &readings, &cancel)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((query, readings, plan))
+        }))
+    }
+
+    fn run_measured(
+        &mut self,
+        request: &RunRequest,
+        observer: &mut dyn RunObserver,
+        query: crate::run::routing::measured::MeasuredQuery,
+        readings: crate::run::routing::measured::MeasuredReadings,
+    ) -> Result<AgentExit> {
+        self.reload_state()?;
+        self.reload_config()?;
+        self.app
+            .run_agent_measured(request, observer, &mut io::stdout(), query, readings)
+    }
+
     fn run_agent(
         &mut self,
         request: &RunRequest,
@@ -468,6 +522,7 @@ impl tui::Host for DashHost<'_> {
     ) -> Result<AgentExit> {
         // The interface may have probed since the state was loaded.
         self.reload_state()?;
+        self.reload_config()?;
         self.app.run_agent(request, observer, &mut io::stdout())
     }
 
@@ -537,6 +592,12 @@ impl tui::Host for DashHost<'_> {
 }
 
 impl DashHost<'_> {
+    fn reload_config(&mut self) -> Result<()> {
+        self.app.config = AppConfig::load(&self.app.paths.config_file)
+            .with_context(|| format!("failed to load {}", self.app.paths.config_file.display()))?;
+        Ok(())
+    }
+
     fn profile_dir(&self, account: &AccountConfig) -> PathBuf {
         account::profile_dir_for(account, &self.app.paths.profiles_dir)
     }

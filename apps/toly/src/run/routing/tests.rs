@@ -141,6 +141,62 @@ impl RunObserver for Recorder {
     }
 }
 
+/// Dashboard-like observer that refuses a route other than the one shown.
+struct DisplayedOwner {
+    owner: AccountId,
+    launches: usize,
+}
+
+impl RunObserver for DisplayedOwner {
+    fn validate_selection(&mut self, selection: &Selection) -> Result<()> {
+        anyhow::ensure!(
+            selection.account.id == self.owner,
+            "displayed owner changed"
+        );
+        Ok(())
+    }
+
+    fn launching(&mut self, _: &Selection) {
+        self.launches += 1;
+    }
+}
+
+#[test]
+fn changed_displayed_owner_requires_new_activation() {
+    let mut host = Host::with_accounts(&["work", "spare"], "exit 0");
+    let mut observer = DisplayedOwner {
+        owner: account_id("spare"),
+        launches: 0,
+    };
+    let result = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new());
+    assert!(result.is_err());
+    assert_eq!(observer.launches, 0);
+    observer.owner = account_id("work");
+    let exit = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new())
+        .expect("reviewed launch");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(observer.launches, 1);
+}
+
+#[test]
+fn same_request_enters_child_once() {
+    let mut host = Host::new("exit 0");
+    let mut observer = DisplayedOwner {
+        owner: account_id("work"),
+        launches: 0,
+    };
+    let exit = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new())
+        .expect("launch");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(observer.launches, 1);
+}
+
 #[test]
 fn a_recorded_limit_keeps_the_model_the_agent_was_asked_for() {
     for (args, model) in [
@@ -576,6 +632,67 @@ fi
             state: RuntimeState::default(),
         },
     }
+}
+
+#[test]
+fn measured_launch_probes_once_and_never_pays() {
+    let mut host = setup_scripted_probe_host(&[("work", ProviderKind::Codex, true)]);
+    fs::write(host.dir.path().join("used-work"), "20").expect("write quota");
+    let mut request = automatic();
+    request.require_quota = true;
+    let cwd = std::env::current_dir().expect("cwd");
+    let query = host
+        .app
+        .prepare_measured_query(&request, None, &cwd)
+        .expect("query");
+    let readings = query.measure(&mut host.app.state).expect("measure");
+    let duplicate = (query.clone(), readings.clone());
+    let mut seen = Recorder::default();
+    let exit = host
+        .app
+        .run_agent_measured(&request, &mut seen, &mut Vec::new(), query, readings)
+        .expect("run");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(seen.events, ["launch work"]);
+    assert!(
+        host.app
+            .run_agent_measured(
+                &request,
+                &mut seen,
+                &mut Vec::new(),
+                duplicate.0,
+                duplicate.1
+            )
+            .is_err()
+    );
+    assert_eq!(seen.events, ["launch work"]);
+    assert_eq!(
+        fs::read_to_string(host.dir.path().join("probes.log"))
+            .expect("probes")
+            .lines()
+            .count(),
+        1
+    );
+    use_up(&mut host, "work");
+    fs::write(host.dir.path().join("used-work"), "100").expect("used quota");
+    let query = host
+        .app
+        .prepare_measured_query(&request, None, &cwd)
+        .expect("query");
+    let readings = query.measure(&mut host.app.state).expect("measure");
+    let mut declined = Recorder {
+        accept_paid_usage: true,
+        ..Recorder::default()
+    };
+    assert!(
+        host.app
+            .run_agent_measured(&request, &mut declined, &mut Vec::new(), query, readings)
+            .is_err()
+    );
+    assert!(
+        declined.events.is_empty(),
+        "measured routing must not ask to pay"
+    );
 }
 
 #[test]

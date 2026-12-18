@@ -9,6 +9,7 @@ use crate::run::session::INTERRUPTS;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, ChainName, FallbackTarget, ProviderKind,
@@ -38,9 +39,17 @@ pub(crate) struct MeasuredQuery {
     paths: XdgPaths,
     fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
     candidates: Vec<AccountConfig>,
+    consumed: Arc<AtomicBool>,
 }
 
 impl MeasuredQuery {
+    pub(in crate::run::routing) fn consume(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.consumed.swap(true, Ordering::AcqRel),
+            "quota measurement was already used"
+        );
+        Ok(())
+    }
     /// Scope identifier matching only readings produced for this query.
     #[must_use]
     pub(crate) const fn scope(&self) -> MeasurementScopeId {
@@ -83,6 +92,16 @@ impl MeasuredQuery {
         &self,
         state: &mut RuntimeState,
         cancel: &AtomicBool,
+    ) -> Result<MeasuredReadings> {
+        self.measure_with_progress(state, cancel, &mut |_| {})
+    }
+
+    /// Measures the query and reports each completed account.
+    pub(crate) fn measure_with_progress(
+        &self,
+        state: &mut RuntimeState,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(AccountId),
     ) -> Result<MeasuredReadings> {
         if cancel.load(Ordering::Acquire) || INTERRUPTS.pending() {
             bail!("interrupted before measuring quota");
@@ -133,6 +152,7 @@ impl MeasuredQuery {
                 &mut |progress| {
                     probed_accounts.push(progress.account_id.clone());
                     measured.extend(progress.measured.cloned());
+                    on_progress(progress.account_id.clone());
                 },
             )
             .context("failed to refresh quota")?;
@@ -176,7 +196,6 @@ pub(crate) struct MeasuredReadings {
     project_cfg: Option<ProjectConfig>,
     cwd: PathBuf,
     statuses: Vec<AccountStatus>,
-    #[allow(dead_code)] // Exposed for Package Q and diagnostic verification.
     probed_accounts: Vec<AccountId>,
     interrupted: bool,
 }
@@ -189,7 +208,6 @@ impl MeasuredReadings {
     }
 
     /// Account identifiers probed during this run.
-    #[allow(dead_code)] // Exposed for Package Q and diagnostic verification.
     #[must_use]
     pub(crate) fn probed_accounts(&self) -> &[AccountId] {
         &self.probed_accounts
@@ -278,6 +296,7 @@ impl App {
             paths: self.paths.clone(),
             fallback_chains: self.config.fallback_chains.clone(),
             candidates,
+            consumed: Arc::new(AtomicBool::new(false)),
         })
     }
 

@@ -13,6 +13,7 @@ use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
 use crate::run::routing::RunRequest;
+use crate::run::routing::measured::{MeasuredQuery, MeasuredReadings};
 use crate::run::spawn::AgentExit;
 use crate::tui::accounts::{AddPreview, FolderSize};
 use crate::tui::maintenance::UpdateOutcome;
@@ -22,6 +23,8 @@ use crate::tui::run::appearance::UiOptions;
 use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use toly_core::{
     AccountConfig, AccountId, AccountLabel, AccountTelemetrySummary, AutocompactPreset, ChainName,
     Priority, ProviderKind,
@@ -307,6 +310,22 @@ pub(crate) trait Host {
     /// Returns why it would launch nothing.
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan>;
 
+    /// Builds a quota-measurement job without blocking the dashboard.
+    fn measured_job(&self, _request: &RunRequest, _state: &RuntimeState) -> Option<MeasuredJob> {
+        None
+    }
+
+    /// Runs a measured request, consuming its readings.
+    fn run_measured(
+        &mut self,
+        _request: &RunRequest,
+        _observer: &mut dyn RunObserver,
+        _query: MeasuredQuery,
+        _readings: MeasuredReadings,
+    ) -> Result<AgentExit> {
+        anyhow::bail!("measured launch is unavailable")
+    }
+
     /// Runs the agent `request` asks for, in the terminal as it is.
     ///
     /// # Errors
@@ -342,6 +361,15 @@ pub(crate) trait Host {
 
 /// A search for the newest release.
 pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Send>;
+
+/// Worker for one request-scoped quota measurement.
+pub(crate) type MeasuredJob = Box<
+    dyn FnOnce(
+            Arc<AtomicBool>,
+            Box<dyn Fn(AccountId) + Send>,
+        ) -> Result<(MeasuredQuery, MeasuredReadings, RunPlan), String>
+        + Send,
+>;
 
 /// Background scan of resumable sessions.
 pub(crate) type SessionsJob = Box<dyn FnOnce() -> SessionScanReport + Send>;

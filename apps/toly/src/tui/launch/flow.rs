@@ -85,9 +85,32 @@ pub(in crate::tui) fn take_back<T: TerminalSession>(guard: &mut T) -> Result<()>
 struct Following<'a, T: TerminalSession> {
     guard: &'a mut T,
     record: SessionRecord,
+    expected_account: Option<AccountId>,
+    changed_account: Option<AccountId>,
 }
 
 impl<T: TerminalSession> RunObserver for Following<'_, T> {
+    fn validate_host_configuration(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.expected_account.is_none(),
+            "the displayed account is no longer available"
+        );
+        Ok(())
+    }
+    fn validate_selection(&mut self, selection: &Selection) -> Result<()> {
+        if let Some(expected) = &self.expected_account {
+            if &selection.account.id != expected {
+                self.changed_account = Some(selection.account.id.clone());
+            }
+            anyhow::ensure!(
+                &selection.account.id == expected,
+                "launch target changed from '{expected}' to '{}'; review the new choice",
+                selection.account.id
+            );
+        }
+        Ok(())
+    }
+
     fn launching(&mut self, selection: &Selection) {
         self.record.launched(selection);
     }
@@ -143,30 +166,75 @@ pub(in crate::tui) fn run_session(
     run_session_with(guard, look, host, handoff)
 }
 
+/// Runs a request using the readings produced by its preflight.
+pub(in crate::tui) fn run_measured_session(
+    guard: &mut TerminalGuard,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+    query: crate::run::routing::measured::MeasuredQuery,
+    readings: crate::run::routing::measured::MeasuredReadings,
+) -> Result<(SessionEnd, Option<AccountId>)> {
+    run_session_inner(guard, look, host, handoff, Some((query, readings)))
+}
+
+/// Returns a changed routing owner so the dashboard can ask for a new activation.
+pub(in crate::tui) fn run_checked_session(
+    guard: &mut TerminalGuard,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+) -> Result<(SessionEnd, Option<AccountId>)> {
+    run_session_inner(guard, look, host, handoff, None)
+}
+
 /// Testable session handoff over [`TerminalSession`].
-pub(super) fn run_session_with<T: TerminalSession>(
+pub(in crate::tui) fn run_session_with<T: TerminalSession>(
     guard: &mut T,
     look: Look,
     host: &mut impl Host,
     handoff: Handoff,
 ) -> Result<SessionEnd> {
+    run_session_inner(guard, look, host, handoff, None).map(|(end, _)| end)
+}
+
+fn run_session_inner<T: TerminalSession>(
+    guard: &mut T,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+    measured: Option<(
+        crate::run::routing::measured::MeasuredQuery,
+        crate::run::routing::measured::MeasuredReadings,
+    )>,
+) -> Result<(SessionEnd, Option<AccountId>)> {
     hand_off(guard, look, &handoff)?;
     guard.release();
     let started = Instant::now();
     let mut following = Following {
         guard: &mut *guard,
         record: SessionRecord::default(),
+        expected_account: handoff.account.clone(),
+        changed_account: None,
     };
-    let result = host
-        .run_agent(&handoff.request, &mut following)
-        .map_err(|error| format!("{error:#}"));
+    let result = match measured {
+        Some((query, readings)) => {
+            host.run_measured(&handoff.request, &mut following, query, readings)
+        }
+        None => host.run_agent(&handoff.request, &mut following),
+    }
+    .map_err(|error| format!("{error:#}"));
     let record = following.record;
+    let changed = following.changed_account;
     let took = started.elapsed();
     take_back(guard)?;
-    Ok(SessionEnd {
-        asked: handoff.asked,
-        record,
-        result,
-        took,
-    })
+    Ok((
+        SessionEnd {
+            asked: handoff.asked,
+            record,
+            result,
+            took,
+        },
+        changed,
+    ))
 }

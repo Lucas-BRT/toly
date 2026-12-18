@@ -25,6 +25,57 @@ use toly_core::{
 use toly_store::RefreshSettings;
 use toly_store::RuntimeState;
 
+#[test]
+fn decline_keeps_terminal_usable() {
+    use crate::tui::terminal::TerminalSession;
+    use toly_mascot::{ColorMode, Motion};
+
+    struct FakeTerminal(bool);
+    impl TerminalSession for FakeTerminal {
+        fn draw_frame(&mut self, render: impl FnOnce(&mut ratatui::Frame<'_>)) -> Result<()> {
+            assert!(self.0, "dashboard must own the terminal when drawing");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
+            terminal.draw(render)?;
+            Ok(())
+        }
+        fn release(&mut self) {
+            self.0 = false;
+        }
+        fn reclaim(&mut self) -> Result<()> {
+            self.0 = true;
+            Ok(())
+        }
+        fn discard_typed_ahead(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("temporary home");
+    let mut host = Probing {
+        accounts: vec![],
+        state_file: dir.path().join("state.json"),
+        asked: Arc::new(Mutex::new(vec![])),
+    };
+    let account: AccountId = "work".parse().expect("account");
+    let handoff = crate::tui::launch::flow::Handoff {
+        asked: "codex".into(),
+        account: Some(account.clone()),
+        request: RunRequest::on_account(account),
+    };
+    let look = crate::tui::launch::flow::Look {
+        theme: Theme::default(),
+        mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
+    };
+    let mut terminal = FakeTerminal(true);
+    let end = crate::tui::launch::flow::run_session_with(&mut terminal, look, &mut host, handoff)
+        .expect("handoff");
+    assert!(end.record.account().is_none());
+    assert!(end.result.is_err());
+    terminal
+        .draw_frame(|_| {})
+        .expect("dashboard remains usable");
+}
+
 /// A host whose probes save a reading, failing for the account `down`.
 struct Probing {
     accounts: Vec<AccountConfig>,
@@ -125,7 +176,7 @@ impl Host for Probing {
         unimplemented!()
     }
     fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
-        unimplemented!()
+        anyhow::bail!("paid usage was not accepted")
     }
     fn login(&mut self, _: &AccountId) -> Result<()> {
         unimplemented!()
@@ -520,6 +571,41 @@ fn startup_renders_without_tab_cursor_at_80x24_and_128x38_no_color() {
         assert!(
             text.contains("Claude Code on claude-work"),
             "recommended launch target missing at {cols}x{rows}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn launch_recheck_uses_no_color_at_all_responsive_sizes() {
+    use ratatui::style::Color;
+    let fixture = NavFixture::new();
+    let model = fixture.model();
+    let profile = |_: &AccountConfig| String::new();
+    let shown = fixture.shown(&model, &profile);
+    let mut interface = Interface::new(no_color_options(), std::path::PathBuf::from("."));
+    let account: AccountId = "claude-work".parse().expect("id");
+    interface.recheck = Some(crate::tui::launch::flow::Handoff {
+        asked: "Claude".into(),
+        account: Some(account.clone()),
+        request: RunRequest::on_account(account),
+    });
+    interface.recheck_reason = Some("highest-ranked available account".into());
+    for (cols, rows) in [
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let (lines, colors) = draw_interface_text(&interface, shown, cols, rows);
+        assert!(lines[0].contains("claude-work"));
+        assert!(lines[usize::from(rows - 1)].contains("Esc Back"));
+        assert!(
+            colors
+                .iter()
+                .all(|&(fg, bg)| fg == Color::Reset && bg == Color::Reset)
         );
     }
 }

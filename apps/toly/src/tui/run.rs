@@ -9,6 +9,7 @@ mod host;
 mod keys;
 mod maintenance;
 mod preferences;
+mod preflight;
 mod screen;
 mod sessions;
 mod settings_jobs;
@@ -21,6 +22,7 @@ pub(crate) use host::{DoctorJob, Host, ReleaseCheckJob, SessionsJob, Surrounding
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter, SessionScanReport};
+use crate::run::routing::measured::{MeasuredQuery, MeasuredReadings};
 use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
@@ -124,6 +126,11 @@ struct Interface {
     ended: Option<Ended>,
     account_reads: account_reads::AccountReads,
     settings_jobs: settings_jobs::SettingsJobs,
+    preflight: Option<(Handoff, preflight::Preflight<preflight::MeasuredResult>)>,
+    measured_ready: Option<(Handoff, MeasuredQuery, MeasuredReadings)>,
+    displayed_launch: Option<(crate::run::routing::RunRequest, AccountId)>,
+    recheck: Option<Handoff>,
+    recheck_reason: Option<String>,
 }
 
 impl Interface {
@@ -169,6 +176,11 @@ impl Interface {
             ended: None,
             account_reads: account_reads::AccountReads::default(),
             settings_jobs: settings_jobs::SettingsJobs::default(),
+            preflight: None,
+            measured_ready: None,
+            displayed_launch: None,
+            recheck: None,
+            recheck_reason: None,
         }
     }
     pub(in crate::tui::run) fn has_background_job(&self) -> bool {
@@ -178,6 +190,7 @@ impl Interface {
             || self.searching.is_some()
             || self.account_reads.has_pending()
             || self.settings_jobs.has_pending()
+            || self.preflight.is_some()
     }
 
     fn start_sessions_job_with(
@@ -409,6 +422,7 @@ pub(crate) fn run_with_sessions(
             break;
         }
         interface.poll_background(host);
+        interface.receive_preflight();
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -450,6 +464,7 @@ pub(crate) fn run_with_sessions(
             profile: &profile,
         };
         let (area, wait) = interface.draw(&mut guard.terminal, shown, elapsed)?;
+        interface.displayed_launch = interface.displayed_decision(shown, elapsed);
 
         if !event::poll(wait).context("failed to poll terminal events")? {
             continue;
@@ -462,6 +477,23 @@ pub(crate) fn run_with_sessions(
         // Nothing but quitting may act on a screen the user cannot see.
         if !fits_minimum(area) {
             if is_quit(code, modifiers) {
+                break;
+            }
+            continue;
+        }
+        if interface.preflight.is_some()
+            || interface.measured_ready.is_some()
+            || interface.recheck.is_some()
+        {
+            if interface.preflight_key(
+                code,
+                modifiers,
+                &mut guard,
+                host,
+                &mut feed,
+                runtime_state,
+            )? == Some(true)
+            {
                 break;
             }
             continue;
@@ -500,7 +532,29 @@ impl Interface {
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
                 let handoff = Handoff::planned(host, runtime_state, asked, request);
-                self.launch(guard, host, feed, runtime_state, handoff)?;
+                if handoff.request.require_quota {
+                    if let Some(job) = host.measured_job(&handoff.request, runtime_state) {
+                        self.preflight = Some((handoff, preflight::Preflight::start(job)));
+                    } else {
+                        "Quota check is unavailable".clone_into(&mut self.status);
+                    }
+                } else {
+                    let changed = self
+                        .displayed_launch
+                        .as_ref()
+                        .is_some_and(|(request, owner)| {
+                            request == &handoff.request && handoff.account.as_ref() != Some(owner)
+                        });
+                    if changed {
+                        self.recheck_reason = host
+                            .plan(&handoff.request, runtime_state)
+                            .ok()
+                            .map(|plan| plan.decision.selection.reason.to_string());
+                        self.recheck = Some(handoff);
+                    } else {
+                        self.launch_checked(guard, host, feed, runtime_state, handoff)?;
+                    }
+                }
             }
             Step::Login(account) => {
                 self.sign_in(guard, host, feed, runtime_state, &account)?;

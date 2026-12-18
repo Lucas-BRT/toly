@@ -8,6 +8,20 @@ use toly_core::{AccountId, CooldownEntry};
 
 /// Follows a run. The defaults suit the command line: nothing is kept.
 pub(crate) trait RunObserver {
+    /// Validates the actual route before questions or process launch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the route is no longer acceptable to the caller.
+    fn validate_selection(&mut self, _selection: &Selection) -> Result<()> {
+        Ok(())
+    }
+
+    /// Validates running with the host's own configuration rather than an account.
+    fn validate_host_configuration(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// The agent is about to be launched.
     fn launching(&mut self, _selection: &Selection) {}
 

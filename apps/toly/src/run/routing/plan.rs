@@ -45,7 +45,6 @@ impl App {
     ///
     /// Fails if interrupted, if `readings` do not match `query`, or if no measured account
     /// qualifies.
-    #[allow(dead_code)] // Consumed by Package Q dashboard preflight validation and invariance tests.
     pub(crate) fn plan_measured_run(
         &mut self,
         query: &MeasuredQuery,
