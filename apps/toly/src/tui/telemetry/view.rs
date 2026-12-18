@@ -1146,6 +1146,21 @@ impl TelemetryFrame<'_> {
                     .map(|date| (date, day.usage.total_tokens()))
             })
             .collect();
+        if totals.len() == 1
+            && let Some((date, tokens)) = totals.first_key_value()
+        {
+            let summary = format!("{date}  {} tokens", compact_tokens(*tokens));
+            return vec![
+                heading_line,
+                Line::raw(""),
+                Line::styled(fit_cells(&summary, width), self.theme.role(ThemeRole::Ink)),
+                Line::styled("█".repeat(width), self.theme.role(ThemeRole::Ink)),
+                Line::styled(
+                    fit_cells("1 day in selected period", width),
+                    self.theme.role(ThemeRole::Supporting),
+                ),
+            ];
+        }
         let latest = totals
             .last_key_value()
             .map_or_else(|| self.now.date_naive(), |(date, _)| *date);

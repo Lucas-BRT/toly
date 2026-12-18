@@ -2045,3 +2045,28 @@ fn usage_detail_falls_back_to_min_active_window_across_buckets() {
         "expected detail panel Quota not to say unknown:\n{rendered}"
     );
 }
+
+#[test]
+fn daily_tokens_single_day_renders_concise_bar_without_empty_baseline() {
+    let now = fixed_now();
+    let summaries = vec![sample_summaries(now)[0].clone()];
+    let mut state = TelemetryState::default();
+    state.set_summaries(summaries, None);
+    let rendered = render_frame(
+        &state,
+        &[],
+        now,
+        Viewport::LAPTOP,
+        ColorCapability::Monochrome,
+    )
+    .text();
+    assert!(rendered.contains("Daily tokens"), "{rendered}");
+    assert!(
+        rendered.contains("1 day in selected period"),
+        "expected single-day label:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("▁▁▁▁▁"),
+        "expected no long empty baseline for 1-day chart:\n{rendered}"
+    );
+}

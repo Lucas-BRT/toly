@@ -1758,3 +1758,88 @@ fn menu_and_help_table_of_sizes_invariants() {
         );
     }
 }
+
+#[test]
+fn recent_sessions_humanize_uuid_titles() {
+    use crate::ops::sessions::ListedSession;
+    use toly_providers::{ProviderSession, SessionState};
+
+    let uuid = "edd3da60-97c4-48f0-8c94-5c9975acf2ab";
+    let world = many_accounts(1);
+    let model = world.model();
+    let mut home = HomeState::default();
+    home.set_recent_sessions(vec![
+        ListedSession {
+            account_id: "claude-0".parse().expect("id"),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: uuid.parse().expect("session id"),
+                title: None,
+                directory: None,
+                updated_at: now() - TimeDelta::minutes(5),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        },
+        ListedSession {
+            account_id: "claude-0".parse().expect("id"),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "named-1".parse().expect("session id"),
+                title: Some("Fix billing retry".to_owned()),
+                directory: None,
+                updated_at: now() - TimeDelta::minutes(10),
+                state: SessionState::Saved,
+            },
+            account_active_pids: 0,
+        },
+    ]);
+
+    let text = screen_at(&home, &model, Viewport::LAPTOP, ColorCapability::Monochrome).text();
+    assert!(
+        text.contains("Untitled session (edd3da60)"),
+        "expected humanized UUID fallback:\n{text}"
+    );
+    assert!(
+        !text.contains("edd3da60-97c4"),
+        "expected raw UUID not to be displayed:\n{text}"
+    );
+    assert!(
+        text.contains("Fix billing retry"),
+        "expected normal titles unchanged:\n{text}"
+    );
+}
+
+#[test]
+fn menu_unavailable_provider_uses_display_name() {
+    let model = HomeModel::new(HomeData {
+        accounts: &[],
+        statuses: &[],
+        routes: &[AgentRoute {
+            target: AgentTarget::Provider(ProviderKind::Claude),
+            selection: Err("no ready account".to_owned()),
+        }],
+        probed: None,
+        update: None,
+        now: now(),
+    });
+    assert!(
+        model
+            .action_entries()
+            .iter()
+            .any(|entry| entry.label == "Run Claude Code"),
+        "expected display name for unavailable provider, got: {:?}",
+        model
+            .action_entries()
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !model
+            .action_entries()
+            .iter()
+            .any(|entry| entry.label == "Run claude"),
+        "expected no lowercase 'Run claude' entry"
+    );
+}

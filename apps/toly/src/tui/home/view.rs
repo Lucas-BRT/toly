@@ -42,6 +42,10 @@ const MAX_TOP_BAND_ROWS: u16 = 16;
 const MIN_BOTTOM_SECTION_ROWS: u16 = 10;
 /// Blank gutter between Accounts and Recent sessions columns.
 const BOTTOM_GUTTER: u16 = 4;
+/// Canonical length of a hyphenated 8-4-4-4-12 UUID string.
+const UUID_LEN: usize = 36;
+/// Prefix length shown when replacing a raw UUID session title.
+const UUID_PREFIX_LEN: usize = 8;
 /// Width of the quota meter in compact Launch quota summary.
 const COMPACT_QUOTA_METER_WIDTH: usize = 10;
 
@@ -826,13 +830,11 @@ impl HomeFrame<'_> {
                         .is_some_and(|(acct, sess)| {
                             acct == &listed.account_id && sess == listed.session.id.as_str()
                         });
-                let title = listed
-                    .session
-                    .title
-                    .as_deref()
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| listed.session.id.as_str());
-                lines.push(action_line(self.theme, selected, title, w));
+                let title = display_session_title(
+                    listed.session.title.as_deref(),
+                    listed.session.id.as_str(),
+                );
+                lines.push(action_line(self.theme, selected, &title, w));
                 let when = format_recent_date(self.model.now, listed.session.updated_at);
                 let meta = fit_cells(&format!("  {}  {when}", listed.account_id), w);
                 lines.push(Line::styled(meta, self.theme.role(ThemeRole::Supporting)));
@@ -1400,4 +1402,26 @@ fn windowed_lines(
         ));
     }
     out
+}
+
+/// Returns a readable session title, replacing UUID-only values with a short label.
+fn display_session_title(title: Option<&str>, id: &str) -> String {
+    let candidate = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(id);
+    if is_uuid(candidate) {
+        let short = &candidate[..UUID_PREFIX_LEN];
+        format!("Untitled session ({short})")
+    } else {
+        candidate.to_owned()
+    }
+}
+
+/// Returns `true` for canonical 8-4-4-4-12 hexadecimal UUID strings.
+fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == UUID_LEN
+        && [8, 13, 18, 23].into_iter().all(|i| bytes[i] == b'-')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
 }

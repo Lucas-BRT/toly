@@ -43,7 +43,6 @@ pub(in crate::tui::home) const fn provider_short_name(provider: ProviderKind) ->
 impl HomeData<'_> {
     /// Entry representing one `AgentRoute` for Menu / universal search.
     pub(in crate::tui::home::model) fn run_entry(&self, route: &AgentRoute) -> Entry {
-        let name = route.target.name();
         match &route.selection {
             Ok(selection) => {
                 let provider = provider_display_name(selection.account.provider);
@@ -62,11 +61,15 @@ impl HomeData<'_> {
                 )
                 .with_aliases(&["launch", "start", "exec", "agent"])
             }
-            Err(reason) => Entry::new(
-                format!("Run {name}"),
-                "no account ready",
-                Action::Explain(reason.clone()),
-            ),
+            Err(reason) => {
+                let label = match &route.target {
+                    AgentTarget::Provider(provider) => {
+                        format!("Run {}", provider_display_name(*provider))
+                    }
+                    AgentTarget::Chain(chain) => format!("Run {chain}"),
+                };
+                Entry::new(label, "no account ready", Action::Explain(reason.clone()))
+            }
         }
     }
 
