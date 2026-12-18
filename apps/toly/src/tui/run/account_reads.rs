@@ -270,6 +270,7 @@ impl AccountReads {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.welcome_import_job = None;
+                welcome.scan_failed();
             }
         }
     }

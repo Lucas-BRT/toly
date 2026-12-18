@@ -32,14 +32,14 @@ pub(in crate::tui) enum Picked {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum FormPicked {
+pub(in crate::tui) enum FormPicked {
     Picked(Picked),
     AddAccount,
 }
 
 /// Focusable rows when running in the Accounts form mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FormRow {
+pub(in crate::tui) enum FormRow {
     Submit,
     Candidate(usize),
     AddAccount,
@@ -59,18 +59,19 @@ impl FormRow {
 
 /// A line of the checklist.
 #[derive(Debug, Clone)]
-struct Item {
-    candidate: ImportCandidate,
-    marked: bool,
+pub(in crate::tui) struct Item {
+    pub(in crate::tui) candidate: ImportCandidate,
+    pub(in crate::tui) marked: bool,
 }
 
 /// The open checklist. There is one line for each installed CLI.
 #[derive(Debug, Clone, Default)]
 pub(in crate::tui) struct ImportList {
     /// Absent until the computer has been looked at.
-    items: Option<Vec<Item>>,
+    pub(in crate::tui) items: Option<Vec<Item>>,
     cursor: usize,
     /// Accounts form mode adds `Import selected (N)`, `Add account`, `Cancel`, and `Ctrl-G`.
+    #[allow(dead_code)]
     form_mode: bool,
 }
 
@@ -103,6 +104,7 @@ impl ImportList {
     }
 
     /// Whether the computer was looked at and holds nothing that can be marked.
+    #[allow(dead_code)]
     pub(in crate::tui) fn has_nothing_to_import(&self) -> bool {
         self.items.as_ref().is_some_and(|items| {
             items
@@ -111,7 +113,7 @@ impl ImportList {
         })
     }
 
-    fn marked_count(&self) -> usize {
+    pub(in crate::tui) fn marked_count(&self) -> usize {
         self.items
             .as_ref()
             .map_or(0, |items| items.iter().filter(|item| item.marked).count())
@@ -135,7 +137,7 @@ impl ImportList {
         rows
     }
 
-    fn selected_form_row(&self) -> FormRow {
+    pub(in crate::tui) fn selected_form_row(&self) -> FormRow {
         let rows = self.form_rows();
         rows.get(self.cursor.min(rows.len().saturating_sub(1)))
             .copied()
@@ -159,6 +161,7 @@ impl ImportList {
     }
 
     /// Key handler preserved for Welcome compatibility.
+    #[allow(dead_code)]
     pub(in crate::tui) fn handle_key(&mut self, code: KeyCode) -> Picked {
         if self.form_mode {
             return match self.handle_form_key(code, KeyModifiers::NONE) {
@@ -189,7 +192,11 @@ impl ImportList {
     }
 
     /// Key handler for Accounts Import form mode (`Import selected`, `Add account`, `Ctrl-G`).
-    fn handle_form_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> FormPicked {
+    pub(in crate::tui) fn handle_form_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> FormPicked {
         if modifiers.contains(KeyModifiers::CONTROL) {
             return if code == KeyCode::Char('g') {
                 FormPicked::Picked(self.submit_marked())
@@ -687,6 +694,7 @@ impl AccountsFrame<'_> {
 }
 
 /// Draws the Welcome checklist; `otherwise` says what to do when no CLI is installed.
+#[allow(dead_code)]
 pub(in crate::tui) fn render_list(
     theme: &Theme,
     list: &ImportList,

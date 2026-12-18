@@ -1,0 +1,40 @@
+
+  Copies credentials into isolated toly           Saved logins are replaced only if explicitly marked.
+  profiles.
+  Original CLI logins stay untouched.
+
+  No supported agent CLI found.
+
+  ▸ Add account manually
+    Skip setup
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Add  Ctrl-G Import  Space Mark  Esc Skip                                                ~/Projects/toly (main)

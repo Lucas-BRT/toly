@@ -1,7 +1,7 @@
 //! Input routing and legacy effect adapter for the first-run Welcome flow.
 
 use crate::tui::run::Interface;
-use crate::tui::run::screen::{ActionHint, CaptureMode, Manage, Screen, Step, Visit};
+use crate::tui::run::screen::{ActionHint, CaptureMode, Manage, Step};
 use crate::tui::welcome::WelcomeEffect;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 const BINDINGS: &[ActionHint] = &[
     ActionHint::new("Enter", "Continue"),
     ActionHint::new("Space", "Mark"),
-    ActionHint::new("s", "Skip step"),
+    ActionHint::new("Ctrl-G", "Import"),
     ActionHint::new("Esc", "Skip setup"),
 ];
 
@@ -43,17 +43,10 @@ pub(super) fn handle_key(
 }
 
 /// Translates a legacy [`WelcomeEffect`] into a loop [`Step`].
-pub(super) fn on_effect(interface: &mut Interface, effect: WelcomeEffect) -> Step {
+pub(super) fn on_effect(_interface: &mut Interface, effect: WelcomeEffect) -> Step {
     match effect {
         WelcomeEffect::None => Step::Stay,
         WelcomeEffect::Quit => Step::Quit,
-        WelcomeEffect::Login(id) => {
-            interface
-                .visits
-                .reset_to_root(Visit::new(Screen::Home, None));
-            interface.screen = Screen::Home;
-            Step::Login(id)
-        }
         effect => Step::Manage(Manage::Welcome(effect)),
     }
 }

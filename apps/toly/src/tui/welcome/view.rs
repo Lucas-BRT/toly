@@ -1,22 +1,21 @@
-//! Drawing the first-run setup flow across responsive tiers.
-
-use super::{Step, WelcomeState};
-use crate::ops::import::Imported;
-use crate::tui::accounts::import::render_list;
+//! Responsive first-run checklist.
+use super::WelcomeState;
+use crate::ops::import::ImportSource;
+use crate::tui::accounts::import::FormRow;
 use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
     BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
-    choice_line, render_responsive_shell,
+    TrackOrder, render_responsive_shell,
 };
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::Modifier;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::Line,
+    widgets::{Paragraph, Wrap},
+};
 use std::time::Duration;
-use toly_mascot::{Armadillo, Coat, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
+use toly_mascot::Mascot;
 
-/// Everything one frame of the setup is drawn from.
 pub(in crate::tui) struct WelcomeFrame<'a> {
     pub(in crate::tui) state: &'a WelcomeState,
     pub(in crate::tui) theme: &'a Theme,
@@ -24,66 +23,9 @@ pub(in crate::tui) struct WelcomeFrame<'a> {
     pub(in crate::tui) elapsed: Duration,
 }
 
-struct StepChrome {
-    selected_action: Option<&'static str>,
-    esc_label: Option<&'static str>,
-    secondary: &'static [(&'static str, &'static str)],
-    content_rows: u16,
-}
-
 impl WelcomeFrame<'_> {
-    fn step_chrome(&self) -> StepChrome {
-        match &self.state.step {
-            Step::Import(list) if list.has_nothing_to_import() => StepChrome {
-                selected_action: Some("Next"),
-                esc_label: Some("Skip"),
-                secondary: &[("s", "Skip step")],
-                content_rows: 8,
-            },
-            Step::Import(_) => StepChrome {
-                selected_action: Some("Import"),
-                esc_label: Some("Skip"),
-                secondary: &[("Space", "Mark"), ("s", "Skip step")],
-                content_rows: 12,
-            },
-            Step::Share { .. } => StepChrome {
-                selected_action: Some("Next"),
-                esc_label: Some("Skip"),
-                secondary: &[("s", "Skip step")],
-                content_rows: 12,
-            },
-            Step::Armadillo { .. } => StepChrome {
-                selected_action: Some("Next"),
-                esc_label: Some("Skip"),
-                secondary: &[("s", "Skip step")],
-                content_rows: SPRITE_ROWS + 9,
-            },
-            Step::Summary { imported, .. } => {
-                let has_login = imported.iter().any(|a| a.needs_login);
-                let verb = if has_login { "Continue" } else { "Home" };
-                StepChrome {
-                    selected_action: Some(verb),
-                    esc_label: Some("Home"),
-                    secondary: &[],
-                    content_rows: 12,
-                }
-            }
-            Step::Done => StepChrome {
-                selected_action: None,
-                esc_label: None,
-                secondary: &[],
-                content_rows: 1,
-            },
-        }
-    }
-
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let StepChrome {
-            selected_action,
-            esc_label,
-            secondary,
-            content_rows,
-        } = self.step_chrome();
+        let _ = (self.mascot, self.elapsed);
         let status = self.state.notice.as_deref().map(|text| ShellStatus {
             text,
             role: ThemeRole::Attention,
@@ -92,168 +34,139 @@ impl WelcomeFrame<'_> {
             title: "Toly / Welcome",
             title_right: None,
             context: "First-run setup",
-            selected_action,
+            selected_action: Some(if self.state.scan_failed {
+                if self.state.failure_add {
+                    "Add"
+                } else {
+                    "Retry"
+                }
+            } else {
+                match self.state.list.selected_form_row() {
+                    FormRow::Submit => "Import",
+                    FormRow::Candidate(_) => "Mark",
+                    FormRow::AddAccount => "Add",
+                    FormRow::Cancel => "Skip",
+                }
+            }),
             hints: ShellHints {
-                esc_label,
+                esc_label: Some("Skip"),
                 menu: false,
                 help: false,
-                secondary,
+                secondary: &[("Ctrl-G", "Import"), ("Space", "Mark")],
                 override_mode: None,
             },
             status,
-            tracks: BodyTracks::SingleColumn,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
             bands: SpanningBands::default(),
-            footer: FooterBehavior::Responsive { content_rows },
+            footer: FooterBehavior::Responsive { content_rows: 16 },
         };
         let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
             return;
         };
-
-        match &self.state.step {
-            Step::Share { share } => {
-                self.render_share(frame, regions.primary, *share);
-            }
-            Step::Armadillo { text_only } => {
-                self.render_armadillo(frame, regions.primary, *text_only);
-            }
-            Step::Import(list) => {
-                render_list(
-                    self.theme,
-                    list,
-                    frame,
-                    regions.primary,
-                    "Press Enter or s to continue; you can add accounts on Home.",
-                );
-            }
-            Step::Summary { imported, button } => {
-                let lines = self.summary_lines(imported, *button);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }),
-                    regions.primary,
-                );
-            }
-            Step::Done => {}
+        let (left, right) = self.lines(regions.tracks.is_none());
+        let left_area = regions.tracks.map_or(regions.primary, |t| t.left);
+        frame.render_widget(Paragraph::new(left).wrap(Wrap { trim: false }), left_area);
+        if let Some(tracks) = regions.tracks {
+            frame.render_widget(
+                Paragraph::new(right).wrap(Wrap { trim: false }),
+                tracks.right,
+            );
         }
     }
-
-    /// What sharing sends and what it never sends, with the choice.
-    fn render_share(&self, frame: &mut Frame<'_>, area: Rect, share: bool) {
-        let lines = vec![
+    fn lines(&self, single_column: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let selected = self.state.list.selected_form_row();
+        let row = |selected: bool, text: String| {
             Line::styled(
-                "Share anonymous usage with the community?",
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-            Line::raw(
-                "It measures how much a 5-hour or weekly limit really holds, per model, \
-                 and shows when a provider quietly starts giving less.",
-            ),
-            Line::raw(""),
-            Line::styled(
-                "Sent: token counts, quota drops, model, effort and plan tier.",
-                self.theme.muted(),
-            ),
-            Line::styled(
-                "Never sent: prompts, code, file names, account names or times of day.",
-                self.theme.muted(),
-            ),
-            Line::raw(""),
-            choice_line(self.theme, share, "yes, share anonymously"),
-            choice_line(self.theme, !share, "no, keep everything on this computer"),
-            Line::raw(""),
-            Line::styled(
-                "Your own usage is always recorded locally. 5 Settings changes this later.",
-                self.theme.muted(),
-            ),
-        ];
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-    }
-
-    /// The armadillo as it is drawn everywhere, with the question about it.
-    fn render_armadillo(&self, frame: &mut Frame<'_>, area: Rect, text_only: bool) {
-        let [sprite, _, question] = Layout::vertical([
-            Constraint::Length(SPRITE_ROWS),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        let [_, place, _] = Layout::horizontal([
-            Constraint::Fill(1),
-            Constraint::Length(MAIN_COLUMNS.min(sprite.width)),
-            Constraint::Fill(1),
-        ])
-        .areas(sprite);
-        let coat = Coat::for_connected(&[toly_core::ProviderKind::Claude])[0];
-        let armadillo = Armadillo::new(SpriteSize::Main, Posture::Open);
-        frame.render_widget(self.mascot.widget(&armadillo, coat, self.elapsed), place);
-        let lines = vec![
-            Line::styled("Does the armadillo look right?", self.theme.heading()),
-            Line::styled(
-                "It should be a clear shape, with no gaps or stray characters.",
-                self.theme.muted(),
-            ),
-            Line::raw(""),
-            choice_line(self.theme, !text_only, "yes, keep it"),
-            choice_line(self.theme, text_only, "no, use text only"),
-            Line::raw(""),
-            Line::styled("5 Settings changes it later.", self.theme.muted()),
-        ];
-        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), question);
-    }
-
-    fn summary_lines(&self, imported: &[Imported], button: usize) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::styled("Ready", self.theme.heading()), Line::raw("")];
-        if imported.is_empty() {
-            lines.push(Line::raw(
-                "Nothing was imported yet. You can add or import accounts on Home.",
-            ));
-        } else {
-            for account in imported {
-                if account.needs_login {
-                    lines.push(Line::styled(
-                        format!("  ! {} — needs login before running", account.id),
-                        self.theme.warn(),
-                    ));
+                format!("{} {text}", if selected { "▸" } else { " " }),
+                if selected {
+                    self.theme.selected()
                 } else {
-                    lines.push(Line::styled(
-                        format!("  ✓ {} — imported into isolated profile", account.id),
-                        self.theme.leaf(),
-                    ));
+                    self.theme.ink()
+                },
+            )
+        };
+        left.push(Line::raw("Copies credentials into isolated toly profiles."));
+        left.push(Line::raw("Original CLI logins stay untouched."));
+        left.push(Line::raw(""));
+        if self.state.scan_failed {
+            left.push(row(!self.state.failure_add, "Retry discovery".into()));
+            left.push(row(self.state.failure_add, "Add account manually".into()));
+        } else if let Some(items) = &self.state.list.items {
+            if items
+                .iter()
+                .any(|item| item.candidate.source.can_be_imported())
+            {
+                left.push(row(
+                    selected == FormRow::Submit,
+                    format!("Import selected ({})", self.state.list.marked_count()),
+                ));
+                left.push(Line::raw(""));
+            }
+            if items.is_empty() {
+                left.push(Line::raw("No supported agent CLI found."));
+            }
+            for (index, item) in items.iter().enumerate() {
+                let candidate = &item.candidate;
+                let mark = if !candidate.source.can_be_imported() {
+                    " "
+                } else if item.marked {
+                    "●"
+                } else {
+                    "○"
+                };
+                let effect = if candidate.replaces_login {
+                    "replaces saved login".to_owned()
+                } else {
+                    match candidate.source {
+                        ImportSource::Files(_) | ImportSource::Export => "copies login".into(),
+                        ImportSource::Nothing => "registers; log in later".into(),
+                        ImportSource::Registered => "already imported".into(),
+                        ImportSource::NameTaken(_) => "name already in use".into(),
+                    }
+                };
+                left.push(row(
+                    selected == FormRow::Candidate(index),
+                    format!("{mark} {}  {}", candidate.provider, candidate.id),
+                ));
+                right.push(Line::raw(format!(
+                    "{}  {}  {effect}",
+                    candidate.provider, candidate.id
+                )));
+                if single_column {
+                    left.push(Line::raw(format!("    {effect}")));
                 }
             }
-        }
-        lines.push(Line::raw(""));
-        let first_unauthed = imported.iter().find(|a| a.needs_login);
-        let mut btn_spans = vec![Span::raw("  ")];
-        if let Some(account) = first_unauthed {
-            let primary_style = if button == 0 {
-                self.theme.selected().add_modifier(Modifier::BOLD)
-            } else {
-                self.theme.heading()
-            };
-            let home_style = if button == 1 {
-                self.theme.selected().add_modifier(Modifier::BOLD)
-            } else {
-                self.theme.ink()
-            };
-            btn_spans.push(Span::styled(
-                format!("[ Log in to {} now ]", account.id),
-                primary_style,
+            left.push(Line::raw(""));
+            left.push(row(
+                selected == FormRow::AddAccount,
+                "Add account manually".into(),
             ));
-            btn_spans.push(Span::raw("   "));
-            btn_spans.push(Span::styled("[ Go to Home ]", home_style));
+            left.push(row(selected == FormRow::Cancel, "Skip setup".into()));
         } else {
-            btn_spans.push(Span::styled(
-                "[ Go to Home ]",
-                self.theme.selected().add_modifier(Modifier::BOLD),
+            left.push(Line::raw("Looking for installed CLIs..."));
+            left.push(row(
+                selected == FormRow::AddAccount,
+                "Add account manually".into(),
             ));
+            left.push(row(selected == FormRow::Cancel, "Skip setup".into()));
         }
-        lines.push(Line::from(btn_spans));
-        lines.extend([
-            Line::raw(""),
-            Line::styled("Top tabs (press 1-6 anytime):", self.theme.muted()),
-            Line::raw("  1 Home   2 Accounts   3 Sessions   4 Usage   5 Settings   6 Doctor"),
-        ]);
-        lines
+        if !self.state.imported.is_empty() {
+            let names = self
+                .state
+                .imported
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            left.push(Line::raw(format!("Imported: {names}")));
+            left.push(Line::raw(format!("Log in: {names} (Accounts).")));
+        }
+        right.insert(
+            0,
+            Line::raw("Saved logins are replaced only if explicitly marked."),
+        );
+        (left, right)
     }
 }

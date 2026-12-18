@@ -403,12 +403,10 @@ fn the_setup_hands_its_answers_to_the_loop() {
     interface.welcome = WelcomeState::start();
     interface.welcome.found(Vec::new());
 
-    // Nothing to import: enter moves on to the sharing question.
-    assert_eq!(world.press(&mut interface, KeyCode::Enter), Step::Stay);
-    assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
+    // Empty discovery offers the manual Add action first.
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),
-        Step::Manage(Manage::Welcome(WelcomeEffect::Share { share: false }))
+        Step::Manage(Manage::Welcome(WelcomeEffect::Add))
     );
     assert_eq!(
         world.press(&mut interface, KeyCode::Esc),
