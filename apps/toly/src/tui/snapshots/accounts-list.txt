@@ -13,7 +13,7 @@
 │                                                                              │
 │ sort ‹ state ›   show ‹ all ›   provider ‹ all ›                             │
 │                                                                              │
-│ codex-home, codex, priority 50, "Home", 0 sessions                           │
+│ codex-home, codex, priority 50, "Home", 0 active sessions                    │
 │ default:unknown(1h30m)                                                       │
 │                                                                              │
 │                                                                              │

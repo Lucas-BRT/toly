@@ -224,7 +224,7 @@ impl AccountsFrame<'_> {
         let sessions = status.map_or(0, |s| s.sessions.count());
         let mut lines = vec![Line::styled(
             format!(
-                " {}, {}, priority {}, \"{}\", {sessions} sessions",
+                " {}, {}, priority {}, \"{}\", {sessions} active sessions",
                 account.id, account.provider, account.priority, account.label
             ),
             self.theme.heading(),
