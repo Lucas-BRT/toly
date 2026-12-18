@@ -6,7 +6,7 @@
     Save changes                                  ~/.local/share/toly/profiles/claude/claude-work
     Cancel
                                                   A lower priority is preferred first.
-                                                  sharing isolated login: provider login is separate; other tools
+                                                  Sharing isolated login: provider login is separate; other tools
                                                   shared
 
 
