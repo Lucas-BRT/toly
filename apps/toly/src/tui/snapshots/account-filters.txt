@@ -12,7 +12,7 @@
 
     Provider
     All providers (current)
-    Claude
+    Claude Code
     Codex
 
 
