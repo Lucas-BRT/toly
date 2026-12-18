@@ -19,6 +19,17 @@ use toly_core::{
 /// Accounts shown at once; the list scrolls beyond that.
 const VISIBLE_ROWS: u16 = 8;
 
+/// Formats an account ID into `width` chars, using `…` when truncated and keeping a trailing space.
+fn format_name(id: &str, width: usize) -> String {
+    let max_chars = width.saturating_sub(1);
+    if id.chars().count() <= max_chars {
+        format!("{id:<width$}")
+    } else {
+        let kept: String = id.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{kept}… ")
+    }
+}
+
 /// Width of the account column.
 const NAME_WIDTH: usize = 16;
 /// Width of the state column (fits "login needed" and "not measured").
@@ -198,10 +209,10 @@ impl AccountsFrame<'_> {
         let badge = state.label();
         let (five_left, five_reset) = quota_cells(status, WindowPeriod::FiveHours, self.data.now);
         let (week_left, week_reset) = quota_cells(status, WindowPeriod::Week, self.data.now);
-        let name: String = account.id.as_str().chars().take(NAME_WIDTH - 1).collect();
+        let name = format_name(account.id.as_str(), NAME_WIDTH);
         let line = Line::from(vec![
             Span::raw(if selected { " > " } else { "   " }),
-            Span::raw(format!("{name:<NAME_WIDTH$}")),
+            Span::raw(name),
             Span::styled(
                 format!("{badge:<STATE_WIDTH$}"),
                 state_style(state, self.theme),

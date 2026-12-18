@@ -175,9 +175,9 @@ pub(super) fn all_buckets_left(status: &AccountStatus, now: DateTime<Utc>) -> Op
                 None => &window.window_name,
             };
             if window.bucket == default_bucket {
-                Some(format!("{period} {bar} {remaining} left"))
+                Some(format!("{period} {bar} {remaining}"))
             } else {
-                Some(format!("{} {period} {bar} {remaining} left", window.bucket))
+                Some(format!("{} {period} {bar} {remaining}", window.bucket))
             }
         })
         .collect();
@@ -380,7 +380,7 @@ mod tests {
         let summary = all_buckets_left(&status, now).expect("summary");
         assert_eq!(
             summary,
-            "gemini week ░░░░░ 0% left | claude 5h █░░░░ 30% left | claude week ███░░ 65% left"
+            "gemini week ░░░░░ 0% | claude 5h █░░░░ 30% | claude week ███░░ 65%"
         );
     }
 }

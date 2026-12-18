@@ -8,9 +8,27 @@ use std::path::Path;
 /// Maximum characters kept in a normalized session title.
 const MAX_TITLE_CHARS: usize = 80;
 
+/// Strips leading `<local-command-caveat>...</local-command-caveat>` wrappers injected by CLIs.
+fn strip_caveat_tags(mut text: &str) -> &str {
+    const OPEN: &str = "<local-command-caveat>";
+    const CLOSE: &str = "</local-command-caveat>";
+    loop {
+        let trimmed = text.trim_start();
+        let Some(rest) = trimmed.strip_prefix(OPEN) else {
+            return trimmed;
+        };
+        if let Some(end) = rest.find(CLOSE) {
+            text = &rest[end + CLOSE.len()..];
+        } else {
+            return "";
+        }
+    }
+}
+
 /// Normalizes whitespace and caps a session title at [`MAX_TITLE_CHARS`].
 pub(crate) fn clean_title(raw: &str) -> Option<String> {
-    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = strip_caveat_tags(raw);
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
@@ -70,4 +88,32 @@ impl crate::process::Caller for TestCaller {
     }
 
     fn notice(&self, _message: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+
+    #[test]
+    fn clean_title_strips_local_command_caveat_tags() {
+        assert_eq!(
+            clean_title(
+                "<local-command-caveat>The command below was run directly in Claude</local-command-caveat> Fix bug"
+            )
+            .as_deref(),
+            Some("Fix bug")
+        );
+        assert_eq!(
+            clean_title("<local-command-caveat>The command below was run directly in Claude"),
+            None
+        );
+        assert_eq!(
+            clean_title("<local-command-caveat>caveat</local-command-caveat>"),
+            None
+        );
+        assert_eq!(
+            clean_title("Normal prompt").as_deref(),
+            Some("Normal prompt")
+        );
+    }
 }

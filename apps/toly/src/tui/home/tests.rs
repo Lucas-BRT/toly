@@ -980,7 +980,7 @@ fn detail_falls_back_to_active_window_bucket_instead_of_unmeasured() {
     assert!(
         model.herd[0]
             .detail
-            .contains("gemini-pro 5h ███░░ 72% left"),
+            .contains("gemini-pro 5h ███░░ 72%"),
         "detail was: {}",
         model.herd[0].detail
     );

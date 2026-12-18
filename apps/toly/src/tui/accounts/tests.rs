@@ -1038,3 +1038,13 @@ proptest::proptest! {
         proptest::prop_assert_eq!(after, chosen);
     }
 }
+
+#[test]
+fn accounts_table_truncates_long_account_ids_with_ellipsis() {
+    let world = World::new()
+        .account("lucasbrt-e-codex", ProviderKind::Codex)
+        .window("5h", "default", Some(90));
+    let rendered = world.screen(&AccountsState::default(), None);
+    let line = World::line_with(&rendered, "lucasbrt");
+    assert!(line.contains("lucasbrt-e-cod… "), "{line}");
+}
