@@ -2,7 +2,7 @@
     Account           Agent       State            Window      Quota left
 
   ▸ codex-home        Codex       ◷ Cooldown       —                   Unknown
-    Checked never    Next reset 10:30
+    Checked never    Next reset 13:30
 
 
     claude-work       Claude Code ● Ready          5h          ━━━━─────   47%
