@@ -3010,3 +3010,61 @@ fn account_forms_responsive_and_goldens() {
         draw(state, Viewport::LAPTOP, &theme).assert_snapshot(golden);
     }
 }
+
+#[test]
+fn accounts_table_hides_auth_markers_and_labels_non_percentage_metrics() {
+    let mut world = World::new().account("claude-host", ProviderKind::Claude);
+    let now = world.now;
+    world.status().windows.push(toly_core::QuotaWindow {
+        window_name: "auth:pro".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: None,
+        resets_at: Some(now + TimeDelta::days(30)),
+        remaining_hundredths: None,
+    });
+    world.status().metrics.push(toly_core::Metric {
+        scope: toly_core::MetricScope::Account,
+        period: Some(toly_core::MetricPeriod::Month),
+        reading: toly_core::MetricReading::Spend {
+            used: toly_core::Money {
+                minor: 0,
+                currency: "BRL".to_owned(),
+                exponent: 2,
+            },
+            limit: None,
+        },
+        role: toly_core::MetricRole::Reserve { usable: false },
+    });
+    world.status().metrics.push(toly_core::Metric {
+        scope: toly_core::MetricScope::Account,
+        period: None,
+        reading: toly_core::MetricReading::Credits {
+            balance: None,
+            unlimited: false,
+        },
+        role: toly_core::MetricRole::Reserve { usable: false },
+    });
+    world.status().metrics.push(toly_core::Metric {
+        scope: toly_core::MetricScope::Account,
+        period: Some(toly_core::MetricPeriod::Month),
+        reading: toly_core::MetricReading::Requests {
+            meter: toly_core::RequestQuota::CopilotChat,
+            limit: std::num::NonZeroU64::new(200).expect("non-zero"),
+            count: Some(toly_core::RequestCount::Used(184)),
+            resets_at: None,
+        },
+        role: toly_core::MetricRole::Informational,
+    });
+    let screen = world.screen(&AccountsState::default(), None);
+    assert!(
+        !screen.contains("auth:pro"),
+        "auth marker leaked into Window column:\n{screen}"
+    );
+    for expected in ["Spend", "Credits", "Chat"] {
+        assert!(screen.contains(expected), "missing `{expected}`:\n{screen}");
+    }
+    assert!(
+        !screen.contains("Requests"),
+        "non-request metrics should not be labeled Requests:\n{screen}"
+    );
+}

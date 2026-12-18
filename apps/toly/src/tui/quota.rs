@@ -10,8 +10,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
 use toly_core::{
-    AccountConfig, AccountHealth, AccountStatus, ModelBucket, ProviderKind, QuotaWindow,
-    RESET_LABEL, RemainingPercent, WindowState,
+    AccountConfig, AccountHealth, AccountStatus, Metric, MetricReading, ModelBucket, ProviderKind,
+    QuotaWindow, RESET_LABEL, RemainingPercent, RequestQuota, WindowState,
 };
 
 /// From this age or distance on, time is told in days.
@@ -565,6 +565,45 @@ pub(super) fn health_style(health: AccountHealth, theme: &Theme) -> Style {
 #[allow(dead_code)]
 pub(super) fn window_label(provider: Option<ProviderKind>, window: &QuotaWindow) -> String {
     window_name(provider, window)
+}
+
+/// Short column label for a non-percentage usage metric (`Spend`, `Credits`, `Chat`, etc.).
+pub(super) const fn metric_window_label(metric: &Metric, roomy: bool) -> &'static str {
+    match metric.reading {
+        MetricReading::Spend { .. } => "Spend",
+        MetricReading::Credits { .. } => "Credits",
+        MetricReading::Allowance { .. } => {
+            if roomy {
+                "Allowance"
+            } else {
+                "Cap"
+            }
+        }
+        MetricReading::Requests {
+            meter: RequestQuota::CopilotChat,
+            ..
+        } => "Chat",
+        MetricReading::Requests {
+            meter: RequestQuota::CopilotPremium,
+            ..
+        } => {
+            if roomy {
+                "Premium"
+            } else {
+                "Prem."
+            }
+        }
+        MetricReading::Requests {
+            meter: RequestQuota::OpenRouterFree,
+            ..
+        } => {
+            if roomy {
+                "Requests"
+            } else {
+                "Req."
+            }
+        }
+    }
 }
 
 #[cfg(test)]

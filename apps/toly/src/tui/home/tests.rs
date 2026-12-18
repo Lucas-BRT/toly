@@ -997,21 +997,8 @@ fn menu_search_and_empty_palette_snapshots() {
 fn all_old_palette_verbs_resolve() {
     let model = two_accounts().model();
     for verb in [
-        "run",
-        "resume",
-        "accounts",
-        "telemetry",
-        "add",
-        "import",
-        "login",
-        "probe",
-        "routing",
-        "doctor",
-        "settings",
-        "setup",
-        "update",
-        "help",
-        "quit",
+        "run", "resume", "accounts", "usage", "add", "import", "login", "probe", "routing",
+        "doctor", "settings", "setup", "update", "help", "quit",
     ] {
         let query = format!("/{verb}");
         assert!(
@@ -1841,5 +1828,48 @@ fn menu_unavailable_provider_uses_display_name() {
             .iter()
             .any(|entry| entry.label == "Run claude"),
         "expected no lowercase 'Run claude' entry"
+    );
+}
+
+#[test]
+fn launch_accounts_table_hides_auth_marker_and_labels_spend_metric() {
+    let mut world = World::default().account("claude-host", ProviderKind::Claude);
+    let current = now();
+    let status = world.statuses.last_mut().expect("claude-host status");
+    status.windows.push(toly_core::QuotaWindow {
+        window_name: "auth:pro".to_owned(),
+        bucket: ModelBucket::default_bucket(),
+        remaining: None,
+        resets_at: Some(current + TimeDelta::days(30)),
+        remaining_hundredths: None,
+    });
+    status.metrics.push(toly_core::Metric {
+        scope: toly_core::MetricScope::Account,
+        period: Some(toly_core::MetricPeriod::Month),
+        reading: toly_core::MetricReading::Spend {
+            used: toly_core::Money {
+                minor: 0,
+                currency: "BRL".to_owned(),
+                exponent: 2,
+            },
+            limit: None,
+        },
+        role: toly_core::MetricRole::Reserve { usable: false },
+    });
+    let model = world.model();
+    let text = screen_at(
+        &HomeState::default(),
+        &model,
+        Viewport::FULL_SCREEN,
+        ColorCapability::TrueColor,
+    )
+    .single_spaced_text();
+    assert!(
+        !text.contains("auth:pro"),
+        "auth marker leaked into Launch Window column:\n{text}"
+    );
+    assert!(
+        text.contains("Spend"),
+        "missing Spend metric label on Launch:\n{text}"
     );
 }
