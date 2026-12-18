@@ -64,6 +64,7 @@ impl Host for Probing {
     fn edit_account(
         &mut self,
         _: &AccountId,
+        _: Option<&AccountId>,
         _: Option<AccountLabel>,
         _: Option<Priority>,
     ) -> Result<()> {

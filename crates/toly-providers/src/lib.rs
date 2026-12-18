@@ -3,14 +3,18 @@
 pub mod adapter;
 #[cfg(target_os = "linux")]
 mod codex_daemon;
+pub mod config_sync;
 pub mod error;
 pub mod isolation;
+pub mod mcp_drift;
+pub mod mcp_manage;
 pub mod migration;
 pub mod mirror;
 pub mod process;
 mod process_scan;
 pub mod provider;
 mod session_util;
+pub mod skills;
 mod translation;
 
 pub use adapter::{

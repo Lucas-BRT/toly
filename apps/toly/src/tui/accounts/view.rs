@@ -42,7 +42,7 @@ const DETAIL_KEYS: &[(&str, &str)] = &[
     ("← / esc", "back to accounts list"),
     ("enter", "run on this account"),
     ("l", "log in, leaving toly"),
-    ("e", "edit label and priority"),
+    ("e", "edit name, label and priority"),
     ("d / space", "enable or disable in routing"),
     ("x", "remove account"),
     ("r", "probe every account"),

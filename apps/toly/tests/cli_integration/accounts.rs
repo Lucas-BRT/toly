@@ -331,6 +331,36 @@ fn rm_purge_deletes_profile_and_doctor_warns_on_orphans() {
     assert!(!doctor.contains("purge-me"), "{doctor}");
 }
 
+/// #200: a profile file shadowing agy's shared `mcp_config.json` is linked, and doctor
+/// names the backup it leaves.
+#[cfg(unix)]
+#[test]
+fn run_links_shadowed_agy_mcp_config_and_doctor_names_the_backup() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.gemini/config/mcp_config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    fs::write(&host, r#"{"mcpServers":{"host":{}}}"#).unwrap();
+    let mock = env.write_mock_script("mock-agy.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "agy", "agy-main", "--no-login", "--binary", &mock]);
+    let own = env
+        .dir
+        .path()
+        .join("data/toly/profiles/agy/agy-main/home/.gemini/config/mcp_config.json");
+    let _ = fs::remove_file(&own);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, r#"{"mcpServers":{"stale":{}}}"#).unwrap();
+
+    env.run_ok(&["run", "agy-main"]);
+
+    assert_eq!(fs::read_link(&own).unwrap(), host);
+    let doctor = env.run_ok(&["doctor"]);
+    assert!(
+        doctor.contains("moved an existing entry aside")
+            && doctor.contains("mcp_config.json.toly-backup"),
+        "{doctor}"
+    );
+}
+
 #[test]
 fn ls_accepts_legacy_locked_probe_error_from_older_state_json() {
     let env = TestEnv::new();
@@ -691,4 +721,797 @@ fn add_and_edit_share_between_accounts_flag_persists_atomic_policy() {
         .find_account(&"claude-scoped".parse().expect("id"))
         .expect("account");
     assert_eq!(acc.share_between_accounts.to_string(), "none");
+}
+
+/// #194 / #202: doctor names MCP servers that drifted, without printing their arguments.
+#[test]
+fn doctor_reports_mcp_drift_between_profile_host_and_clis() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let write = |path: std::path::PathBuf, body: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write(
+        home.join(".copilot/mcp-config.json"),
+        r#"{"mcpServers":{"mem":{"command":"/bin/sh","args":["-c","secret-token"]}}}"#,
+    );
+    write(
+        home.join(".config/opencode/opencode.json"),
+        r#"{"mcp":{"servers":{"mem":{"type":"local","command":["mise","exec"]}}}}"#,
+    );
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&[
+        "add",
+        "copilot",
+        "copilot-main",
+        "--no-login",
+        "--binary",
+        &mock,
+    ]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/copilot-main/mcp-config.json");
+    write(
+        profile,
+        r#"{"mcpServers":{"mem":{"command":"mise"},"gone":{}}}"#,
+    );
+
+    let doctor = env.run_cli(&["doctor"]);
+    let out = String::from_utf8_lossy(&doctor.stdout);
+
+    assert!(
+        out.contains("MCP server 'mem' is defined 2 ways: ~/.copilot/mcp-config.json vs ~/.config/opencode/opencode.json"),
+        "{out}"
+    );
+    assert!(out.contains("MCP server 'mem' in "), "{out}");
+    assert!(
+        out.contains("differs from the one in ~/.copilot/mcp-config.json"),
+        "{out}"
+    );
+    assert!(out.contains("MCP server 'gone' is in "), "{out}");
+    assert!(!out.contains("secret-token"), "{out}");
+}
+
+/// #194: `config sync` prints the plan, writes only with `--apply`, keeps profile-only servers.
+#[test]
+fn config_sync_updates_profile_mcp_servers_only_with_apply() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.copilot/mcp-config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    fs::write(
+        &host,
+        r#"{"mcpServers":{"mem":{"command":"/bin/sh"},"new":{"command":"n"}}}"#,
+    )
+    .unwrap();
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "copilot", "cp-main", "--no-login", "--binary", &mock]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/cp-main/mcp-config.json");
+    let mine = r#"{"mcpServers":{"mem":{"command":"mise"},"own":{"command":"o"}}}"#;
+    fs::write(&profile, mine).unwrap();
+
+    let plan = env.run_ok(&["config", "sync"]);
+    for line in [
+        "update  mcpServers.mem",
+        "add     mcpServers.new",
+        "keep    mcpServers.own",
+        "Nothing written",
+    ] {
+        assert!(plan.contains(line), "missing {line:?}:\n{plan}");
+    }
+    assert_eq!(fs::read_to_string(&profile).unwrap(), mine);
+
+    let applied = env.run_ok(&["config", "sync", "--apply", "--account", "cp-main"]);
+    assert!(applied.contains("Updated 1 file(s)"), "{applied}");
+    let synced: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(
+        synced,
+        serde_json::json!({"mcpServers":{
+            "mem":{"command":"/bin/sh"},"new":{"command":"n"},"own":{"command":"o"}
+        }})
+    );
+    assert_eq!(
+        fs::read_to_string(profile.with_file_name("mcp-config.json.toly-sync-backup")).unwrap(),
+        mine
+    );
+    let again = env.run_ok(&["config", "sync"]);
+    assert!(again.contains("keep    mcpServers.own"), "{again}");
+    assert!(again.contains("already match"), "{again}");
+
+    let unknown = env.run_cli(&["config", "sync", "--account", "nope"]);
+    assert!(!unknown.status.success());
+}
+
+/// #194: `toly run` syncs settings by default; `config-sync off` keeps the old add-only merge.
+/// `mcp-sync`, the setting's former name, still works.
+#[test]
+fn run_syncs_profile_settings_unless_config_sync_is_off() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.copilot/mcp-config.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let mock = env.write_mock_script("mock-copilot.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "copilot", "cp-main", "--no-login", "--binary", &mock]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/copilot/cp-main/mcp-config.json");
+    let stale = r#"{"mcpServers":{"mem":{"command":"mise"},"own":{"command":"o"}}}"#;
+    fs::write(&host, r#"{"mcpServers":{"mem":{"command":"/bin/sh"}}}"#).unwrap();
+
+    assert_eq!(env.run_ok(&["config", "get", "config-sync"]).trim(), "on");
+    env.run_ok(&["config", "set", "mcp-sync", "off"]);
+    assert_eq!(env.run_ok(&["config", "get", "config-sync"]).trim(), "off");
+    fs::write(&profile, stale).unwrap();
+    env.run_ok(&["run", "cp-main"]);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), stale);
+
+    env.run_ok(&["config", "set", "config-sync", "on"]);
+    let run = env.run_cli(&["run", "cp-main"]);
+    assert!(run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("updated 'mcpServers.mem' in 'cp-main'"),
+        "{stderr}"
+    );
+    let synced: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(
+        synced,
+        serde_json::json!({"mcpServers":{"mem":{"command":"/bin/sh"},"own":{"command":"o"}}})
+    );
+}
+
+/// #201: `toly mcp` writes one server in every CLI's format, per account when asked.
+#[test]
+fn mcp_add_ls_rm_cover_home_files_and_profiles() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    for (provider, id) in [
+        ("claude", "claude-a"),
+        ("opencode", "oc-a"),
+        ("agy", "agy-a"),
+    ] {
+        env.run_ok(&["add", provider, id, "--no-login", "--binary", &mock]);
+    }
+    let json = |path: std::path::PathBuf| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    };
+
+    let added = env.run_ok(&[
+        "mcp", "add", "mem", "-e", "LEVEL=1", "--", "/bin/mem", "serve",
+    ]);
+    assert!(added.contains("added    mem in ~/.claude.json"), "{added}");
+    assert!(
+        !home.join(".codex/config.toml").exists(),
+        "no codex account"
+    );
+    assert_eq!(
+        json(home.join(".claude.json"))["mcpServers"]["mem"],
+        serde_json::json!({"type":"stdio","command":"/bin/mem","args":["serve"],"env":{"LEVEL":"1"}})
+    );
+    assert_eq!(
+        json(home.join(".config/opencode/opencode.json"))["mcp"]["servers"]["mem"]["command"],
+        serde_json::json!(["/bin/mem", "serve"])
+    );
+
+    let one = env.run_ok(&[
+        "mcp",
+        "add",
+        "docs",
+        "--url",
+        "https://example.test/mcp",
+        "--account",
+        "claude-a",
+        "--account",
+        "agy-a",
+    ]);
+    assert!(one.contains("added    docs in claude-a"), "{one}");
+    assert!(
+        one.contains("skipped  agy-a: its profile links ~/.gemini/config/mcp_config.json"),
+        "{one}"
+    );
+    assert!(
+        json(home.join(".claude.json"))["mcpServers"]
+            .get("docs")
+            .is_none()
+    );
+
+    let table = env.run_ok(&["mcp", "ls"]);
+    let row = |name: &str| {
+        table
+            .lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_default()
+            .split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row("SERVER"), ["claude-a", "oc-a", "agy-a"], "{table}");
+    assert_eq!(row("docs"), ["profile", "-", "-"], "{table}");
+    assert_eq!(row("mem"), ["ok", "ok", "ok"], "{table}");
+
+    let removed = env.run_ok(&["mcp", "rm", "mem"]);
+    assert!(removed.contains("removed  mem in claude-a"), "{removed}");
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-a/.claude.json");
+    assert!(json(profile)["mcpServers"].get("mem").is_none());
+    assert!(!env.run_cli(&["mcp", "rm", "mem"]).status.success());
+
+    for bad in [
+        &["mcp", "add", "bad name", "--", "x"][..],
+        &["mcp", "add", "nothing"],
+        &["mcp", "add", "h", "--header", "A: b", "--", "x"],
+    ] {
+        assert!(!env.run_cli(bad).status.success(), "{bad:?}");
+    }
+}
+
+/// #201 phase 2: `--secret` keeps the value out of every config; the wrapper hands it over.
+#[cfg(unix)]
+#[test]
+fn mcp_secret_reaches_the_server_through_the_wrapper_and_no_config() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "copilot", "cp-a", "--no-login", "--binary", &mock]);
+    let secret = env.dir.path().join("token");
+    fs::write(&secret, "s3cr3t\n").unwrap();
+    let secret_arg = format!("API_TOKEN={}", secret.display());
+
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+    let open = env.run_cli(&["mcp", "add", "mem", "--secret", &secret_arg, "--", "x"]);
+    assert!(!open.status.success());
+    assert!(String::from_utf8_lossy(&open.stderr).contains("chmod 600"));
+    assert!(!home.join(".claude.json").exists(), "nothing written");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let remote = [
+        "mcp",
+        "add",
+        "web",
+        "--url",
+        "https://x.test",
+        "--secret",
+        &secret_arg,
+    ];
+    assert!(!env.run_cli(&remote).status.success());
+
+    let out_file = env.dir.path().join("seen");
+    let script = format!(
+        r#"printf '%s %s' "$API_TOKEN" "$LEVEL" > '{}'"#,
+        out_file.display()
+    );
+    let added = env.run_ok(&[
+        "mcp",
+        "add",
+        "mem",
+        "--secret",
+        &secret_arg,
+        "-e",
+        "LEVEL=1",
+        "--",
+        "/bin/sh",
+        "-c",
+        &script,
+    ]);
+    assert!(
+        added.contains("secrets  API_TOKEN read from their files"),
+        "{added}"
+    );
+
+    for config in [
+        home.join(".claude.json"),
+        home.join(".copilot/mcp-config.json"),
+    ] {
+        assert!(
+            !fs::read_to_string(&config).unwrap().contains("s3cr3t"),
+            "{config:?}"
+        );
+    }
+    let claude: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+    let entry = &claude["mcpServers"]["mem"];
+    let wrapper = std::path::PathBuf::from(entry["command"].as_str().unwrap());
+    assert_eq!(wrapper, env.dir.path().join("data/toly/mcp/mem"));
+    assert_eq!(
+        fs::metadata(&wrapper).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let args: Vec<String> = serde_json::from_value(entry["args"].clone()).unwrap();
+    assert_eq!(args[..2], ["/bin/sh", "-c"]);
+
+    // Started the way the CLI would: the config's command, arguments and environment.
+    let status = std::process::Command::new(&wrapper)
+        .args(&args)
+        .env("LEVEL", entry["env"]["LEVEL"].as_str().unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(&out_file).unwrap(), "s3cr3t 1");
+
+    env.run_ok(&["mcp", "rm", "mem"]);
+    assert!(!wrapper.exists(), "rm everywhere deletes the wrapper");
+}
+
+/// #201 phase 3: one store of skills, linked into each CLI's folder; a CLI's own skill stays.
+#[cfg(unix)]
+#[test]
+fn skill_add_links_the_store_into_each_cli_and_rm_takes_it_back() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "codex", "codex-a", "--no-login", "--binary", &mock]);
+    // codex already has its own skill with that name; it must stay.
+    let own = home.join(".codex/skills/pdf-tools");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("SKILL.md"), "mine").unwrap();
+
+    let source = env.dir.path().join("src-folder");
+    fs::create_dir_all(source.join("scripts")).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: pdf-tools\ndescription: d\n---\nv1\n",
+    )
+    .unwrap();
+    fs::write(source.join("scripts/run.sh"), "echo").unwrap();
+    let no_skill = env.run_cli(&[
+        "skill",
+        "add",
+        env.dir.path().join("home").to_str().unwrap(),
+    ]);
+    assert!(String::from_utf8_lossy(&no_skill.stderr).contains("no SKILL.md"));
+
+    let added = env.run_ok(&["skill", "add", source.to_str().unwrap()]);
+    let stored = env.dir.path().join("data/toly/skills/pdf-tools");
+    assert!(stored.join("scripts/run.sh").is_file(), "{added}");
+    let link = home.join(".claude/skills/pdf-tools");
+    assert_eq!(fs::read_link(&link).unwrap(), stored);
+    assert!(added.contains("skipped  codex"), "{added}");
+    assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "mine");
+    assert!(!home.join(".copilot/skills").exists(), "no copilot account");
+
+    // Adding again updates the copy in place; the link keeps working.
+    fs::write(source.join("SKILL.md"), "---\nname: pdf-tools\n---\nv2\n").unwrap();
+    assert!(
+        env.run_ok(&["skill", "add", source.to_str().unwrap()])
+            .contains("updated")
+    );
+    assert!(
+        fs::read_to_string(link.join("SKILL.md"))
+            .unwrap()
+            .ends_with("v2\n")
+    );
+
+    let listed = env.run_ok(&["skill", "ls"]);
+    let row = listed
+        .lines()
+        .find(|line| line.starts_with("pdf-tools"))
+        .unwrap();
+    assert_eq!(
+        row.split_whitespace().collect::<Vec<_>>(),
+        ["pdf-tools", "toly", "own"]
+    );
+
+    env.run_ok(&["skill", "rm", "pdf-tools"]);
+    assert!(link.symlink_metadata().is_err() && !stored.exists());
+    assert!(
+        own.join("SKILL.md").is_file(),
+        "the CLI's own skill is left alone"
+    );
+    let gone = env.run_cli(&["skill", "rm", "pdf-tools"]);
+    assert!(String::from_utf8_lossy(&gone.stderr).contains("codex's own skill"));
+}
+
+/// `toly skill add <git-url> --path`: a repository with several skills, one picked.
+#[cfg(unix)]
+#[test]
+fn skill_add_clones_a_repository_and_picks_a_skill_with_path() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    let repo = env.dir.path().join("repo");
+    for skill in ["pdf", "docx"] {
+        let dir = repo.join("skills").join(skill);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {skill}\n---\n")).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            .arg(&repo)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "skills"]);
+    let url = format!("file://{}", repo.display());
+
+    let top = env.run_cli(&["skill", "add", &url]);
+    let error = String::from_utf8_lossy(&top.stderr);
+    assert!(error.contains("--path: skills/docx, skills/pdf"), "{error}");
+
+    env.run_ok(&["skill", "add", &url, "--path", "skills/pdf"]);
+    let stored = env.dir.path().join("data/toly/skills/pdf");
+    assert!(stored.join("SKILL.md").is_file());
+    assert!(!stored.join(".git").exists());
+    assert_eq!(
+        fs::read_link(home.join(".claude/skills/pdf")).unwrap(),
+        stored
+    );
+    let store = fs::read_dir(env.dir.path().join("data/toly/skills")).unwrap();
+    assert_eq!(store.count(), 1, "no clone or staging folder left behind");
+    assert!(
+        !env.run_cli(&["skill", "add", &url, "--path", "../x"])
+            .status
+            .success()
+    );
+}
+
+/// A --secret wrapper goes once the last CLI stops running its server, as the dashboard's
+/// Tools settings do one CLI at a time.
+#[cfg(unix)]
+#[test]
+fn mcp_secret_wrapper_goes_with_the_last_cli_that_runs_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    env.run_ok(&["add", "copilot", "cp-a", "--no-login", "--binary", &mock]);
+    let secret = env.dir.path().join("token");
+    fs::write(&secret, "t").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let secret_arg = format!("API_TOKEN={}", secret.display());
+    env.run_ok(&["mcp", "add", "mem", "--secret", &secret_arg, "--", "srv"]);
+    let wrapper = env.dir.path().join("data/toly/mcp/mem");
+
+    env.run_ok(&["mcp", "rm", "mem", "--provider", "claude"]);
+    assert!(wrapper.exists(), "copilot still runs it");
+    env.run_ok(&["mcp", "rm", "mem", "--provider", "copilot"]);
+    assert!(!wrapper.exists(), "no CLI runs it any more");
+}
+
+/// A leading `~/` is the home even where no shell expands it (zsh after `=`, the dashboard).
+#[cfg(unix)]
+#[test]
+fn secret_files_and_skill_folders_take_a_leading_tilde() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let mock = env.write_mock_script("mock.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    fs::write(home.join("token"), "t").unwrap();
+    fs::set_permissions(home.join("token"), fs::Permissions::from_mode(0o600)).unwrap();
+    env.run_ok(&[
+        "mcp",
+        "add",
+        "mem",
+        "--secret",
+        "API_TOKEN=~/token",
+        "--",
+        "srv",
+    ]);
+    let wrapper = fs::read_to_string(env.dir.path().join("data/toly/mcp/mem")).unwrap();
+    assert!(
+        wrapper.contains(&format!("'{}'", home.join("token").display())),
+        "{wrapper}"
+    );
+
+    fs::create_dir_all(home.join("my-skill")).unwrap();
+    fs::write(home.join("my-skill/SKILL.md"), "hi").unwrap();
+    env.run_ok(&["skill", "add", "~/my-skill"]);
+    assert!(
+        home.join(".claude/skills/my-skill")
+            .symlink_metadata()
+            .is_ok()
+    );
+}
+
+/// #194: a hook removed in your home leaves the profile at its next run, while a permission
+/// the profile approved itself stays. A `config.toml` still saying `mcp_sync` is understood.
+#[test]
+fn a_hook_removed_at_home_leaves_the_profile_and_its_own_permission_stays() {
+    let env = TestEnv::new();
+    let host = env.dir.path().join("home/.claude/settings.json");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let hook = |command: &str| serde_json::json!({"matcher": "Edit", "hooks": [{"type": "command", "command": command}]});
+    let host_settings = |hooks: Vec<serde_json::Value>| {
+        serde_json::json!({"hooks": {"PostToolUse": hooks}, "permissions": {"allow": ["Bash(ls)"]}})
+            .to_string()
+    };
+    fs::write(&host, host_settings(vec![hook("lint"), hook("fmt")])).unwrap();
+    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "claude-a", "--no-login", "--binary", &mock]);
+    let config = env.dir.path().join("config/toly/config.toml");
+    // As an older toly wrote it.
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(text.contains("config_sync = true"), "{text}");
+    fs::write(
+        &config,
+        text.replace("config_sync = true", "mcp_sync = true"),
+    )
+    .unwrap();
+    // The first run prepares the profile and records what your home had.
+    env.run_ok(&["run", "claude-a"]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-a/settings.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&profile).unwrap()).unwrap()
+    };
+    let mut own = read();
+    own["permissions"]["allow"]
+        .as_array_mut()
+        .unwrap()
+        .push("Bash(cargo test)".into());
+    fs::write(&profile, own.to_string()).unwrap();
+
+    fs::write(&host, host_settings(vec![hook("lint")])).unwrap();
+    let run = env.run_cli(&["run", "claude-a"]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("updated 'hooks.PostToolUse' in 'claude-a'"),
+        "{stderr}"
+    );
+    let synced = read();
+    assert_eq!(
+        synced["hooks"]["PostToolUse"],
+        serde_json::json!([hook("lint")])
+    );
+    assert_eq!(
+        synced["permissions"]["allow"],
+        serde_json::json!(["Bash(ls)", "Bash(cargo test)"])
+    );
+    let plan = env.run_ok(&["config", "sync"]);
+    assert!(plan.contains("keep    permissions.allow"), "{plan}");
+}
+
+#[test]
+fn rename_and_edit_name_move_profile_and_update_config_and_state() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "agy", "agy-2", "--no-login", "--label", "Agy Two"]);
+    env.run_ok(&["add", "opencode", "oc-main", "--no-login"]);
+
+    let old_profile = env.dir.path().join("data/toly/profiles/agy/agy-2");
+    let new_profile = env.dir.path().join("data/toly/profiles/agy/trabalho");
+    let final_profile = env.dir.path().join("data/toly/profiles/agy/trabalho-2");
+    let marker = "saved-login-marker";
+    fs::write(old_profile.join(marker), "secret-session").expect("write marker");
+
+    let config_path = env.dir.path().join("config/toly/config.toml");
+    let mut cfg = toly_store::AppConfig::load(&config_path).expect("load cfg");
+    cfg.find_account_mut(&"oc-main".parse().expect("id"))
+        .expect("opencode")
+        .opencode_copilot_account = Some("agy-2".parse().expect("id"));
+    cfg.autocompact.accounts.insert(
+        "agy-2".parse().expect("id"),
+        toly_core::AutocompactMode::Adaptive,
+    );
+    cfg.save_atomic(&config_path).expect("save cfg");
+
+    let state_path = env.dir.path().join("state/toly/state.json");
+    let repo_dir = env.dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).expect("mkdir repo");
+    toly_store::RuntimeState::update_locked(&state_path, |state| {
+        let old_id: toly_core::AccountId = "agy-2".parse().expect("id");
+        state
+            .status_for_mut(&old_id)
+            .set_probe_failure(toly_core::ProbeFailure::other("cached-status"));
+        state.record_cwd_account(&repo_dir, toly_core::ProviderKind::Agy, old_id);
+    })
+    .expect("seed state");
+
+    let renamed = env.run_ok(&["rename", "agy-2", "trabalho"]);
+    assert!(renamed.contains("Renamed account 'agy-2' to 'trabalho'"));
+    assert!(!old_profile.exists());
+    assert_eq!(
+        fs::read_to_string(new_profile.join(marker)).expect("moved marker"),
+        "secret-session"
+    );
+
+    let cfg = toly_store::AppConfig::load(&config_path).expect("reload cfg");
+    assert!(cfg.find_account(&"agy-2".parse().expect("id")).is_none());
+    assert!(cfg.find_account(&"trabalho".parse().expect("id")).is_some());
+    assert_eq!(
+        cfg.find_account(&"oc-main".parse().expect("id"))
+            .expect("opencode")
+            .opencode_copilot_account
+            .as_ref()
+            .map(toly_core::AccountId::as_str),
+        Some("trabalho")
+    );
+    assert_eq!(
+        cfg.autocompact
+            .accounts
+            .get(&"trabalho".parse().expect("id"))
+            .copied(),
+        Some(toly_core::AutocompactMode::Adaptive)
+    );
+
+    let state = toly_store::RuntimeState::load(&state_path).expect("reload state");
+    assert!(state.status_for(&"agy-2".parse().expect("id")).is_none());
+    assert!(state.status_for(&"trabalho".parse().expect("id")).is_some());
+    assert_eq!(
+        state
+            .last_cwd_account(&repo_dir, toly_core::ProviderKind::Agy)
+            .map(toly_core::AccountId::as_str),
+        Some("trabalho")
+    );
+
+    let ls_out = env.run_ok(&["ls"]);
+    assert!(ls_out.contains("trabalho"));
+    assert!(!ls_out.contains("agy-2"));
+
+    let edited = env.run_ok(&[
+        "edit",
+        "trabalho",
+        "--name",
+        "trabalho-2",
+        "--label",
+        "Trabalho",
+        "--priority",
+        "5",
+    ]);
+    assert!(edited.contains("Renamed account 'trabalho' to 'trabalho-2'"));
+    assert!(!new_profile.exists());
+    assert_eq!(
+        fs::read_to_string(final_profile.join(marker)).expect("final marker"),
+        "secret-session"
+    );
+    let cfg = toly_store::AppConfig::load(&config_path).expect("reload cfg 2");
+    let acc = cfg
+        .find_account(&"trabalho-2".parse().expect("id"))
+        .expect("renamed account");
+    assert_eq!(acc.label.as_str(), "Trabalho");
+    assert_eq!(acc.priority.value(), 5);
+}
+
+#[test]
+fn rename_refuses_duplicate_account_id_and_existing_target_profile() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "a", "--no-login"]);
+    env.run_ok(&["add", "claude", "b", "--no-login"]);
+
+    let dup = env.run_cli(&["rename", "a", "b"]);
+    assert!(!dup.status.success(), "{dup:?}");
+    let dup_err = String::from_utf8_lossy(&dup.stderr);
+    assert!(dup_err.contains("already exists"), "{dup_err}");
+
+    let orphan_profile = env.dir.path().join("data/toly/profiles/claude/orphan");
+    fs::create_dir_all(&orphan_profile).expect("mkdir orphan");
+    fs::write(orphan_profile.join("marker"), "keep").expect("write orphan marker");
+
+    let conflict = env.run_cli(&["rename", "a", "orphan"]);
+    assert!(!conflict.status.success(), "{conflict:?}");
+    let conflict_err = String::from_utf8_lossy(&conflict.stderr);
+    assert!(conflict_err.contains("already exists"), "{conflict_err}");
+    assert!(env.dir.path().join("data/toly/profiles/claude/a").is_dir());
+    assert_eq!(
+        fs::read_to_string(orphan_profile.join("marker")).expect("orphan marker"),
+        "keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_keeps_account_and_profile_when_a_save_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for blocked_dir in ["state/toly", "config/toly"] {
+        let env = TestEnv::new();
+        env.run_ok(&["add", "agy", "old", "--no-login"]);
+        let config_path = env.dir.path().join("config/toly/config.toml");
+        let state_path = env.dir.path().join("state/toly/state.json");
+        let old_profile = env.dir.path().join("data/toly/profiles/agy/old");
+        let new_profile = env.dir.path().join("data/toly/profiles/agy/new");
+        fs::write(old_profile.join("marker"), "keep").expect("write profile marker");
+        toly_store::RuntimeState::update_locked(&state_path, |state| {
+            state
+                .status_for_mut(&"old".parse().expect("account ID"))
+                .set_probe_failure(toly_core::ProbeFailure::other("cached-status"));
+        })
+        .expect("seed state and create state lock");
+        let config_before = fs::read(&config_path).expect("read config");
+        let state_before = fs::read(&state_path).expect("read state");
+
+        let blocked_dir = env.dir.path().join(blocked_dir);
+        let permissions = fs::metadata(&blocked_dir)
+            .expect("stat directory")
+            .permissions();
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+        if tempfile::NamedTempFile::new_in(&blocked_dir).is_ok() {
+            // Elevated privileges can bypass directory permissions.
+            fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+            return;
+        }
+        let output = env.run_cli(&["rename", "old", "new"]);
+        fs::set_permissions(&blocked_dir, permissions).expect("restore permissions");
+
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("failed to save {}", blocked_dir.display())),
+            "{stderr}"
+        );
+        assert_eq!(fs::read(&config_path).expect("read config"), config_before);
+        assert_eq!(fs::read(&state_path).expect("read state"), state_before);
+        assert_eq!(
+            fs::read_to_string(old_profile.join("marker")).expect("read profile marker"),
+            "keep"
+        );
+        assert!(!new_profile.exists());
+        env.run_ok(&["rename", "old", "new"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_refuses_while_session_is_active_but_label_edit_still_works() {
+    let env = TestEnv::new();
+    let started = env.dir.path().join("started");
+    let release = env.dir.path().join("release");
+    let agent = env.write_mock_script(
+        "agent.sh",
+        &format!(
+            "#!/bin/sh\n: > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
+    );
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+    let old_profile = env.dir.path().join("data/toly/profiles/codex/work");
+    let new_profile = env.dir.path().join("data/toly/profiles/codex/renamed");
+
+    let mut run = env
+        .command()
+        .args(["run", "--account", "work"])
+        .spawn()
+        .expect("spawn run");
+    wait_until("the agent to start", || started.exists());
+
+    for args in [
+        &["rename", "work", "renamed"][..],
+        &["edit", "work", "--name", "renamed"],
+    ] {
+        let output = env.run_cli(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "account 'work' has 1 active session(s) (toly PID {})",
+                run.id()
+            )),
+            "{stderr}"
+        );
+        assert!(old_profile.is_dir());
+        assert!(!new_profile.exists());
+    }
+
+    // Editing metadata without renaming remains allowed during an active session.
+    env.run_ok(&["edit", "work", "--label", "Still editable"]);
+
+    fs::write(&release, "").expect("release agent");
+    assert!(run.wait().expect("wait for run").success());
+
+    env.run_ok(&["rename", "work", "renamed"]);
+    assert!(!old_profile.exists());
+    assert!(new_profile.is_dir());
 }

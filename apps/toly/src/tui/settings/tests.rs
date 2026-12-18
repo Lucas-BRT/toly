@@ -163,6 +163,31 @@ fn each_tab_shows_its_settings_and_their_values() {
     );
 }
 
+/// #194: settings sync is on by default and toggles off from the Profiles tab.
+#[test]
+fn profiles_tab_shows_config_sync_on_by_default_and_toggles_it() {
+    let mut config = AppConfig::default();
+    let mut state = opened();
+    go_tab(&mut state, Tab::Profiles);
+    shows(
+        &state,
+        &[
+            "SETTINGS",
+            "> Sync from your home [x] on",
+            "profile changed itself is kept.",
+        ],
+    );
+
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Char(' ')) else {
+        panic!("expected inline bool toggle");
+    };
+    assert_eq!(change, PreferenceChange::ConfigSync(false));
+    change.apply(&mut config);
+    assert!(!config.config_sync);
+    state.show(Preferences::of(&config));
+    shows(&state, &["> Sync from your home [ ] off"]);
+}
+
 #[test]
 fn updates_and_background_tabs_show_maintenance_controls() {
     let mut state = opened();
@@ -883,8 +908,12 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
             "expected >= {min_y_rows} Y-axis plot rows at {w}x{h}:\n{drawn}"
         );
         assert!(
-            drawn.contains('└'),
+            drawn.contains("└─"),
             "missing X-axis corner at {w}x{h}:\n{drawn}"
+        );
+        assert!(
+            !drawn.contains("└┴"),
+            "unexpected X-axis tick adjacent to corner at {w}x{h}:\n{drawn}"
         );
     }
     assert_native_optimal_chart_marks_native_trigger(&config, report, &theme);
@@ -1393,4 +1422,117 @@ fn background_tab_configures_timer_interval_and_shell_integrations() {
         press(&mut state, KeyCode::Enter),
         SettingsEffect::ApplySetup(SetupOperation::InstallCompletion)
     );
+}
+
+fn tools_view() -> ToolsView {
+    use crate::ops::tools::ToolRow;
+    ToolsView {
+        providers: vec![ProviderKind::Claude, ProviderKind::Codex],
+        servers: vec![ToolRow {
+            name: "mem".to_owned(),
+            cells: vec![ToolCell::On, ToolCell::Off],
+        }],
+        skills: vec![ToolRow {
+            name: "pdf".to_owned(),
+            cells: vec![ToolCell::Off, ToolCell::Own],
+        }],
+    }
+}
+
+/// #201 phase 4: the Tools category lists servers and skills with a checkbox per CLI.
+#[test]
+fn tools_shows_servers_and_skills_with_a_checkbox_per_cli() {
+    let mut state = opened();
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+    shows(
+        &state,
+        &[
+            "Tools",
+            "[ Add server… ] [ Add skill… ] [ Sync profiles ]",
+            "MCP SERVERS claude codex",
+            "mem [x] [ ]",
+            "SKILLS claude codex",
+            "pdf [ ] own",
+        ],
+    );
+}
+
+#[test]
+fn tools_toggles_the_cli_under_the_cursor() {
+    let mut state = opened();
+    state.set_tools(tools_view());
+    go_tab(&mut state, Tab::Tools);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Char(' ')),
+        SettingsEffect::Tool(ToolChange::Toggle {
+            kind: ToolKind::Server,
+            name: "mem".to_owned(),
+            provider: ProviderKind::Claude,
+            on: false,
+        })
+    );
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(state.sub_cursor, 1, "stops at the last CLI");
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Toggle {
+            kind: ToolKind::Server,
+            name: "mem".to_owned(),
+            provider: ProviderKind::Codex,
+            on: true,
+        })
+    );
+    // The CLI's own skill is left alone, and says so.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Char(' ')), SettingsEffect::None);
+    shows(&state, &["codex has its own 'pdf'; toly leaves it alone."]);
+}
+
+#[test]
+fn tools_add_takes_typed_words_and_sync_runs_at_once() {
+    let mut state = opened();
+    state.set_tools(ToolsView::default());
+    go_tab(&mut state, Tab::Tools);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    for ch in "mem -- npx 'a b'".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    shows(&state, &["toly mcp add mem -- npx 'a b'"]);
+    // `q` is typed, not quitting, while the words are being written.
+    assert_eq!(press(&mut state, KeyCode::Char('q')), SettingsEffect::None);
+    press(&mut state, KeyCode::Backspace);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Add {
+            kind: ToolKind::Server,
+            words: "mem -- npx 'a b'".to_owned(),
+        })
+    );
+    press(&mut state, KeyCode::Right);
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    shows(&state, &["toly skill add"]);
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert!(matches!(state.overlay, SettingsOverlay::None));
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::Tool(ToolChange::Sync)
+    );
+}
+
+#[test]
+fn tools_without_accounts_or_entries_says_why_it_is_empty() {
+    let mut state = opened();
+    state.set_tools(ToolsView::default());
+    go_tab(&mut state, Tab::Tools);
+    shows(&state, &["Add an account first"]);
+    state.set_tools(ToolsView {
+        providers: vec![ProviderKind::Claude],
+        ..ToolsView::default()
+    });
+    shows(&state, &["No MCP servers in your home's files"]);
 }

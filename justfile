@@ -1,33 +1,48 @@
 # Recipes to install toly from this checkout and to work on it. `just` lists them.
 
-# Where `cargo install` puts the binary.
-install_root := env_var_or_default("CARGO_INSTALL_ROOT", env_var_or_default("CARGO_HOME", env_var("HOME") / ".cargo"))
-toly := install_root / "bin" / "toly"
+# Where toly is installed: the same place as install.sh, so `toly update` can replace it.
+install_dir := env_var_or_default("TOLY_INSTALL_DIR", env_var("HOME") / ".local" / "bin")
+toly := install_dir / "toly"
+# Where an earlier `just install`, which used `cargo install`, put it.
+cargo_root := env_var_or_default("CARGO_INSTALL_ROOT", env_var_or_default("CARGO_HOME", env_var("HOME") / ".cargo"))
 
 # List the recipes.
 default:
     @just --list --unsorted
 
-# Build this checkout, install it and set up shell completion.
+# Build this checkout, install it where install.sh does and set up shell completion.
 [group('install')]
 install:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo install --locked --force --path apps/toly
-    # If an existing install.sh / `toly update` binary lives in ~/.local/bin/toly and the caller
-    # did not target an isolated CARGO_INSTALL_ROOT, keep ~/.local/bin/toly in sync so branch
-    # builds tested via `just install` take effect without breaking `toly update`.
-    local_bin="$HOME/.local/bin/toly"
-    if [ -z "${CARGO_INSTALL_ROOT:-}" ] && [ -x "$local_bin" ] && [ ! -L "$local_bin" ] && [ "$local_bin" != "{{ toly }}" ]; then
-      install -Dm755 "{{ toly }}" "$local_bin"
-      echo "Synced branch build to $local_bin (kept compatible with 'toly update')."
+    # A build of `main` or of a release tag is stable; any other branch follows `develop`, so
+    # `toly update` compares it with the rolling preview release by commit.
+    channel="${TOLY_RELEASE_CHANNEL:-}"
+    if [ -z "$channel" ]; then
+      if [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || git describe --exact-match --tags HEAD >/dev/null 2>&1; then
+        channel=stable
+      else
+        channel=preview
+      fi
+    fi
+    TOLY_RELEASE_CHANNEL="$channel" cargo build --locked --release -p toly
+    install -Dm755 "${CARGO_TARGET_DIR:-target}/release/toly" "{{ toly }}"
+    # An earlier `just install` left a copy that Cargo manages and `toly update` refuses to
+    # replace; it would also come first in PATH.
+    if cargo install --list --root "{{ cargo_root }}" 2>/dev/null | grep -q '^toly '; then
+      cargo uninstall --root "{{ cargo_root }}" toly >/dev/null 2>&1 &&
+        echo "Removed the earlier copy in {{ cargo_root }}/bin; toly now lives in {{ install_dir }}."
+      # mise keeps a shim for what Cargo's bin had; it would now point at nothing.
+      if command -v mise >/dev/null 2>&1; then
+        mise reshim || echo "Warning: run 'mise reshim' so 'toly' resolves to {{ toly }}." >&2
+      fi
     fi
     case ":$PATH:" in
-      *":{{ install_root }}/bin:"*) ;;
-      *) echo "Add {{ install_root }}/bin to PATH to run toly directly." ;;
+      *":{{ install_dir }}:"*) ;;
+      *) echo "Add {{ install_dir }} to PATH to run toly directly." ;;
     esac
     resolved="$(command -v toly || true)"
-    if [ -n "$resolved" ] && [ "$resolved" != "{{ toly }}" ] && [ "$resolved" != "$local_bin" ]; then
+    if [ -n "$resolved" ] && [ "$resolved" != "{{ toly }}" ]; then
       echo "Warning: 'toly' in PATH resolves to $resolved instead of {{ toly }}." >&2
     fi
     # Until data of tayassu, the former name, is moved, toly only runs `migrate`.
@@ -62,11 +77,9 @@ uninstall *flags:
     fi
     # Stops here, with nothing removed, if the confirmation is refused.
     "{{ toly }}" uninstall {{ flags }}
-    # `--dry-run` leaves the binary, and Cargo's record of it has to stay too.
-    if [ ! -e "{{ toly }}" ] && cargo install --list --root "{{ install_root }}" | grep -q '^toly '; then
-      # Cargo refuses to forget a package whose binary is missing: give it a stand-in.
-      : > "{{ toly }}"
-      cargo uninstall --root "{{ install_root }}" toly
+    # A copy an earlier `just install` left with Cargo goes too, unless this was `--dry-run`.
+    if [ ! -e "{{ toly }}" ] && cargo install --list --root "{{ cargo_root }}" 2>/dev/null | grep -q '^toly '; then
+      cargo uninstall --root "{{ cargo_root }}" toly
     fi
 
 # Uninstall and DELETE configuration, state, profiles and their logins. Asks first.

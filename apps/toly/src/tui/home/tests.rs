@@ -771,6 +771,17 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
         HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::Menu)
     );
 
+    // /telemetry stays searchable as an alias for /usage.
+    type_text(&mut home, &model, "/telemetry");
+    assert_eq!(
+        model.search("/telemetry").first().map(|e| e.label.as_str()),
+        Some("/usage")
+    );
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Telemetry(None)
+    );
+
     type_text(&mut home, &model, "/login");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
     assert_eq!(home.query, "log in ");
@@ -984,6 +995,38 @@ fn detail_falls_back_to_active_window_bucket_instead_of_unmeasured() {
     );
 }
 
+/// #179: a low agy family warns even when routing picked the other, fuller family.
+#[test]
+fn balloon_warns_about_low_agy_family_that_was_not_routed() {
+    let mut world = World::default()
+        .account("agy-lucas", ProviderKind::Agy)
+        .route(ProviderKind::Agy, Some("agy-lucas"));
+    let claude: ModelBucket = "claude".parse().expect("bucket");
+    let gemini: ModelBucket = "gemini".parse().expect("bucket");
+    world.routes[0].selection.as_mut().expect("routed").bucket = claude.clone();
+    let status = world.status();
+    status.last_probed_at = Some(now() - TimeDelta::minutes(PROBE_AGE_MINUTES));
+    for (bucket, window, left) in [
+        (&gemini, "weekly", 1),
+        (&gemini, "5h", 100),
+        (&claude, "weekly", 100),
+        (&claude, "5h", 100),
+    ] {
+        status.windows.push(QuotaWindow {
+            window_name: window.to_owned(),
+            bucket: bucket.clone(),
+            remaining: Some(RemainingPercent::try_from(left).expect("percent")),
+            resets_at: None,
+            remaining_hundredths: None,
+        });
+    }
+    let model = world.model();
+    assert_eq!(
+        model.herd[0].balloon.as_deref(),
+        Some("Running low (gemini): 1% left.")
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 
@@ -1160,4 +1203,43 @@ proptest::proptest! {
             })
             .expect("draw");
     }
+}
+
+#[test]
+fn home_summary_separates_ready_partial_and_not_measured_counts() {
+    let mut world = World::default()
+        .account("claude-ready", ProviderKind::Claude)
+        .quota(80)
+        .account("agy-partial", ProviderKind::Agy)
+        .account("codex-unmeasured", ProviderKind::Codex)
+        .account("claude-auth", ProviderKind::Claude)
+        .logged_out();
+    let agy = &mut world.statuses[1];
+    agy.last_probed_at = Some(now() - TimeDelta::minutes(PROBE_AGE_MINUTES));
+    agy.windows.push(QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: "gemini".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(25).expect("percent")),
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    agy.windows.push(QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: "claude".parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(0).expect("percent")),
+        resets_at: None,
+        remaining_hundredths: None,
+    });
+    agy.set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: now() + TimeDelta::minutes(40),
+        reason: "rate limited".to_owned(),
+        ran_model: None,
+    });
+
+    let model = world.model();
+    assert_eq!(
+        model.summary,
+        "1 of 4 ready · 1 partial · 1 not measured · 1 needs login"
+    );
 }

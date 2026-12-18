@@ -42,6 +42,8 @@ const FIELD_MARGIN: usize = 16;
 const BYTES_PER_STEP: u64 = 1024;
 /// Most active cooldowns listed.
 const MAX_COOLDOWNS: usize = 2;
+/// Most recent logged sessions listed in the Sessions tab.
+const MAX_RECENT_SESSIONS: usize = 10;
 /// Minimum width to split the quota area side-by-side with the optional telemetry panel.
 const TELEMETRY_SPLIT_MIN_WIDTH: u16 = 56;
 
@@ -121,14 +123,7 @@ impl AccountsFrame<'_> {
     }
 
     fn inner_tabs_line(&self, account: &AccountConfig) -> Line<'static> {
-        let active_sessions =
-            usize::try_from(self.data.status(account).map_or(0, |s| s.sessions.count()))
-                .unwrap_or(0);
-        let logged_sessions = self
-            .telemetry
-            .and_then(|map| map.get(&account.id))
-            .map_or(0, |s| s.recent_sessions.len());
-        let session_count = active_sessions.max(logged_sessions);
+        let active_sessions = self.data.status(account).map_or(0, |s| s.sessions.count());
         let mut spans = Vec::new();
         for (idx, tab) in DetailTab::ALL.into_iter().enumerate() {
             if idx > 0 {
@@ -136,7 +131,7 @@ impl AccountsFrame<'_> {
             }
             let text = match tab {
                 DetailTab::Quota => "Quota".to_owned(),
-                DetailTab::Sessions => format!("Sessions ({session_count})"),
+                DetailTab::Sessions => format!("Sessions ({active_sessions})"),
                 DetailTab::Profile => "Profile".to_owned(),
                 DetailTab::Stats => "Stats".to_owned(),
             };
@@ -161,8 +156,15 @@ impl AccountsFrame<'_> {
         if let Some(summary) = self.telemetry.and_then(|map| map.get(&account.id))
             && !summary.recent_sessions.is_empty()
         {
+            let total = summary.recent_sessions.len();
+            let heading = if total > MAX_RECENT_SESSIONS {
+                format!("Recent logged sessions ({MAX_RECENT_SESSIONS} of {total}):")
+            } else {
+                format!("Recent logged sessions ({total}):")
+            };
             lines.push(Line::raw(""));
-            for session in summary.recent_sessions.iter().take(10) {
+            lines.push(Line::styled(heading, self.theme.heading()));
+            for session in summary.recent_sessions.iter().take(MAX_RECENT_SESSIONS) {
                 let model = session.model.as_deref().unwrap_or("-");
                 let hit = session
                     .usage
@@ -333,6 +335,7 @@ impl AccountsFrame<'_> {
                 self.theme.heading(),
             ),
             Line::raw(""),
+            field("name", &form.name, Field::Name),
             field("label", &form.label, Field::Label),
             field("priority", &form.priority, Field::Priority),
             Line::styled("A lower priority is preferred first.", self.theme.muted()),

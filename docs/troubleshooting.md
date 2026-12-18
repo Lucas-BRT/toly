@@ -89,7 +89,10 @@ To see why a given account is or is not chosen, use
 - **Broken profile links:** run `toly doctor --strict`.
 - **`mirror moved an existing entry aside`:** a profile already had its own entry
   where a link to your home belongs. It was renamed with a `.toly-backup`
-  suffix. Compare it, then merge or delete it.
+  suffix. Compare it, then merge or delete it. The same happens to a file a CLI
+  wrote in place of a shared config file, such as an MCP server added with
+  `agy mcp add` inside a toly session: merge what it adds into the file in
+  your home.
 - **Orphaned profile directory:** it belongs to no configured account, usually
   after `rm` without `--purge`. It may still contain credentials.
 

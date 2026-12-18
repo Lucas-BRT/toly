@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::NonZeroU64;
 
 /// An amount of money in the smallest unit of its currency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,41 @@ pub enum MetricPeriod {
     Month,
 }
 
+/// The provider's request allowance shown next to its percentage quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestQuota {
+    OpenRouterFree,
+    CopilotPremium,
+    CopilotChat,
+}
+
+impl RequestQuota {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::OpenRouterFree => "OpenRouter free daily requests",
+            Self::CopilotPremium => "Copilot premium requests",
+            Self::CopilotChat => "Copilot chat requests",
+        }
+    }
+
+    const fn compact_label(self) -> &'static str {
+        match self {
+            Self::OpenRouterFree => "free daily",
+            Self::CopilotPremium => "premium",
+            Self::CopilotChat => "chat",
+        }
+    }
+}
+
+/// An exact count reported by the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestCount {
+    Remaining(u64),
+    Used(u64),
+}
+
 /// What was read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,12 +97,21 @@ pub enum MetricReading {
         limit: String,
         resets_at: Option<DateTime<Utc>>,
     },
+    /// A finite request allowance with an optional exact count.
+    Requests {
+        meter: RequestQuota,
+        limit: NonZeroU64,
+        count: Option<RequestCount>,
+        resets_at: Option<DateTime<Utc>>,
+    },
 }
 
 /// How a metric bears on routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricRole {
+    /// Shown alongside quota windows. Routing uses the windows themselves.
+    Informational,
     /// Pays for use beyond the included limits, at a cost to the user.
     Reserve {
         /// Whether it could pay right now.
@@ -91,6 +136,15 @@ pub struct Metric {
 }
 
 impl Metric {
+    /// Whether a reported request count belongs to a quota period that has ended.
+    #[must_use]
+    pub fn request_quota_expired_at(&self, now: DateTime<Utc>) -> bool {
+        matches!(
+            self.reading,
+            MetricReading::Requests { resets_at: Some(reset), .. } if reset <= now
+        )
+    }
+
     /// Formats a human-readable summary line shared by `ls` and `dash` detail views.
     #[must_use]
     pub fn summary_line(&self, stale: bool) -> String {
@@ -101,7 +155,9 @@ impl Metric {
         let role_note = match self.role {
             MetricRole::Cap { reached: true } => " (cap reached)",
             MetricRole::Reserve { usable: false } => " (exhausted)",
-            MetricRole::Cap { reached: false } | MetricRole::Reserve { usable: true } => "",
+            MetricRole::Cap { reached: false }
+            | MetricRole::Reserve { usable: true }
+            | MetricRole::Informational => "",
         };
         let freshness = if stale { " (stale)" } else { "" };
         let body = match &self.reading {
@@ -122,6 +178,21 @@ impl Metric {
                 unlimited: false,
             } => "Credits".to_owned(),
             MetricReading::Allowance { used, limit, .. } => format!("Allowance {used} / {limit}"),
+            MetricReading::Requests {
+                meter,
+                limit,
+                count,
+                ..
+            } => {
+                let label = meter.label();
+                match count {
+                    Some(RequestCount::Remaining(remaining)) => {
+                        format!("{label}: {remaining} of {limit} remaining")
+                    }
+                    Some(RequestCount::Used(used)) => format!("{label}: {used} of {limit} used"),
+                    None => format!("{label}: {limit} included"),
+                }
+            }
         };
         format!("{body}{period}{role_note}{freshness}")
     }
@@ -155,6 +226,23 @@ impl Metric {
             }
             MetricReading::Allowance { used, limit, .. } => {
                 format!("cap:{used}/{limit}{freshness}")
+            }
+            MetricReading::Requests {
+                meter,
+                limit,
+                count,
+                ..
+            } => {
+                let label = meter.compact_label();
+                match count {
+                    Some(RequestCount::Remaining(remaining)) => {
+                        format!("{label}:{remaining}/{limit} left{freshness}")
+                    }
+                    Some(RequestCount::Used(used)) => {
+                        format!("{label}:{used}/{limit} used{freshness}")
+                    }
+                    None => format!("{label}:{limit} included{freshness}"),
+                }
             }
         }
     }

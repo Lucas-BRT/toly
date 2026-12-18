@@ -219,8 +219,8 @@ fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
     for (account, cells) in [
         ("codex-a ", "72% 58%"),
         ("claude-a ", "41% 80%"),
-        // Without a default window, the one that limits most is shown.
-        ("agy-a ", "10% -"),
+        // Multi-group accounts show every measured bucket instead of hiding one.
+        ("agy-a ", "claude:10% gemini:60%"),
         ("copilot-a ", "unlimited -"),
     ] {
         let line = World::line_with(&screen, account);
@@ -240,6 +240,52 @@ fn a_reading_from_a_failed_probe_is_marked_as_old() {
     let screen = world.screen(&AccountsState::default(), None);
     assert!(World::line_with(&screen, "> codex-a").contains("probe error ~72%"));
     assert!(screen.contains("Probe error: timed out"), "{screen}");
+}
+
+#[test]
+fn account_quota_shows_exact_openrouter_requests_and_marks_expired_counts() {
+    use std::num::NonZeroU64;
+    use toly_core::{Metric, MetricReading, MetricRole, MetricScope, RequestCount, RequestQuota};
+
+    let mut world = World::new().account("open", ProviderKind::Opencode).window(
+        "free-requests-daily",
+        "openrouter-free",
+        Some(1),
+    );
+    let reset = world.now + TimeDelta::hours(1);
+    world.status().metrics.push(Metric {
+        scope: MetricScope::Account,
+        period: None,
+        reading: MetricReading::Requests {
+            meter: RequestQuota::OpenRouterFree,
+            limit: NonZeroU64::new(1000).expect("nonzero limit"),
+            count: Some(RequestCount::Remaining(1)),
+            resets_at: Some(reset),
+        },
+        role: MetricRole::Informational,
+    });
+    let theme = Theme::default();
+    let lines = |at| {
+        quota_view_lines(
+            Some(ProviderKind::Opencode),
+            world.statuses.first(),
+            at,
+            false,
+            0,
+            &theme,
+        )
+    };
+    let summary = "OpenRouter free daily requests: 1 of 1000 remaining";
+    assert!(
+        lines(world.now)
+            .iter()
+            .any(|line| line.to_string() == summary)
+    );
+    assert!(
+        lines(reset)
+            .iter()
+            .any(|line| line.to_string() == format!("{summary} (stale)"))
+    );
 }
 
 #[test]
@@ -515,6 +561,7 @@ fn editing_in_the_detail_saves_only_what_changed() {
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
 
     // Keys that act on the detail are text while the form is open.
     typed(&world, &mut state, " qejk?");
@@ -530,6 +577,7 @@ fn editing_in_the_detail_saves_only_what_changed() {
         saved,
         AccountsEffect::Edit(AccountChange {
             account: "alpha".parse().expect("id"),
+            new_id: None,
             label: Some("alpha qejk?".to_owned().parse().expect("label")),
             priority: None,
         })
@@ -538,11 +586,75 @@ fn editing_in_the_detail_saves_only_what_changed() {
 }
 
 #[test]
+fn renaming_in_the_detail_validates_and_normalizes_the_new_id() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('e'));
+
+    // Clearing the name or typing disallowed characters keeps the form open with a notice.
+    for _ in 0..5 {
+        world.press(&mut state, KeyCode::Backspace);
+    }
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("The name cannot be used")
+    );
+
+    typed(&world, &mut state, "bad/id");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+
+    // Changing only case normalizes to the same id, so saving cancels as a no-op.
+    for _ in 0..6 {
+        world.press(&mut state, KeyCode::Backspace);
+    }
+    typed(&world, &mut state, "ALPHA");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_none());
+
+    // Typing a valid new id emits AccountChange with new_id set.
+    world.press(&mut state, KeyCode::Char('e'));
+    typed(&world, &mut state, "-work");
+    let saved = world.press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        saved,
+        AccountsEffect::Edit(AccountChange {
+            account: "alpha".parse().expect("id"),
+            new_id: Some("alpha-work".parse().expect("new id")),
+            label: None,
+            priority: None,
+        })
+    );
+    state.renamed(
+        &"alpha".parse().expect("old"),
+        &"alpha-work".parse().expect("new"),
+    );
+    assert_eq!(state.selected, Some("alpha-work".parse().expect("id")));
+    assert_eq!(state.detail, Some("alpha-work".parse().expect("id")));
+}
+
+#[test]
 fn an_invalid_priority_keeps_the_form_open_and_escape_discards_it() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
     world.press(&mut state, KeyCode::Tab);
     // The priority opens as 10; letters and a fourth digit are not typed.
     typed(&world, &mut state, "x99");
@@ -581,6 +693,7 @@ fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view()
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
 
     assert!(world.screen(&state, None).contains("long end_]"));
     assert_eq!(
@@ -955,6 +1068,93 @@ fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
     assert!(state.import.is_none());
 }
 
+#[test]
+fn detail_sessions_tab_counts_active_separately_from_recent_logs() {
+    use std::collections::BTreeMap;
+    use toly_core::{AccountTelemetrySummary, SessionTelemetrySummary};
+
+    let world = World::new().account("claude-host", ProviderKind::Claude);
+    let mut summary =
+        AccountTelemetrySummary::empty("claude-host".parse().expect("id"), ProviderKind::Claude);
+    summary.recent_sessions = vec![
+        SessionTelemetrySummary {
+            session_id: "sess-1".to_owned(),
+            turns: 4,
+            ..SessionTelemetrySummary::default()
+        },
+        SessionTelemetrySummary {
+            session_id: "sess-2".to_owned(),
+            turns: 2,
+            ..SessionTelemetrySummary::default()
+        },
+    ];
+    let mut telemetry = BTreeMap::new();
+    telemetry.insert("claude-host".parse().expect("id"), summary);
+
+    let render = |state: &AccountsState| {
+        let theme = Theme::default();
+        let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                AccountsFrame {
+                    state,
+                    data: world.data(),
+                    theme: &theme,
+                    probed: None,
+                    profile: &profile,
+                    status: None,
+                    telemetry: Some(&telemetry),
+                }
+                .render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let mut state = AccountsState::default();
+    let list_screen = render(&state);
+    assert!(
+        list_screen.contains("0 active sessions"),
+        "expected active session count in list footer:\n{list_screen}"
+    );
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    let detail_screen = render(&state);
+    assert!(
+        detail_screen.contains("Sessions (0)"),
+        "expected Sessions (0) matching active tracked count:\n{detail_screen}"
+    );
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Right),
+        AccountsEffect::LoadTelemetry("claude-host".parse().expect("id"))
+    );
+    let sessions_screen = render(&state);
+    assert!(
+        sessions_screen.contains("Active tracked sessions: 0"),
+        "expected active tracked heading:\n{sessions_screen}"
+    );
+    assert!(
+        sessions_screen.contains("Recent logged sessions (2):"),
+        "expected recent logged heading:\n{sessions_screen}"
+    );
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 
@@ -1047,4 +1247,29 @@ fn accounts_table_truncates_long_account_ids_with_ellipsis() {
     let rendered = world.screen(&AccountsState::default(), None);
     let line = World::line_with(&rendered, "lucasbrt");
     assert!(line.contains("lucasbrt-e-cod… "), "{line}");
+}
+
+#[test]
+fn accounts_table_shows_all_groups_for_multi_bucket_agy_account() {
+    let mut world = World::new()
+        .account("agy-host", ProviderKind::Agy)
+        .window("weekly", "gemini", Some(25))
+        .window("weekly", "claude", Some(0));
+    world.statuses[0].set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: world.now + TimeDelta::minutes(125),
+        reason: "rate limited".to_owned(),
+        ran_model: None,
+    });
+
+    let state = AccountsState::default();
+    let rendered = world.screen(&state, None);
+    assert!(
+        rendered.contains("0 ready | 1 partial | 0 not measured | 0 unavailable | 0 failed"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("claude:0%(") && rendered.contains("gemini:25%"),
+        "expected both claude and gemini groups on row:\n{rendered}"
+    );
 }

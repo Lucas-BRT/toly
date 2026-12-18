@@ -1,8 +1,10 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::account_candidates;
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
+use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::ProviderKind;
+use toly_core::{AccountId, ProviderKind};
 use toly_store::{AppConfig, TelemetryMetric};
 
 /// A user-editable `config.toml` setting.
@@ -24,6 +26,9 @@ enum Setting {
     Autocompact,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
+    /// Bring each profile's settings in line with your home before `toly run` (`on`/`off`).
+    #[value(alias = "mcp-sync")]
+    ConfigSync,
     /// Release channel tracked by `toly update` (`stable`/`preview`).
     UpdateChannel,
     /// Opt-in sharing of anonymized numeric quota samples to the telemetry server (`on`/`off`).
@@ -104,6 +109,7 @@ impl Setting {
                 Self::DefaultPolicy,
                 Self::Autocompact,
                 Self::UpdateCheck,
+                Self::ConfigSync,
                 Self::UpdateChannel,
                 Self::TelemetryShare,
             ],
@@ -208,6 +214,7 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => "default-policy",
             Self::Autocompact => "autocompact",
             Self::UpdateCheck => "update-check",
+            Self::ConfigSync => "config-sync",
             Self::UpdateChannel => "update-channel",
             Self::TelemetryShare => "telemetry-share",
             Self::StatuslineEnabled => "statusline-enabled",
@@ -263,6 +270,7 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => config.default_policy.to_string(),
             Self::Autocompact => config.autocompact.mode.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
+            Self::ConfigSync => on_or_off(config.config_sync).to_owned(),
             Self::UpdateChannel => config.update_channel.to_string(),
             Self::TelemetryShare => on_or_off(config.telemetry_share).to_owned(),
             Self::StatuslineEnabled => on_or_off(sl.enabled).to_owned(),
@@ -301,6 +309,7 @@ impl ConfigSetting for Setting {
                 config.autocompact.mode = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
+            Self::ConfigSync => config.config_sync = parse_switch(raw)?,
             Self::UpdateChannel => {
                 config.update_channel = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
@@ -383,6 +392,17 @@ enum ConfigAction {
         /// New value.
         value: String,
     },
+    /// Bring each profile's MCP servers in line with your home's: replace those your home
+    /// defines differently and add those it has. Servers only a profile has are kept.
+    /// Prints the changes; pass --apply to write them.
+    Sync {
+        /// Write the changes (the previous file is kept as *.toly-sync-backup).
+        #[arg(long)]
+        apply: bool,
+        /// Only this account.
+        #[arg(long, add = ArgValueCandidates::new(account_candidates))]
+        account: Option<AccountId>,
+    },
 }
 
 impl Execute for Config {
@@ -396,6 +416,9 @@ impl Execute for Config {
                     locked.save_config()
                 })?;
                 writeln!(out, "{} = {}", key.key(), key.get(&app.config))?;
+            }
+            ConfigAction::Sync { apply, account } => {
+                crate::ops::config_sync::sync(app, apply, account.as_ref(), out)?;
             }
         }
         Ok(())

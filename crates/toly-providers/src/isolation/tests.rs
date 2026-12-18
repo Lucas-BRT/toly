@@ -132,6 +132,37 @@ fn agy_fake_home_links_global_gemini_config_mcp_and_hooks() {
     assert!(fake_home.join(".gemini/config/plugins").is_dir());
 }
 
+/// #200: a profile `mcp_config.json` written inside a session must not shadow the host one.
+#[cfg(unix)]
+#[test]
+fn agy_profile_file_blocking_shared_mcp_config_is_backed_up_and_linked() {
+    let real_home = TempDir::new().expect("real home");
+    let profiles_root = TempDir::new().expect("profiles");
+    let host_config = real_home.path().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(host_config.parent().expect("parent")).expect("mkdir config");
+    fs::write(&host_config, r#"{"mcpServers":{"host":{}}}"#).expect("write host config");
+
+    let account = AccountConfig::new(
+        "agy-main".parse().expect("id"),
+        ProviderKind::Agy,
+        "Main".parse().expect("label"),
+    );
+    let env = AgyAdapter.build_environment(&account, profiles_root.path());
+    let own = env.profile_dir.join("home/.gemini/config/mcp_config.json");
+    fs::create_dir_all(own.parent().expect("parent")).expect("mkdir profile config");
+    fs::write(&own, r#"{"mcpServers":{"stale":{}}}"#).expect("write profile config");
+
+    let notices = env.prepare(real_home.path()).expect("prepare agy");
+
+    assert_eq!(fs::read_link(&own).expect("linked"), host_config);
+    let backup = own.with_file_name("mcp_config.json.toly-backup");
+    assert_eq!(
+        fs::read_to_string(&backup).expect("backup"),
+        r#"{"mcpServers":{"stale":{}}}"#
+    );
+    assert!(notices.iter().any(|notice| notice.starts_with("moved '")));
+}
+
 #[cfg(unix)]
 #[test]
 fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {

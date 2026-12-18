@@ -134,6 +134,27 @@ impl RuntimeState {
             .retain(|_, mapped_id| mapped_id != account_id);
     }
 
+    /// Updates all runtime status and per-directory resume entries referencing `old_id` to `new_id`.
+    ///
+    /// Any stale status entry already stored under `new_id` is discarded so `statuses` stays
+    /// unique by account identifier.
+    pub fn rename_account(&mut self, old_id: &AccountId, new_id: &AccountId) {
+        if old_id == new_id {
+            return;
+        }
+        self.statuses.retain(|status| &status.account_id != new_id);
+        for status in &mut self.statuses {
+            if &status.account_id == old_id {
+                status.account_id = new_id.clone();
+            }
+        }
+        for mapped_id in self.last_account_by_cwd.values_mut() {
+            if mapped_id == old_id {
+                *mapped_id = new_id.clone();
+            }
+        }
+    }
+
     /// Records the last account used in `cwd` for `provider`.
     pub fn record_cwd_account(
         &mut self,

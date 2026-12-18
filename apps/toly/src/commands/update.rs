@@ -113,7 +113,7 @@ impl Update {
 
         if is_cargo_install(exe) && !self.dry_run {
             bail!(
-                "binary at {} looks managed by Cargo; install via `install.sh` (into ~/.local/bin) for `toly update`, or update with `just install` / `cargo install --locked --git https://github.com/Lucas-BRT/toly`",
+                "binary at {} looks managed by Cargo, so `toly update` leaves it alone; install with `just install` or install.sh (both into ~/.local/bin) and `toly update` works, or update with `cargo install --locked --git https://github.com/Lucas-BRT/toly`",
                 exe.display()
             );
         }

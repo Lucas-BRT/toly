@@ -1,7 +1,8 @@
 //! What uninstalling removes.
 
 use crate::integrations::artifacts::{
-    BinaryFile, ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer, UserData,
+    BinaryFile, ManagedArtifact, McpWrappers, ShellActivation, ShellCompletion, SkillLinks,
+    SystemdTimer, UserData,
 };
 use crate::integrations::systemd::DEFAULT_PROBE_INTERVAL;
 
@@ -17,6 +18,8 @@ pub(crate) fn artifacts(purge: bool) -> Vec<Box<dyn ManagedArtifact>> {
         Box::new(BinaryFile),
     ];
     if purge {
+        items.push(Box::new(McpWrappers));
+        items.push(Box::new(SkillLinks));
         items.push(Box::new(UserData));
     }
     items

@@ -111,6 +111,7 @@ pub(in crate::tui::run) enum Manage {
     CalibrateAutocompact(AutocompactPreset),
     Check,
     ApplySetup(SetupOperation),
+    Tool(crate::ops::tools::ToolChange),
     SearchRelease,
     Welcome(WelcomeEffect),
 }

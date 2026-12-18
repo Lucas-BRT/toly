@@ -8,13 +8,15 @@ use crate::rpc;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, KeyBudget, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind,
-    QuotaWindow, RemainingPercent,
+    AccountConfig, AccountId, KeyBudget, MAX_REMAINING_PERCENT, Metric, MetricReading, MetricRole,
+    MetricScope, ModelBucket, ProviderKind, QuotaWindow, RemainingPercent, RequestCount,
+    RequestQuota,
 };
 use toly_providers::process::{Caller, account_executable, run_bounded_output};
 use toly_providers::{AdapterRegistry, ProfileEnvironment};
@@ -115,8 +117,10 @@ pub(crate) fn probe(
 
         let adapter_result = match id {
             COPILOT if connections.len() == 1 => {
-                linked_copilot(account, configured_accounts, paths, caller)
-                    .map(|windows| result.windows.extend(windows))
+                linked_copilot(account, configured_accounts, paths, caller).map(|linked| {
+                    result.windows.extend(linked.windows);
+                    result.metrics.extend(linked.metrics);
+                })
             }
             GO | OPENROUTER => api_key_usage(id, executable, profile, &mut result, caller),
             _ => Ok(()),
@@ -136,9 +140,9 @@ fn linked_copilot(
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
     caller: &dyn Caller,
-) -> Result<Vec<QuotaWindow>, UsageError> {
+) -> Result<ProbeOutput, UsageError> {
     let Some(link) = &account.opencode_copilot_account else {
-        return Ok(Vec::new());
+        return Ok(ProbeOutput::default());
     };
     let linked = configured_accounts
         .iter()
@@ -159,12 +163,12 @@ fn linked_copilot(
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
     let snapshot = rpc::read_quota(command, crate::QuotaServer::CopilotServer, caller)?;
-    let mut windows = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
+    let mut probe = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?;
     let bucket: ModelBucket = COPILOT.parse()?;
-    for window in &mut windows {
+    for window in &mut probe.windows {
         window.bucket = bucket.clone();
     }
-    Ok(windows)
+    Ok(probe)
 }
 
 fn api_key_usage(
@@ -273,12 +277,13 @@ fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<(), Usa
         });
     }
     let free = &data["free_model_daily_requests"];
-    if let (Some(remaining), Some(limit)) = (free["remaining"].as_u64(), free["limit"].as_u64())
-        && limit > 0
-        && remaining <= limit
+    if let (Some(remaining), Some(limit)) = (
+        free["remaining"].as_u64(),
+        free["limit"].as_u64().and_then(NonZeroU64::new),
+    ) && remaining <= limit.get()
     {
-        let percent =
-            (u128::from(remaining) * u128::from(MAX_REMAINING_PERCENT)).div_ceil(u128::from(limit));
+        let percent = (u128::from(remaining) * u128::from(MAX_REMAINING_PERCENT))
+            .div_ceil(u128::from(limit.get()));
         let resets_at = free["resets_at"]
             .as_str()
             .or_else(|| free["resetsAt"].as_str())
@@ -296,11 +301,22 @@ fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<(), Usa
             resets_at,
             remaining_hundredths: None,
         });
+        result.metrics.push(Metric {
+            scope: MetricScope::Account,
+            period: None,
+            reading: MetricReading::Requests {
+                meter: RequestQuota::OpenRouterFree,
+                limit,
+                count: Some(RequestCount::Remaining(remaining)),
+                resets_at,
+            },
+            role: MetricRole::Informational,
+        });
     }
     Ok(())
 }
 
-fn opencode_output(
+pub(crate) fn opencode_output(
     executable: &Path,
     profile: &ProfileEnvironment,
     args: &[&str],
@@ -427,6 +443,10 @@ mod tests {
         );
         assert_eq!(result.windows.len(), 1);
         assert_eq!(result.windows[0].bucket.as_str(), OPENROUTER_FREE);
+        assert_eq!(
+            result.metrics[0].summary_line(false),
+            "OpenRouter free daily requests: 1 of 1000 remaining"
+        );
         assert_eq!(
             result.windows[0].remaining.map(RemainingPercent::value),
             Some(1)

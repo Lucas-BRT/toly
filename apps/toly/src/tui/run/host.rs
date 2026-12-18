@@ -8,6 +8,7 @@ use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
+use crate::ops::tools::{ToolChange, ToolsView};
 use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
@@ -42,14 +43,17 @@ pub(crate) trait Host {
     /// Returns an error if the configuration cannot be read or saved.
     fn set_enabled(&mut self, account: &AccountId, enabled: bool) -> Result<()>;
 
-    /// Changes the label or priority of an account, saving the configuration.
+    /// Changes the identifier, label or priority of an account, saving the configuration
+    /// (and moving its profile directory when renamed).
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration cannot be read or saved.
+    /// Returns an error if the configuration cannot be read or saved, or if renaming is
+    /// refused (for example due to a duplicate name or active session).
     fn edit_account(
         &mut self,
         account: &AccountId,
+        new_id: Option<&AccountId>,
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()>;
@@ -161,6 +165,26 @@ pub(crate) trait Host {
     ) -> Result<ProviderUpdateSummary> {
         let _ = provider;
         Ok(ProviderUpdateSummary::default())
+    }
+
+    /// MCP servers in your home's files and skills in toly's store, × the CLIs with an
+    /// account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if toly's skills cannot be read.
+    fn tools(&self) -> Result<ToolsView> {
+        Ok(ToolsView::default())
+    }
+
+    /// Carries out a change from the Tools settings and says what happened in one line.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the change cannot be made.
+    fn change_tool(&mut self, change: &ToolChange) -> Result<String> {
+        let _ = change;
+        Ok(String::new())
     }
 
     /// Inspects current background probe timer and shell integration status.

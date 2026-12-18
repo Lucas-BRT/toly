@@ -47,6 +47,12 @@ pub struct JsonKeyMerge {
     pub dest_rel: &'static str,
     /// Top-level JSON keys safe to synchronize from host (never credential keys).
     pub keys: &'static [&'static str],
+    /// Dotted paths of objects below `keys` whose missing entries are added too, for
+    /// settings that keep their entries a level deeper (opencode v2: `mcp.servers`).
+    pub containers: &'static [&'static str],
+    /// Keys of `keys` that are the CLI's own state rather than settings (claude's
+    /// `projects`): filled in when missing, never synced back from the host.
+    pub seed_only: &'static [&'static str],
     /// Whether to create `dest_rel` when missing if at least one key exists in `source_rel`.
     pub create_if_missing: bool,
 }

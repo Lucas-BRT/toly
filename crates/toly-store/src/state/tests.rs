@@ -110,3 +110,59 @@ fn locked_update_cwd_memory_and_project_config_discovery() {
         Some(&work_id)
     );
 }
+
+#[test]
+fn rename_account_updates_statuses_and_cwd_history() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(&repo_a).expect("mkdir a");
+    std::fs::create_dir_all(&repo_b).expect("mkdir b");
+
+    let old_id: AccountId = "agy-2".parse().expect("id");
+    let new_id: AccountId = "trabalho".parse().expect("id");
+    let other_id: AccountId = "claude-main".parse().expect("id");
+
+    let mut state = RuntimeState::default();
+    state.status_for_mut(&old_id).set_cooldown(CooldownEntry {
+        bucket: ModelBucket::default_bucket(),
+        resets_at: Utc::now() + TimeDelta::hours(TEST_COOLDOWN_HOURS),
+        reason: "manual".to_owned(),
+        ran_model: None,
+    });
+    state
+        .status_for_mut(&new_id)
+        .set_probe_failure(ProbeFailure::authentication("stale entry"));
+    state
+        .status_for_mut(&other_id)
+        .set_probe_failure(ProbeFailure::other("keep me"));
+    state.record_cwd_account(&repo_a, ProviderKind::Agy, old_id.clone());
+    state.record_cwd_account(&repo_b, ProviderKind::Claude, other_id.clone());
+
+    state.rename_account(&old_id, &old_id);
+    assert!(state.status_for(&old_id).is_some());
+
+    state.rename_account(&old_id, &new_id);
+    assert!(state.status_for(&old_id).is_none());
+    assert_eq!(
+        state
+            .statuses
+            .iter()
+            .filter(|status| status.account_id == new_id)
+            .count(),
+        1
+    );
+    let renamed_status = state.status_for(&new_id).expect("renamed status");
+    assert_eq!(renamed_status.cooldowns.len(), 1);
+    assert!(renamed_status.last_probe_error.is_none());
+    assert!(state.status_for(&other_id).is_some());
+
+    assert_eq!(
+        state.last_cwd_account(&repo_a, ProviderKind::Agy),
+        Some(&new_id)
+    );
+    assert_eq!(
+        state.last_cwd_account(&repo_b, ProviderKind::Claude),
+        Some(&other_id)
+    );
+}

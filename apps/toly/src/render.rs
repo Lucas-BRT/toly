@@ -138,6 +138,7 @@ impl<'a> StatusTable<'a> {
             }
             if let Some(st) = status {
                 for metric in &st.metrics {
+                    let stale = stale || metric.request_quota_expired_at(now);
                     writeln!(writer, "  {}: {}", account.id, metric.summary_line(stale))?;
                 }
             }

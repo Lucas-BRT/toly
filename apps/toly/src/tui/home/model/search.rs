@@ -50,9 +50,17 @@ impl HomeModel {
                 Action::Accounts(None),
             ),
             (
-                "/telemetry",
+                "/usage",
                 "Usage, cache hits, reported vs estimated cost",
-                &["metrics", "tokens", "cache", "latency", "cost", "stats"],
+                &[
+                    "telemetry",
+                    "metrics",
+                    "tokens",
+                    "cache",
+                    "latency",
+                    "cost",
+                    "stats",
+                ],
                 Action::Telemetry(None),
             ),
             (
@@ -81,7 +89,7 @@ impl HomeModel {
             ),
             (
                 "/routing",
-                "Project pins, chains and selection policy",
+                "Settings > Routing: pins, chains and policy",
                 &["route", "pin", "policy", "chain", "chains"],
                 Action::Routing,
             ),

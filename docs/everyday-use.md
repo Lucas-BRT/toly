@@ -145,10 +145,11 @@ It opens on the [home](#home). A fixed top tab bar appears on every main screen
 and sub-screen (`1 Home`, `2 Accounts`, `3 Sessions`, `4 Usage`, `5 Settings`,
 `6 Doctor`):
 
-- **Level 1 (top tab bar)**: press `1`–`6` from anywhere outside a text field to
-  jump straight to a tab, or press `Esc` from a screen's first pane to focus the
-  tab bar (`←` / `→` or `h` / `l` switch tabs; `↓` / `j` / `Enter` enter the
-  screen).
+- **Level 1 (top tab bar)**: toly starts with the tab bar focused. `←` / `→`
+  or `h` / `l` switch tabs; `↓` / `j` / `Enter` / `Space` enter the screen; a screen's
+  shortcut letter (such as `o` or `r`) works straight away. Press `1`–`6` from
+  anywhere outside a text field to jump to a tab (focus stays on the tab bar),
+  or `Esc` from a screen's first pane to return to it.
 - **Inside screens**: `↑` / `↓` (or `j` / `k`) move in the focused list; `→` /
   `l` / `Enter` move into the next pane; `←` / `h` / `Esc` step back one level
   (and from the first pane focus the top tab bar). `Tab` / `Shift+Tab` remain
@@ -287,10 +288,27 @@ use across periods:
 
 ### Settings
 
-Press `5` (or `/settings`) to open Settings. The left column lists nine
+Press `5` (or `/settings`) to open Settings. The left column lists eleven
 categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
-`Routing`, `Privacy`, `Updates`, `Background`, `Advanced`); the right column
-shows grouped items with the selected item's description below a divider.
+`Routing`, `Profiles`, `Tools`, `Privacy`, `Updates`, `Background`,
+`Advanced`); the
+right column shows grouped items with the selected item's description below a
+divider.
+
+- **Profiles → Sync from your home** (on by default): before each run, a
+  profile takes the changes made to your home's settings (MCP servers, hooks,
+  permissions, plugins), removals included, keeping what the profile changed
+  itself. Same as `toly config set config-sync`; see
+  [`toly config sync`](commands.md#config).
+- **Tools** lists the MCP servers in your home's files and the skills in
+  toly's store, with a column for each CLI you have an account for. `←→`
+  picks a CLI and `space` turns the server or skill on or off there, in your
+  home's file and every profile, as [`toly mcp`](commands.md#mcp) and
+  [`toly skill`](commands.md#skill) do. A skill a CLI already has of its own
+  shows `own` and is left alone. `[ Add server… ]` and `[ Add skill… ]` take
+  what you would type after `toly mcp add` or `toly skill add` (for example
+  `mem --secret API_TOKEN=~/tok -- npx -y mem-server`); `[ Sync profiles ]`
+  runs `toly mcp sync --apply`.
 
 - **Autocompact** renders an inline cost-per-turn vs. context-size chart right
   below the policy controls (marking where compaction saves cost, or reporting
@@ -560,15 +578,19 @@ shell.
 ```bash
 toly disable claude-work        # keep it, but skip it in automatic routing
 toly enable claude-work
-toly edit claude-work --label "Work" --priority 5
+toly rename claude-work work    # rename the account id, keeping its login and state
+toly edit work --label "Work" --priority 5
 ```
 
-`toly run claude-work` still starts a disabled account, because naming it
+`toly run work` still starts a disabled account, because naming it
 overrides routing.
 
-In the dashboard, open an account and press `e` to edit its label
+After a rename, update the old ID in each project's `.toly.toml` if it
+appears in `[preferred_accounts]` or `[autocompact.accounts]`.
+
+In the dashboard, open an account and press `e` to edit its name, label,
 and priority there. `tab` changes field, `enter` saves and `esc` discards. It
-changes the same configuration as `toly edit`.
+changes the same configuration as `toly edit` / `toly rename`.
 
 ### Removing an account
 

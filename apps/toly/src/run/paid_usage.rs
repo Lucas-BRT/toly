@@ -55,6 +55,7 @@ fn reserve_summary(reading: &MetricReading) -> String {
         } => format!("its balance was {balance} credits"),
         MetricReading::Credits { balance: None, .. } => "it had credits".to_owned(),
         MetricReading::Allowance { used, limit, .. } => format!("{used} of {limit} was used"),
+        MetricReading::Requests { .. } => "its request quota was measured".to_owned(),
     }
 }
 

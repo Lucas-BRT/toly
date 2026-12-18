@@ -9,6 +9,7 @@ mod doctor;
 pub(crate) mod import;
 pub(crate) mod login;
 mod ls;
+pub(crate) mod mcp;
 mod migrate;
 mod probe;
 mod providers;
@@ -16,6 +17,7 @@ mod resume;
 mod rm;
 mod run;
 mod setup;
+pub(crate) mod skill;
 mod task;
 mod telemetry;
 pub(crate) mod uninstall;
@@ -48,8 +50,10 @@ pub enum Command {
     Import(import::Import),
     /// Authenticate an existing account.
     Login(login::Login),
-    /// Change an account's label, priority or shared settings.
+    /// Change an account's name, label, priority or shared settings.
     Edit(account_ops::Edit),
+    /// Rename an account while keeping its profile and saved login.
+    Rename(account_ops::Rename),
     /// Include an account in automatic routing.
     Enable(account_ops::Enable),
     /// Pause automatic routing to an account while keeping its profile.
@@ -70,6 +74,10 @@ pub enum Command {
     Setup(setup::Setup),
     /// Read or write global settings.
     Config(config::Config),
+    /// Install MCP servers in every CLI and account (`add`, `rm`, `ls`, `sync`).
+    Mcp(mcp::Mcp),
+    /// Install skills in every CLI and account (`add`, `rm`, `ls`).
+    Skill(skill::Skill),
     /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
     Activate(activate::Activate),
     /// Validate binaries, profiles and credential permissions.
@@ -124,6 +132,7 @@ impl Execute for Command {
             Self::Dash(c) => c.execute(app, out),
             Self::Add(c) => c.execute(app, out),
             Self::Edit(c) => c.execute(app, out),
+            Self::Rename(c) => c.execute(app, out),
             Self::Enable(c) => c.execute(app, out),
             Self::Disable(c) => c.execute(app, out),
             Self::Rm(c) => c.execute(app, out),
@@ -139,6 +148,8 @@ impl Execute for Command {
             Self::Activate(c) => c.execute(app, out),
             Self::Setup(c) => c.execute(app, out),
             Self::Config(c) => c.execute(app, out),
+            Self::Mcp(c) => c.execute(app, out),
+            Self::Skill(c) => c.execute(app, out),
             Self::Update(c) => c.execute(app, out),
             Self::Providers(c) => c.execute(app, out),
             Self::Uninstall(c) => c.execute(app, out),

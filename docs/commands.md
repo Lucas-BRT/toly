@@ -20,6 +20,7 @@ lower case.
 | [`run`](#run), [`where`](#where), [`auto`](#auto), [`use`](#use) | Route and start agents. |
 | [`setup`](#setup), [`activate`](#activate) | Probe timer, completion and wrappers. |
 | [`config`](#config), [`cooldown`](#cooldown) | Settings and manual cooldowns. |
+| [`mcp`](#mcp) | Install MCP servers in every CLI and account. |
 | [`doctor`](#doctor) | Diagnose problems. |
 | [`update`](#update), [`providers update`](#providers-update), [`migrate`](#migrate), [`uninstall`](#uninstall) | Maintenance. |
 
@@ -41,8 +42,9 @@ Reads saved data only. See
 `toly` alone, in an interactive terminal (outside one, it prints `toly ls`).
 There is no `dash` subcommand. A top tab bar (`1 Home`, `2 Accounts`,
 `3 Sessions`, `4 Usage`, `5 Settings`, `6 Doctor`) appears across all main
-screens and sub-screens (`1`–`6` jump directly; `Esc` from a first pane focuses
-the tab bar). `/setup` opens `5 Settings → Background`, `/update` opens
+screens and sub-screens. toly starts with it focused (`←` / `→` switch tabs,
+`↓` / `Enter` / `Space` enter the screen); `1`–`6` jump directly and `Esc` from a first
+pane returns to it. `/setup` opens `5 Settings → Background`, `/update` opens
 `5 Settings → Updates`, and uninstall is CLI-only (`toly uninstall`). Screens
 and keys are described in [everyday use](everyday-use.md#use-the-dashboard).
 
@@ -110,10 +112,13 @@ asking.
 
 Starts the provider's login inside the account profile, then probes the account.
 
-## edit, enable, disable
+## edit, rename, enable, disable
 
-- `toly edit <ID> [--label <TEXT>] [--priority <0-255>]`; at least one option
-  is required.
+- `toly edit <ID> [--name <NEW_ID>] [--label <TEXT>] [--priority <0-255>] [--share-between-accounts <SPEC>]`;
+  at least one option is required.
+- `toly rename <ID> <NEW_ID>` renames the account identifier while keeping its
+  profile directory, saved login, and quota/cooldown state (refused if `<NEW_ID>`
+  already exists or if the account has an active session).
 - `toly enable <ID>` and `toly disable <ID>` include or exclude the account
   from automatic routing.
 
@@ -205,6 +210,34 @@ Prints wrapper functions and completion code to standard output.
 | `toly config ls` | List settings grouped by section. |
 | `toly config get <KEY>` | Print one. |
 | `toly config set <KEY> <VALUE>` | Change one. |
+| `toly config sync [--apply] [--account <ID>]` | Bring profiles' settings in line with your home (see below). |
+
+A profile starts from your home's settings: MCP servers, hooks, permissions,
+plugins and the like, the keys each CLI's adapter shares. `toly config sync`
+carries later changes in your home to existing profiles, **removals
+included**, without losing what a profile changed itself:
+
+- each profile remembers what your home had at its last sync
+  (`.toly-sync-base.json` in the profile, mode `600`);
+- a value the profile still has as it was then takes your home's new value,
+  or goes if your home removed it;
+- a value only the profile changed (a permission approved inside a session, a
+  model picked with `/model`) stays, shown as `keep`;
+- where both changed, objects and lists are merged entry by entry (a hook your
+  home removed goes, a permission the profile added stays); anything else
+  keeps the profile's value, shown as `keep … your home changed it too`.
+
+The first sync of a profile only records what your home has, except for MCP
+servers: a server your home defines differently replaces the profile's, and
+one the profile lacks is added. A server only the profile has is kept. The
+CLI's own state, such as `projects` in `~/.claude.json`, is never synced.
+
+With `config-sync` on (the default), `toly run` does the same before
+launching, unless another session of that account is running, and prints each
+setting it changes. Without `--apply`, `toly config sync` only prints the
+changes. With it, each rewritten file is first copied next to itself as
+`*.toly-sync-backup`, and accounts with a running `toly run` session are
+skipped, since the running CLI may write the same file.
 
 Boolean switches accept `on`/`off`, `true`/`false`, `yes`/`no`, or `1`/`0`.
 Metric toggles accept `inherit` (also `default`/`auto`) or a boolean switch.
@@ -216,6 +249,7 @@ Metric styles accept `inherit` (follows `statusline-telemetry-style`, then
 | **General** | | | |
 | `default-policy` | `priority`, `most-quota`, `soonest-reset` | `most-quota` | Default account selection policy. |
 | `autocompact` | `native`, `observe`, `adaptive` | `native` | Autocompact and telemetry policy (see below). |
+| `config-sync` (was `mcp-sync`) | `on` / `off` | `on` | Before `toly run`, bring the profile's settings in line with your home (see `toly config sync`). |
 | `update-check` | `on` / `off` | `on` | Background release check and terminal update notice. |
 | `update-channel` | `stable`, `preview` (`dev`) | `stable` | Release channel checked and installed by `toly update` (`stable` from `main`, `preview` rolling builds from `develop`). |
 | `telemetry-share` | `on` / `off` | `off` | Opt-in sharing of anonymized numeric quota samples to the telemetry server. |
@@ -258,6 +292,88 @@ and already-loaded Codex sessions take precedence. Antigravity, Copilot CLI,
 and OpenCode use their native thresholds. `observe` records advice and leaves
 the provider configuration to the user.
 
+## mcp
+
+One MCP server for every CLI and account, written in each CLI's own format:
+`~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/config/mcp_config.json`
+(agy, linked into its profiles), `~/.copilot/mcp-config.json` and
+`~/.config/opencode/opencode.json` (`mcp.servers`).
+
+| Command | Effect |
+| --- | --- |
+| `toly mcp add <NAME> [-e KEY=VALUE]... [--secret KEY=FILE]... -- <COMMAND> [ARGS]...` | Add or replace a local server. |
+| `toly mcp add <NAME> --url <URL> [--header 'NAME: VALUE']...` | Add or replace a remote server. |
+| `toly mcp rm <NAME>` | Remove it. |
+| `toly mcp ls` | Table of server × account. |
+| `toly mcp sync [--apply] [--account <ID>]` | Same as [`toly config sync`](#config). |
+
+`add` and `rm` write your home's file of every CLI that has an account, and
+each profile's own copy, so the change does not wait for the next run. A
+profile not prepared yet takes it when it first runs. Narrow it with
+`--provider <PROVIDER>` (only those CLIs' files and accounts) or
+`--account <ID>` (only those profiles, leaving your home's files alone; an agy
+profile links your home's file, so it is skipped). Each rewritten file keeps
+its mode and is first copied next to itself as `*.toly-sync-backup`. Values
+given with `-e` and `--header` are stored in plain text in every file. Running
+sessions load the change when restarted.
+
+`--secret KEY=FILE` keeps a token out of every config: toly writes a small
+wrapper, `~/.local/share/toly/mcp/<NAME>` (mode 700), that reads the file into
+`KEY` each time the server starts and then runs the server's command. The
+configs store only the wrapper and the original command as its arguments. The
+file must be a regular file only you can read (`chmod 600`), and it is read
+fresh at each start, so rotating the token needs no new `add`. It works for
+local servers only; a remote server's headers stay in plain text. `toly mcp rm
+<NAME>` without `--provider` or `--account` also deletes the wrapper, and
+`toly uninstall --purge` removes such servers from your home's files, since
+their wrapper goes with toly's data.
+
+`toly mcp ls` marks each account `ok` (as in your home), `differs` or
+`missing` (`toly mcp sync --apply` fixes it), `profile` (only in that profile)
+or `-` (not installed).
+
+```bash
+toly mcp add dokploy -e DOKPLOY_TOOL_PRESET=deploy -- ~/.local/bin/dokploy-mcp
+toly mcp add mem --secret API_TOKEN=$HOME/.config/mem/token -- npx -y mem-server
+toly mcp add docs --url https://example.com/mcp --header 'Authorization: Bearer …'
+toly mcp ls
+toly mcp rm docs
+```
+
+## skill
+
+One store of skills for every CLI and account. A skill is a folder with a
+`SKILL.md`; toly keeps its copy in `~/.local/share/toly/skills/<name>/` and
+links it into each CLI's skills folder: `~/.claude/skills`, `~/.codex/skills`,
+`~/.gemini/config/skills` (agy), `~/.copilot/skills` and
+`~/.config/opencode/skills`. Profiles link those folders, so every account of
+the CLI sees it.
+
+| Command | Effect |
+| --- | --- |
+| `toly skill add <FOLDER-OR-GIT-URL> [--path <SUBDIR>]` | Copy a skill into the store and link it. |
+| `toly skill rm <NAME>` | Unlink it everywhere and delete toly's copy. |
+| `toly skill ls` | Table of skill × CLI. |
+
+`add` links into every CLI that has an account; `--provider <PROVIDER>`
+narrows it. A git URL is cloned (`--depth 1`); when its top has no
+`SKILL.md`, `--path` picks a skill below it, and the error lists the ones
+found. The name is the `name:` of `SKILL.md`'s front matter, or else the
+folder's name. Adding it again updates toly's copy in place. A skill a CLI's
+folder already has under that name is not toly's: it is left alone and the
+CLI is skipped. `rm --provider <PROVIDER>` only unlinks it from those CLIs and
+keeps the copy.
+
+`toly skill ls` marks each CLI `toly` (linked from the store), `own` (the
+CLI's own copy, left alone) or `-` (absent).
+
+```bash
+toly skill add ~/code/my-skill
+toly skill add https://github.com/example/skills --path skills/pdf
+toly skill ls
+toly skill rm pdf
+```
+
 ## telemetry
 
 `toly telemetry [sessions|history|report|overhead|calibrate] [--account <ID>] [--session <PREFIX>] [--group-by <DIM>] [--limit <N>] [--json]`
@@ -299,7 +415,17 @@ Hidden from `toly --help`.
 Checks that each account's executable exists, that configured shared links are
 safe and not broken, and that known credential files are not accessible to other
 users. It also reports entries moved aside by home mirroring and orphaned
-profiles. It warns about each
+profiles, and warns about MCP servers that drifted:
+
+- a profile's server that differs from the one in your home, or that your home
+  does not have. [`toly config sync`](#config) brings your home's changes to
+  the profile; a server the profile added or changed itself stays;
+- a server name that the CLIs' own configs (`~/.claude.json`,
+  `~/.codex/config.toml`, `~/.copilot/mcp-config.json`, the agy and opencode
+  files) start differently, by command and arguments or URL. Only file names are
+  shown, since arguments can hold tokens.
+
+It warns about each
 [older account](safety.md#older-accounts), so `--strict` fails while one
 exists. It exits non-zero on errors; with `--strict`, on warnings too. It does
 not probe providers.

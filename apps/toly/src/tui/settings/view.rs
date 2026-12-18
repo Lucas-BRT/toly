@@ -5,6 +5,7 @@ use super::{
     Setting, SettingsOverlay, SettingsPane, SettingsState, Tab, statusline_metric_enabled_choices,
     statusline_metric_style_choices,
 };
+use crate::ops::tools::{ToolCell, ToolKind};
 use crate::tui::theme::Theme;
 use crate::tui::view::{
     MainTab, locked_options_line, locked_selector_text, panel, render_footer, render_keys,
@@ -19,6 +20,12 @@ use toly_core::{CalibrationRecommendation, ModelCalibrationReport};
 use toly_store::TelemetryMetric;
 
 /// Eighths-block glyphs for the inline cost-per-turn vs context-size chart.
+/// Bounds of the name column in the Tools category, in characters.
+const TOOL_NAME_MIN: usize = 12;
+const TOOL_NAME_MAX: usize = 28;
+/// Width of a `[x]` cell.
+const TOOL_CELL_WIDTH: usize = 3;
+
 const UP_EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 /// Minimum body height needed to show the inline autocompact chart or diff below the policy rows.
 const MIN_AUTOCOMPACT_LOWER_HEIGHT: u16 = 11;
@@ -36,6 +43,8 @@ const CHART_CHROME_ROWS: usize = 5;
 const MAX_CHART_PLOT_ROWS: usize = 16;
 /// Number of evenly spaced context-size ticks along the X-axis (`0`, `25%`, `50%`, `75%`, `100%`).
 const CHART_X_TICKS: usize = 5;
+/// Column where provider update commands start (`"  "` + 10-char name + `" "`).
+const PROVIDER_CMD_INDENT: usize = 13;
 /// Native provider compaction ceiling percentage of the context window.
 const NATIVE_COMPACT_PCT: u64 = 92;
 /// Width of the left-hand category sidebar in Settings.
@@ -112,6 +121,7 @@ impl SettingsFrame<'_> {
             SettingsOverlay::UpdateConfirm { .. } => {
                 &[("←→", "choose"), ("enter", "confirm"), ("esc", "cancel")]
             }
+            SettingsOverlay::ToolInput { .. } => &[("enter", "add"), ("esc", "cancel")],
             _ => match self.state.pane {
                 SettingsPane::Categories => &[
                     ("↑↓", "category"),
@@ -141,7 +151,8 @@ impl SettingsFrame<'_> {
             SettingsOverlay::None
             | SettingsOverlay::Locked(_)
             | SettingsOverlay::CalibrationInline(_)
-            | SettingsOverlay::UpdateConfirm { .. } => {}
+            | SettingsOverlay::UpdateConfirm { .. }
+            | SettingsOverlay::ToolInput { .. } => {}
         }
     }
 
@@ -260,7 +271,9 @@ impl SettingsFrame<'_> {
             let group = setting.group();
             if group != current_group {
                 current_group = group;
-                let heading = if group == "METRICS IN STATUS LINE" {
+                let heading = if matches!(setting, Setting::ToolServer(_) | Setting::ToolSkill(_)) {
+                    self.tool_heading(group)
+                } else if group == "METRICS IN STATUS LINE" {
                     Line::from(vec![
                         Span::styled(
                             format!("{:<w$}", "METRICS IN STATUS LINE", w = NAME_WIDTH + 2),
@@ -327,6 +340,12 @@ impl SettingsFrame<'_> {
                 let c_rows = wrapped_rows(&confirm_line, list_width);
                 rendered.push((confirm_line, c_rows));
             }
+            if setting == Setting::ToolsActionsRow {
+                for line in self.tool_notes() {
+                    let rows = wrapped_rows(&line, list_width);
+                    rendered.push((line, rows));
+                }
+            }
             if setting == Setting::ProviderUpdatesRow {
                 let note = Line::styled(
                     "  Uninstall: CLI only — run `toly uninstall` in your shell.",
@@ -383,10 +402,13 @@ impl SettingsFrame<'_> {
                                 "package manager / manual".to_owned()
                             }
                         });
-                        push(Line::styled(
-                            format!("  {:<10} {detail}", target.provider.as_str()),
-                            self.theme.muted(),
-                        ));
+                        for line in format_provider_command_lines(
+                            target.provider.as_str(),
+                            &detail,
+                            list_width,
+                        ) {
+                            push(Line::styled(line, self.theme.muted()));
+                        }
                     }
                 }
             }
@@ -431,6 +453,14 @@ impl SettingsFrame<'_> {
             }
             Setting::StatuslineMetricRow(metric) => {
                 self.render_metric_row(metric, preferences, selected, active, inactive, locked)
+            }
+            Setting::ToolsActionsRow => self.render_button_row(
+                &["Add server…", "Add skill…", "Sync profiles"],
+                selected,
+                active,
+            ),
+            Setting::ToolServer(_) | Setting::ToolSkill(_) => {
+                self.render_tool_row(setting, selected, active)
             }
             Setting::AutocompactActionsRow => {
                 let cal_label = if preferences.calibration_reports.is_empty() {
@@ -615,6 +645,131 @@ impl SettingsFrame<'_> {
             Span::raw(" ".repeat(shown_pad)),
             Span::styled(style_chip, style_col_style),
         ])
+    }
+
+    /// Width of the name column in the Tools category, marker included.
+    fn tool_name_width(&self) -> usize {
+        let tools = &self.state.tools;
+        tools
+            .servers
+            .iter()
+            .chain(&tools.skills)
+            .map(|row| row.name.chars().count())
+            .max()
+            .unwrap_or_default()
+            .clamp(TOOL_NAME_MIN, TOOL_NAME_MAX)
+            + 4
+    }
+
+    /// Width of one CLI's column in the Tools category.
+    fn tool_column_width(provider: toly_core::ProviderKind) -> usize {
+        provider.to_string().len().max(TOOL_CELL_WIDTH) + 2
+    }
+
+    /// `MCP SERVERS` or `SKILLS`, with each CLI's name above its column.
+    fn tool_heading(&self, group: &'static str) -> Line<'static> {
+        let mut spans = vec![Span::styled(
+            format!("{group:<w$}", w = self.tool_name_width()),
+            self.theme.heading(),
+        )];
+        for provider in &self.state.tools.providers {
+            spans.push(Span::styled(
+                format!(
+                    "{:<w$}",
+                    provider.to_string(),
+                    w = Self::tool_column_width(*provider)
+                ),
+                self.theme.muted(),
+            ));
+        }
+        Line::from(spans)
+    }
+
+    /// What goes under the Tools buttons: the words being typed, or why the lists are empty.
+    fn tool_notes(&self) -> Vec<Line<'static>> {
+        if let SettingsOverlay::ToolInput { kind, input } = &self.state.overlay {
+            let text = input.as_str();
+            let (before, after) = text
+                .char_indices()
+                .nth(input.cursor_chars())
+                .map_or((text, ""), |(at, _)| text.split_at(at));
+            return vec![
+                Line::from(vec![
+                    Span::styled(format!("  {} ", kind.command()), self.theme.muted()),
+                    Span::styled(before.to_owned(), self.theme.ink()),
+                    Span::styled("▏", self.theme.accent()),
+                    Span::styled(after.to_owned(), self.theme.ink()),
+                ]),
+                Line::styled(
+                    match kind {
+                        ToolKind::Server => {
+                            "  e.g. mem -- npx -y mem-server · docs --url https://… · --secret KEY=FILE"
+                        }
+                        ToolKind::Skill => {
+                            "  e.g. ~/code/my-skill · https://github.com/o/skills --path skills/pdf"
+                        }
+                    },
+                    self.theme.muted(),
+                ),
+            ];
+        }
+        let tools = &self.state.tools;
+        if tools.providers.is_empty() {
+            return vec![Line::styled(
+                "  Add an account first: there is a column for each CLI you have one for.",
+                self.theme.muted(),
+            )];
+        }
+        if tools.servers.is_empty() && tools.skills.is_empty() {
+            return vec![Line::styled(
+                "  No MCP servers in your home's files and no skills in toly's store yet.",
+                self.theme.muted(),
+            )];
+        }
+        Vec::new()
+    }
+
+    /// One server or skill: its name, then a checkbox under each CLI.
+    fn render_tool_row(&self, setting: Setting, selected: bool, active: bool) -> Line<'static> {
+        let Some((_, row)) = self.state.tool_row(setting) else {
+            return Line::default();
+        };
+        let marker = if selected { "> " } else { "  " };
+        let width = self.tool_name_width();
+        let name: String = row.name.chars().take(width - 4).collect();
+        let label_style = if active {
+            self.theme.heading()
+        } else {
+            self.theme.ink()
+        };
+        let mut spans = vec![Span::styled(
+            format!("{marker}{name:<w$}", w = width - 2),
+            label_style,
+        )];
+        for (idx, (provider, cell)) in self
+            .state
+            .tools
+            .providers
+            .iter()
+            .zip(&row.cells)
+            .enumerate()
+        {
+            let (text, style) = match cell {
+                ToolCell::On => ("[x]", self.theme.ink()),
+                ToolCell::Off => ("[ ]", self.theme.ink()),
+                ToolCell::Own => ("own", self.theme.muted()),
+            };
+            let style = if active && idx == self.state.sub_cursor {
+                self.theme.selected()
+            } else {
+                style
+            };
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(
+                " ".repeat(Self::tool_column_width(*provider) - TOOL_CELL_WIDTH),
+            ));
+        }
+        Line::from(spans)
     }
 
     fn render_button_row(&self, labels: &[&str], selected: bool, active: bool) -> Line<'static> {
@@ -844,7 +999,7 @@ impl SettingsFrame<'_> {
 
     fn chart_x_axis_line(&self, cols: usize) -> Line<'static> {
         let mut axis = vec!['─'; cols];
-        for tick in 0..CHART_X_TICKS {
+        for tick in 1..CHART_X_TICKS {
             let pos = tick * cols.saturating_sub(1) / (CHART_X_TICKS - 1);
             if pos < cols {
                 axis[pos] = '┴';
@@ -1021,6 +1176,48 @@ fn format_y_tick(val: f64, usd_mode: bool) -> String {
 }
 
 /// Places evenly spaced X-axis tick labels (`0`, `50k`, `100k`, `150k`, `200k`) without collisions.
+/// Wraps a provider update command on spaces with hanging indentation aligned to the command column.
+fn format_provider_command_lines(provider: &str, detail: &str, width: usize) -> Vec<String> {
+    let prefix = format!("  {provider:<10} ");
+    let avail = width.saturating_sub(PROVIDER_CMD_INDENT);
+    if avail == 0 || detail.chars().count() <= avail {
+        return vec![format!("{prefix}{detail}")];
+    }
+    let indent = " ".repeat(PROVIDER_CMD_INDENT);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in detail.split_whitespace() {
+        let needed = if current.is_empty() {
+            word.chars().count()
+        } else {
+            current.chars().count() + 1 + word.chars().count()
+        };
+        if !current.is_empty() && needed > avail {
+            lines.push(std::mem::replace(&mut current, word.to_owned()));
+        } else {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(idx, part)| {
+            let lead = if idx == 0 {
+                prefix.as_str()
+            } else {
+                indent.as_str()
+            };
+            format!("{lead}{part}")
+        })
+        .collect()
+}
+
 fn chart_x_tick_labels(window_k: u64, cols: usize) -> String {
     let total = CHART_Y_GUTTER + cols;
     let mut buf = vec![' '; total];
@@ -1217,5 +1414,45 @@ mod tests {
             metric_line.contains("First-token latency   ‹ default (off) ›"),
             "expected gap after long metric name, got `{metric_line}`"
         );
+    }
+
+    #[test]
+    fn wrapped_provider_update_command_uses_hanging_indent() {
+        let cmd = "/home/user/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode upgrade";
+        let lines = format_provider_command_lines("opencode", cmd, 96);
+        assert_eq!(
+            lines,
+            vec![
+                "  opencode   /home/user/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode",
+                "             upgrade",
+            ]
+        );
+        let short = format_provider_command_lines("claude", "claude update", 80);
+        assert_eq!(short, vec!["  claude     claude update"]);
+    }
+
+    #[test]
+    fn chart_x_axis_omits_tick_adjacent_to_origin_corner() {
+        let state = SettingsState::default();
+        let theme = Theme::default();
+        let frame = SettingsFrame {
+            state: &state,
+            theme: &theme,
+        };
+        let line: String = frame
+            .chart_x_axis_line(41)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(
+            line.contains("└─"),
+            "expected horizontal rule after origin corner, got `{line}`"
+        );
+        assert!(
+            !line.contains("└┴"),
+            "unexpected tick glued to origin corner in `{line}`"
+        );
+        assert_eq!(line.matches('┴').count(), CHART_X_TICKS - 1);
     }
 }

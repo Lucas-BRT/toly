@@ -136,6 +136,17 @@ impl ActiveSessions {
         })
     }
 
+    /// The account these sessions belong to.
+    pub const fn account_id(&self) -> &AccountId {
+        &self.account_id
+    }
+
+    /// Whether a live session other than this process's is among them.
+    pub fn others_than_this_process(&self) -> bool {
+        let me = process::id();
+        self.pids.iter().any(|pid| *pid != me)
+    }
+
     /// Returns the live sessions of every account in `state`, configured or not.
     pub fn in_state(state: &mut RuntimeState) -> Vec<Self> {
         state.statuses.iter_mut().filter_map(Self::prune).collect()
