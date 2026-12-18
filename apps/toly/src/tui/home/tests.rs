@@ -771,6 +771,17 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
         HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::Menu)
     );
 
+    // /telemetry stays searchable as an alias for /usage.
+    type_text(&mut home, &model, "/telemetry");
+    assert_eq!(
+        model.search("/telemetry").first().map(|e| e.label.as_str()),
+        Some("/usage")
+    );
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Telemetry(None)
+    );
+
     type_text(&mut home, &model, "/login");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
     assert_eq!(home.query, "log in ");
