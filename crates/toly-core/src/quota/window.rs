@@ -48,6 +48,9 @@ const FIVE_HOUR_NAMES: [&str; 3] = ["5h", "300m", "rolling"];
 /// Names providers give the seven day window.
 const WEEK_NAMES: [&str; 3] = ["weekly", "week", "10080m"];
 
+/// Names providers give the thirty day / monthly window (`codex` in minutes, `OpenCode`).
+const MONTH_NAMES: [&str; 4] = ["monthly", "month", "30d", "43200m"];
+
 /// Start of the `claude` label of its five hour window.
 const CLAUDE_SESSION_PREFIX: &str = "current session";
 
@@ -59,6 +62,7 @@ const CLAUDE_WEEK_PREFIX: &str = "current week";
 pub enum WindowPeriod {
     FiveHours,
     Week,
+    Month,
 }
 
 impl WindowPeriod {
@@ -68,6 +72,7 @@ impl WindowPeriod {
         match self {
             Self::FiveHours => "5h",
             Self::Week => "week",
+            Self::Month => "month",
         }
     }
 }
@@ -152,6 +157,8 @@ impl QuotaWindow {
             Some(WindowPeriod::FiveHours)
         } else if WEEK_NAMES.contains(&name.as_str()) || name.starts_with(CLAUDE_WEEK_PREFIX) {
             Some(WindowPeriod::Week)
+        } else if MONTH_NAMES.contains(&name.as_str()) {
+            Some(WindowPeriod::Month)
         } else {
             None
         }
@@ -188,8 +195,11 @@ mod window_period_tests {
         for name in ["weekly", "10080m", "current week (opus only)"] {
             assert_eq!(period(name), Some(WindowPeriod::Week), "{name}");
         }
+        for name in ["monthly", "month", "30d", "43200m"] {
+            assert_eq!(period(name), Some(WindowPeriod::Month), "{name}");
+        }
         // The length of these is not told by the name.
-        for name in ["monthly", "primary", "chat", "auth"] {
+        for name in ["primary", "chat", "auth"] {
             assert_eq!(period(name), None, "{name}");
         }
     }

@@ -638,7 +638,8 @@ impl AccountsFrame<'_> {
             let period_rank = match w.period() {
                 Some(WindowPeriod::FiveHours) => 0u8,
                 Some(WindowPeriod::Week) => 1,
-                None => 2,
+                Some(WindowPeriod::Month) => 2,
+                None => 3,
             };
             (is_non_default, period_rank)
         });

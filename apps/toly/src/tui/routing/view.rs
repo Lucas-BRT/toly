@@ -898,6 +898,8 @@ fn classify_queue_entry(entry: &QueueEntry) -> (&'static str, ThemeRole, Option<
         ("!", ThemeRole::Attention, None, "Login required".to_owned())
     } else if clean.eq_ignore_ascii_case("off") {
         ("–", ThemeRole::Supporting, None, "Disabled".to_owned())
+    } else if clean.eq_ignore_ascii_case("unknown") {
+        ("○", ThemeRole::Supporting, None, "Unknown".to_owned())
     } else if clean.eq_ignore_ascii_case("unmeasured") {
         ("○", ThemeRole::Supporting, None, "Never checked".to_owned())
     } else if clean.to_ascii_lowercase().starts_with("cooldown") {
