@@ -5,23 +5,24 @@ use crate::run::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
 use crate::tui::view::{
-    MainTab, locked_options_line, locked_selector_text, panel, plain_account_error,
-    policy_description, render_footer, render_keys, render_tab_bar,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands, TrackOrder,
+    locked_options_line, locked_selector_text, plain_account_error, policy_description,
+    render_keys, render_responsive_shell,
 };
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use toly_core::{ProviderKind, StatusLookup};
 
 /// Width of field labels in the left column.
 const LABEL_WIDTH: usize = 31;
-/// Rows reserved for the bottom rule and footer.
-const BOTTOM_ROWS: u16 = 2;
-/// Minimum padded inner width to show the two-column layout side-by-side (fits 80x24).
+/// Minimum width to split fields and explanation into two borderless columns.
 const TWO_COL_MIN_WIDTH: u16 = 72;
+/// Width of the left fields column when compact `80x24` splits side-by-side.
+const COMPACT_LEFT_WIDTH: u16 = 41;
 /// Maximum skipped accounts shown in the live preview.
 const MAX_PREVIEW_SKIPPED: usize = 5;
 
@@ -105,7 +106,8 @@ impl OptionsFrame<'_> {
 
     fn left_lines(&self, width: usize) -> Vec<Line<'static>> {
         let theme = self.theme;
-        let arg_room = width.saturating_sub(LABEL_WIDTH + 6);
+        let label_w = width.saturating_sub(18).clamp(23, LABEL_WIDTH);
+        let arg_room = width.saturating_sub(label_w + 6);
         let fields = [
             (Field::Agent, "Agent"),
             (Field::Target, "Target"),
@@ -140,7 +142,7 @@ impl OptionsFrame<'_> {
             let val = self.field_value(field, arg_room);
             let value_style = if na { theme.muted() } else { theme.ink() };
             let mut line = Line::from(vec![
-                Span::styled(format!("{marker}{label:<LABEL_WIDTH$}"), theme.muted()),
+                Span::styled(format!("{marker}{label:<label_w$}"), theme.muted()),
                 Span::styled(val, value_style),
             ]);
             if focused {
@@ -275,71 +277,88 @@ impl OptionsFrame<'_> {
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
-        let block = panel(String::new(), true, self.theme).border_style(self.theme.line());
-        let inner = render_tab_bar(frame, block.inner(area), MainTab::Home, self.theme);
-        frame.render_widget(block, area);
-        let [body, bottom] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
-        let padded = Rect::new(
-            body.x + 1,
-            body.y,
-            body.width.saturating_sub(2),
-            body.height,
-        );
+        let selected_action = if self.state.is_locked(self.state.focus) {
+            Some("Save")
+        } else if self.state.not_applicable(self.state.focus).is_some() {
+            None
+        } else {
+            match self.state.focus {
+                Field::Launch => Some("Launch"),
+                Field::RequireQuota => Some("Toggle"),
+                Field::Arguments => Some("Next"),
+                _ => Some("Edit"),
+            }
+        };
+        let tracks = if self.state.show_why {
+            BodyTracks::TwoTracks(TrackOrder::WiderFirst)
+        } else {
+            BodyTracks::SingleColumn
+        };
+        let spec = ResponsiveShellSpec {
+            title: "Run options",
+            title_right: None,
+            context: agent_name(self.state.agent),
+            selected_action,
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: false,
+                help: true,
+                secondary: &[("Ctrl+G", "Launch")],
+                override_mode: None,
+            },
+            status: None,
+            tracks,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 10 },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let primary = regions.primary;
         if !self.state.show_why {
-            let left_lines = self.left_lines(usize::from(padded.width));
+            let left_lines = self.left_lines(usize::from(primary.width));
             frame.render_widget(
                 Paragraph::new(left_lines).wrap(Wrap { trim: false }),
-                padded,
+                primary,
             );
-        } else if padded.width >= TWO_COL_MIN_WIDTH {
-            let [left, divider, right] = Layout::horizontal([
-                Constraint::Percentage(46),
-                Constraint::Length(1),
-                Constraint::Min(30),
-            ])
-            .areas(padded);
-            let left_lines = self.left_lines(usize::from(left.width));
-            frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), left);
+        } else if let Some(preview) = regions.preview {
+            let left_lines = self.left_lines(usize::from(primary.width));
             frame.render_widget(
-                Block::default()
-                    .borders(Borders::LEFT)
-                    .border_style(self.theme.line()),
-                divider,
-            );
-            let right_inner = Rect::new(
-                right.x + 1,
-                right.y,
-                right.width.saturating_sub(1),
-                right.height,
+                Paragraph::new(left_lines).wrap(Wrap { trim: false }),
+                primary,
             );
             frame.render_widget(
                 Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
-                right_inner,
+                preview,
+            );
+        } else if primary.width >= TWO_COL_MIN_WIDTH {
+            let [left, _gap, right] = Layout::horizontal([
+                Constraint::Length(COMPACT_LEFT_WIDTH),
+                Constraint::Length(2),
+                Constraint::Min(30),
+            ])
+            .areas(primary);
+            let left_lines = self.left_lines(usize::from(left.width));
+            frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), left);
+            frame.render_widget(
+                Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
+                right,
             );
         } else {
-            let left_lines = self.left_lines(usize::from(padded.width));
+            let left_lines = self.left_lines(usize::from(primary.width));
             let top_h = u16::try_from(left_lines.len()).unwrap_or(11);
-            let [top, rule, bot] = Layout::vertical([
+            let [top, _gap, bot] = Layout::vertical([
                 Constraint::Length(top_h),
                 Constraint::Length(1),
                 Constraint::Min(4),
             ])
-            .areas(padded);
+            .areas(primary);
             frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), top);
-            frame.render_widget(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(self.theme.line()),
-                rule,
-            );
             frame.render_widget(
                 Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
                 bot,
             );
         }
-        let keys = self.state.footer_keys();
-        render_footer(frame, bottom, &keys, self.theme);
         if self.state.help {
             render_keys(frame, area, OPTIONS_KEYS, self.theme);
         }

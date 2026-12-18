@@ -1873,3 +1873,29 @@ fn launch_accounts_table_hides_auth_marker_and_labels_spend_metric() {
         "missing Spend metric label on Launch:\n{text}"
     );
 }
+
+#[test]
+fn search_settings_keeps_sections_contiguous() {
+    let model = two_accounts().model();
+    let results = model.search("settings");
+    let mut seen_sections: Vec<&str> = Vec::new();
+    for entry in &results {
+        if seen_sections.last().copied() != Some(entry.section) {
+            assert!(
+                !seen_sections.contains(&entry.section),
+                "section `{}` appeared twice in search results for `settings`: {:?}",
+                entry.section,
+                results
+                    .iter()
+                    .map(|e| (e.section, e.label.as_str()))
+                    .collect::<Vec<_>>()
+            );
+            seen_sections.push(entry.section);
+        }
+    }
+    assert_eq!(
+        results.first().map(|entry| entry.label.as_str()),
+        Some("/settings"),
+        "exact command match should stay first"
+    );
+}

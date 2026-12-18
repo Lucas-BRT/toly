@@ -259,11 +259,19 @@ impl HomeModel {
             .into_iter()
             .filter_map(|entry| Self::rank_match(entry, needle).map(|rank| (rank, entry)))
             .collect();
-        // Stable, so each group keeps its listed order; sections stay together.
+        // Keep sections contiguous while lifting COMMANDS when the query exactly matches one.
+        let has_exact_command = matches.iter().any(|(_, entry)| {
+            entry.section == "COMMANDS" && entry.label.strip_prefix(PALETTE_PREFIX) == Some(needle)
+        });
         matches.sort_by_key(|(rank, entry)| {
             let exact_command = entry.section == "COMMANDS"
                 && entry.label.strip_prefix(PALETTE_PREFIX) == Some(needle);
-            (!exact_command, Self::section_order(entry.section), *rank)
+            let section = if has_exact_command && entry.section == "COMMANDS" {
+                0
+            } else {
+                Self::section_order(entry.section) + u8::from(has_exact_command)
+            };
+            (section, !exact_command, *rank)
         });
         matches.into_iter().map(|(_, entry)| entry).collect()
     }

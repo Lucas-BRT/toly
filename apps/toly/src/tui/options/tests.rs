@@ -515,7 +515,7 @@ proptest::proptest! {
         keys in proptest::collection::vec(0usize..19, 0..48),
         viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+        use crate::tui::testing::VIEWPORTS;
 
         let fixture = Fixture::new();
         let mut state = fixture.open();
@@ -571,7 +571,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let plan = Ok(plan());
         let (w, h) = VIEWPORTS[viewport_idx];
-        assert_frame_invariants(w, h, &[" on "], |frame| {
+        let rendered = RenderedFrame::draw(Viewport::new(w, h), |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),
@@ -582,6 +582,9 @@ proptest::proptest! {
             }
             .render(frame);
         });
+        rendered.assert_bounds();
+        let text = rendered.single_spaced_text();
+        proptest::prop_assert!(text.contains(" on "), "missing ' on ' at {w}x{h}:\n{text}");
     }
 }
 
@@ -720,7 +723,7 @@ fn options_table_of_sizes_invariants() {
                 .render(frame);
             });
             frame.assert_bounds();
-            frame.assert_footer_at(h - 2, &["↑↓ move", "? help", "esc back"]);
+            frame.assert_footer_at(h - 1, &["Ctrl+G Launch", "Esc Back", "? Help"]);
             let text = frame.single_spaced_text();
             assert!(text.contains("Claude Code on claude-work"), "{w}x{h}");
             if show_why {

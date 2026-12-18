@@ -260,19 +260,19 @@ impl SettingsFrame<'_> {
         let gapped = items.len().saturating_mul(2).saturating_sub(1) <= max_rows;
         let val_col = 30.min(width / 2);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        for (idx, setting) in items.into_iter().enumerate() {
+        for setting in items {
             if lines.len() >= max_rows {
                 break;
-            }
-            if idx > 0 && gapped {
-                lines.push(Line::raw(""));
-                if lines.len() >= max_rows {
-                    break;
-                }
             }
             let name = setting.name(Some(preferences));
             if name.is_empty() {
                 continue;
+            }
+            if !lines.is_empty() && gapped {
+                lines.push(Line::raw(""));
+                if lines.len() >= max_rows {
+                    break;
+                }
             }
             let value = self.index_setting_value(setting, preferences);
             let label = fit_cells(&name, val_col.saturating_sub(1));

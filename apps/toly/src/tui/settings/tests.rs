@@ -2432,3 +2432,33 @@ fn settings_package_g_monochrome_goldens_and_all_sizes() {
         }
     }
 }
+
+#[test]
+fn settings_updates_preview_aligns_with_first_category_row() {
+    use crate::tui::testing::{RenderedFrame, Viewport};
+
+    let config = AppConfig::default();
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    state.pane = SettingsPane::Categories;
+    state.tab = Tab::Updates;
+
+    let frame = RenderedFrame::draw(Viewport::LAPTOP, |f| {
+        SettingsFrame {
+            state: &state,
+            theme: &Theme::default(),
+        }
+        .render(f, f.area());
+    });
+    let (_, interface_y) = frame.find_text("Interface").expect("Interface row");
+    let (_, updates_y) = frame
+        .find_text("Check for updates")
+        .expect("Updates preview row");
+    assert_eq!(
+        interface_y,
+        updates_y,
+        "Updates preview must align with Interface row:\n{}",
+        frame.text()
+    );
+}

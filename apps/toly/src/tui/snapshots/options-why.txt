@@ -1,24 +1,24 @@
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│ Claude Code on claude-work         │ WILL RUN                                │
-│   Agent                          ‹ │   claude-work (claude, group default)   │
-│ claude ›                           │   5h 72% left (probes live on launch)   │
-│   Target                         ‹ │                                         │
-│ automatic ›                        │ WHY                                     │
-│   Model                          ‹ │   highest-ranked available account      │
-│ default ›                          │   policy most-quota — highest remaining │
-│   Policy                         ‹ │ quota first                             │
-│ most-quota ›                       │                                         │
-│   Arguments                        │ SKIPPED                                 │
-│ [--ver...]                         │    claude-home: outside routing targets │
-│ ▸ Require measured quota         ● │    codex-main: outside routing targets  │
-│                                    │                                         │
-│     Run Claude Code                │ COMMAND                                 │
-│                                    │   toly run claude --policy most-quota   │
-│                                    │ --require-quota -- --verbose            │
-│                                    │                                         │
-│                                    │                                         │
-│──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ move  space/enter toggle  ? help  esc back                                │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Claude Code on claude-work                 WILL RUN
+    Agent                  ‹ claude ›          claude-work (claude, group
+    Target                 ‹ automatic ›     default)
+    Model                  ‹ default ›         5h 72% left (probes live on
+    Policy                 ‹ most-quota ›    launch)
+    Arguments              [--verbose   ]
+  ▸ Require measured quota ●                 WHY
+                                               highest-ranked available
+      Run Claude Code                        account
+                                               policy most-quota — highest
+                                             remaining quota first
+
+                                             SKIPPED
+                                                claude-home: outside routing
+                                             targets
+                                                codex-main: outside routing
+                                             targets
+
+                                             COMMAND
+                                               toly run claude --policy
+                                             most-quota --require-quota --
+                                             --verbose
+  Enter Toggle  Ctrl+G Launch  Esc Back  ? Help         ~/Projects/toly (main)

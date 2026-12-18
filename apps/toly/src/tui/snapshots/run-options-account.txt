@@ -1,24 +1,24 @@
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│ Claude Code on claude-work                                                   │
-│   Agent                          ‹ claude ›                                  │
-│   Target                         ‹ claude-work ›                             │
-│   Model                          ‹ default ›                                 │
-│   Policy                         n/a (a named account is not ranked)         │
-│   Arguments                      [                                       ]   │
-│   Require measured quota         n/a (not available for a named account)     │
-│                                                                              │
-│     Run Claude Code                                                          │
-│                                                                              │
-│ ! Nothing would be launched.                                                 │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ ←→ button  enter launch  ? help  esc back                                    │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Claude Code on claude-work
+    Agent                          ‹ claude ›
+    Target                         ‹ claude-work ›
+    Model                          ‹ default ›
+    Policy                         n/a (a named account is not ranked)
+    Arguments                      [                                       ]
+    Require measured quota         n/a (not available for a named account)
+
+      Run Claude Code
+
+  ! Nothing would be launched.
+
+
+
+
+
+
+
+
+
+
+
+  Enter Launch  Ctrl+G Launch  Esc Back  ? Help         ~/Projects/toly (main)

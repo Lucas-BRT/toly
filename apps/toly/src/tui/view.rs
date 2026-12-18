@@ -295,29 +295,6 @@ fn render_tab_bar_row(
     frame.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
-/// Draws the fixed top navigation tab bar and a divider inside `area`, returning the body rect.
-pub(super) fn render_tab_bar(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    active: MainTab,
-    theme: &Theme,
-) -> Rect {
-    let [bar, rule, body] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-    ])
-    .areas(area);
-    render_tab_bar_row(frame, bar, active, false, theme);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(theme.line()),
-        rule,
-    );
-    body
-}
-
 /// Overlays the focused top tab bar and Level-1 footer when focus is on the tab bar.
 pub(super) fn render_tab_bar_focus_overlay(frame: &mut Frame<'_>, active: MainTab, theme: &Theme) {
     let area = frame.area();

@@ -1,24 +1,24 @@
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ [1 Home]   2 Accounts   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│ Claude Code on claude-work                                                   │
-│ ▸ Agent                          ‹ claude ›                                  │
-│   Target                         ‹ automatic ›                               │
-│   Model                          ‹ default ›                                 │
-│   Policy                         ‹ most-quota ›                              │
-│   Arguments                      [                                       ]   │
-│   Require measured quota         ○                                           │
-│                                                                              │
-│     Run Claude Code                                                          │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ move  enter edit  ctrl+g launch  ? help  esc back                         │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Claude Code on claude-work
+  ▸ Agent                          ‹ claude ›
+    Target                         ‹ automatic ›
+    Model                          ‹ default ›
+    Policy                         ‹ most-quota ›
+    Arguments                      [                                       ]
+    Require measured quota         ○
+
+      Run Claude Code
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Edit  Ctrl+G Launch  Esc Back  ? Help           ~/Projects/toly (main)
