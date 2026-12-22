@@ -1,3 +1,4 @@
+use crate::run::browser;
 use crate::run::session::Console;
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
@@ -12,7 +13,7 @@ use toly_providers::process::run_bounded_output;
 use toly_providers::{
     AdapterRegistry, AuthFlow, CredentialTransfer, ENV_HOME, ENV_XDG_CACHE_HOME,
     ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, HostDiscovery, HostToken,
-    ProfileEnvironment, is_headless,
+    IsolationStrategy, ProfileEnvironment, is_headless,
 };
 use toly_store::XdgPaths;
 
@@ -172,6 +173,48 @@ fn apply_runtime_spawn_env(
         cmd.env(token.variable, value);
     }
     profile.apply_to_command(cmd);
+    apply_browser_shim(
+        cmd,
+        profile,
+        account.isolate_keyring,
+        &paths.shim_dir(),
+        browser::host_pairs_from_process(&paths.home_dir),
+    );
+}
+
+/// Makes the provider CLI's browser launch run in the host environment, not the profile's.
+///
+/// Only a profile with its own `HOME` or without the desktop bus needs this. A shim that
+/// cannot be written is logged and skipped: the login URL can still be opened by hand.
+fn apply_browser_shim(
+    cmd: &mut ProcessCommand,
+    profile: &ProfileEnvironment,
+    isolate_keyring: bool,
+    shim_dir: &Path,
+    host: Vec<(String, String)>,
+) {
+    let fake_home = matches!(profile.strategy, IsolationStrategy::FakeHome { .. });
+    if !fake_home && !isolate_keyring {
+        return;
+    }
+    let shim = match browser::install_shim(shim_dir) {
+        Ok(shim) => shim,
+        Err(error) => {
+            tracing::warn!(%error, "could not install the browser shim; open login URLs by hand");
+            return;
+        }
+    };
+    let host_path = host
+        .iter()
+        .find(|(name, _)| name == "TOLY_HOST_PATH")
+        .map(|(_, value)| value.clone());
+    let mut dirs = vec![shim_dir.to_path_buf()];
+    dirs.extend(host_path.iter().flat_map(env::split_paths));
+    if let Ok(joined) = env::join_paths(dirs) {
+        cmd.env("PATH", joined);
+    }
+    cmd.env("BROWSER", shim);
+    cmd.envs(host);
 }
 
 fn query_host_token(token: HostToken, real_home: &Path) -> Option<String> {
@@ -412,6 +455,90 @@ fn decode_rolling_utf8(ring: VecDeque<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toly_providers::IsolationStrategy;
+
+    fn browser_host() -> Vec<(String, String)> {
+        vec![
+            ("TOLY_HOST_HOME".to_owned(), "/home/real".to_owned()),
+            ("TOLY_HOST_PATH".to_owned(), "/usr/bin".to_owned()),
+        ]
+    }
+
+    fn env_of(cmd: &ProcessCommand, key: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_home_profile_puts_the_browser_shim_first_on_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::FakeHome {
+                shared_links: Vec::new(),
+            },
+        );
+        let shim_dir = tmp.path().join("shared").join("bin");
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(&mut cmd, &profile, false, &shim_dir, browser_host());
+
+        assert!(shim_dir.join(browser::SHIM_NAME).is_file());
+        let path = env_of(&cmd, "PATH").expect("PATH set");
+        assert!(
+            path.starts_with(&format!("{}:", shim_dir.display())),
+            "{path}"
+        );
+        assert!(path.ends_with(":/usr/bin"), "{path}");
+        assert_eq!(
+            env_of(&cmd, "BROWSER"),
+            Some(shim_dir.join(browser::SHIM_NAME).display().to_string())
+        );
+        assert_eq!(
+            env_of(&cmd, "TOLY_HOST_HOME").as_deref(),
+            Some("/home/real")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_keyring_also_gets_the_browser_shim() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar { var_name: "X_HOME" },
+        );
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(
+            &mut cmd,
+            &profile,
+            true,
+            &tmp.path().join("bin"),
+            browser_host(),
+        );
+        assert!(env_of(&cmd, "PATH").is_some());
+    }
+
+    #[test]
+    fn native_profile_without_isolated_keyring_is_left_alone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar { var_name: "X_HOME" },
+        );
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(
+            &mut cmd,
+            &profile,
+            false,
+            &tmp.path().join("bin"),
+            browser_host(),
+        );
+        assert!(env_of(&cmd, "PATH").is_none());
+        assert!(!tmp.path().join("bin").exists());
+    }
 
     #[test]
     fn rolling_tail_retains_latest_bytes_and_valid_utf8_boundary() {

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use toly_core::AccountId;
 use toly_providers::ProviderError;
 use toly_providers::isolation::write_bytes_atomic;
+use toly_providers::profile_files::{OPENCODE_STATUSLINE_BACKUP_FILE, toly_file};
 
 use crate::UsageError;
 
@@ -37,8 +38,6 @@ const LEGACY_PLUGIN_SPEC: &str = "./.toly-statusline.tsx";
 /// Package manifest contents exposing the TUI entrypoint to every resolution
 /// strategy `OpenCode` may use (package root, `main`, or the `./tui` export).
 const PLUGIN_MANIFEST_JSON: &str = r#"{"name":"toly-statusline","type":"module","main":"./tui.tsx","exports":{".":"./tui.tsx","./tui":"./tui.tsx"}}"#;
-/// Backup metadata file inside `profile_dir` tracking what `toly` added.
-const BACKUP_FILE: &str = ".toly-opencode-statusline-backup.json";
 /// Polling interval (ms) for checking `config.toml` and `state.json` mtime changes.
 const POLL_INTERVAL_MS: u64 = 2000;
 /// JSON key in `cli.json` holding TUI plugin specifiers.
@@ -99,7 +98,7 @@ impl OpencodeStatusLine {
     }
 
     fn backup_path(&self) -> PathBuf {
-        self.profile_dir.join(BACKUP_FILE)
+        toly_file(&self.profile_dir, OPENCODE_STATUSLINE_BACKUP_FILE)
     }
 
     /// Installs `.toly-statusline/` (`package.json` + `tui.tsx`) and registers it in `cli.json`.

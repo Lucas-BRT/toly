@@ -93,7 +93,7 @@ fn run() -> Result<()> {
 
     let skip_update_check = UpdateNotifier::should_skip(cli.command.as_ref(), &app.config);
     if !skip_update_check {
-        UpdateNotifier::maybe_spawn_background(&app.paths.state_file, Utc::now());
+        UpdateNotifier::maybe_spawn_background(&app.paths.update_check_file, Utc::now());
     }
 
     repair_probe_units(cli.command.as_ref(), &app);
@@ -109,7 +109,12 @@ fn run() -> Result<()> {
     if !skip_update_check && result.is_ok() {
         let mut stderr = io::stderr().lock();
         let is_tty = stderr.is_terminal();
-        UpdateNotifier::maybe_notify(&app.paths.state_file, Utc::now(), is_tty, &mut stderr);
+        UpdateNotifier::maybe_notify(
+            &app.paths.update_check_file,
+            Utc::now(),
+            is_tty,
+            &mut stderr,
+        );
     }
     result
 }

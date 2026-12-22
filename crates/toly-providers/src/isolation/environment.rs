@@ -1,7 +1,7 @@
 //! The profile of one account and how a command is run in it.
 
 use crate::error::ProviderError;
-use crate::isolation::files::{PROFILE_LOCK_FILE, acquire_profile_lock, create_private_dir_all};
+use crate::isolation::files::{acquire_profile_lock, create_private_dir_all};
 use crate::isolation::links::reconcile_symlinks;
 use crate::isolation::seed::{
     OPENCODE_SERVICE_CONFIG, merge_json_keys, merge_toml_keys, seed_missing_files,
@@ -11,6 +11,7 @@ use crate::isolation::strategy::{
     FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink, TomlKeyMerge,
 };
 use crate::mirror::{OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
+use crate::profile_files::{LOCK_FILE, toly_file};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use toly_core::{RelativeLink, ShareBetweenAccounts};
@@ -265,7 +266,7 @@ impl ProfileEnvironment {
 
     /// Holds the profile's lock, the one [`Self::prepare`] takes, until the file is dropped.
     pub(crate) fn lock(&self) -> Result<std::fs::File, ProviderError> {
-        acquire_profile_lock(&self.profile_dir.join(PROFILE_LOCK_FILE))
+        acquire_profile_lock(&toly_file(&self.profile_dir, LOCK_FILE))
     }
 
     /// Ensures the profile directory exists, reconciles shared symlinks, seeds missing configs,
@@ -303,7 +304,7 @@ impl ProfileEnvironment {
             }
         }
         create_private_dir_all(&self.profile_dir)?;
-        let _lock = acquire_profile_lock(&self.profile_dir.join(PROFILE_LOCK_FILE))?;
+        let _lock = acquire_profile_lock(&toly_file(&self.profile_dir, LOCK_FILE))?;
 
         let state_root = self.state_root();
         create_private_dir_all(&state_root)?;

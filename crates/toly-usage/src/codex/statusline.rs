@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow, RemainingPercent};
 use toly_providers::ProviderError;
 use toly_providers::isolation::write_bytes_atomic;
+use toly_providers::profile_files::{STATUSLINE_SAVED_FILE, toly_file};
 
 /// Codex configuration file inside a `CODEX_HOME` profile.
 const CONFIG_FILE: &str = "config.toml";
-/// File in the profile directory holding the settings `toly` replaced.
-const SAVED_FILE: &str = ".toly-statusline.json";
 /// MCP server name registered by `toly` in Codex `config.toml`.
 pub const MCP_SERVER_NAME: &str = "toly_statusline";
 /// MCP tool name exposed by `toly` for Codex's status line picker/provider.
@@ -111,7 +110,7 @@ impl CodexStatusLine {
     pub fn new(profile_dir: &Path) -> Self {
         Self {
             config: profile_dir.join(CONFIG_FILE),
-            saved: profile_dir.join(SAVED_FILE),
+            saved: toly_file(profile_dir, STATUSLINE_SAVED_FILE),
         }
     }
 
@@ -418,7 +417,7 @@ mod tests {
             restored.contains("status_line_use_colors = true"),
             "{restored}"
         );
-        assert!(!dir.path().join(SAVED_FILE).exists());
+        assert!(!toly_file(dir.path(), STATUSLINE_SAVED_FILE).exists());
     }
 
     #[test]

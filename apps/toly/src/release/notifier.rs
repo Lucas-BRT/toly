@@ -10,12 +10,9 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command as ProcessCommand, Stdio};
 use toly_store::{AppConfig, Persistable, StorageFormat, UpdateChannel};
-
-/// Cache filename inside `$XDG_STATE_HOME/toly/`.
-const CACHE_FILE_NAME: &str = "update-check.json";
 
 /// Sibling lock filename serializing read-modify-write updates to `update-check.json`.
 const CACHE_LOCK_FILE_NAME: &str = "update-check.lock";
@@ -91,11 +88,9 @@ impl UpdateNotifier {
     }
 
     /// Spawns a detached `toly __check-update` child when the cache is missing or older than 24h.
-    pub fn maybe_spawn_background(state_file: &Path, now: DateTime<Utc>) {
-        let Some(cache_path) = cache_path_from_state(state_file) else {
-            return;
-        };
-        let Ok((_, should_spawn)) = UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+    pub fn maybe_spawn_background(cache_file: &Path, now: DateTime<Utc>) {
+        let cache_path = cache_file;
+        let Ok((_, should_spawn)) = UpdateCheckCache::update_file_locked(cache_path, |cache| {
             let fresh = cache.checked_at.is_some_and(|at| {
                 now.signed_duration_since(at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
             });
@@ -127,7 +122,7 @@ impl UpdateNotifier {
     /// Prints a one-line notice to `stderr` if `is_tty`, a newer stable version is cached, and we
     /// have not already notified for that version within 24h.
     pub fn maybe_notify(
-        state_file: &Path,
+        cache_file: &Path,
         now: DateTime<Utc>,
         is_tty: bool,
         stderr: &mut dyn Write,
@@ -135,16 +130,14 @@ impl UpdateNotifier {
         if !is_tty {
             return;
         }
-        let Some(cache_path) = cache_path_from_state(state_file) else {
-            return;
-        };
+        let cache_path = cache_file;
         if !cache_path.exists() {
             return;
         }
         let Ok(current) = current_version() else {
             return;
         };
-        let _ = UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+        let _ = UpdateCheckCache::update_file_locked(cache_path, |cache| {
             let notice_key = match cache.channel {
                 UpdateChannel::Preview => {
                     let Some(remote_commit) = cache.latest_commit.as_deref() else {
@@ -187,8 +180,8 @@ impl UpdateNotifier {
     }
 
     /// The newer stable version found by the last background check, if any.
-    pub fn cached_newer_version(state_file: &Path) -> Option<Version> {
-        let cache = UpdateCheckCache::load_file(&cache_path_from_state(state_file)?).ok()?;
+    pub fn cached_newer_version(cache_file: &Path) -> Option<Version> {
+        let cache = UpdateCheckCache::load_file(cache_file).ok()?;
         if cache.channel != UpdateChannel::Stable {
             return None;
         }
@@ -203,17 +196,16 @@ impl UpdateNotifier {
     /// Returns an error if the source fails or the cache cannot be written.
     pub fn refresh_cache_for(
         source: &dyn ReleaseSource,
-        state_file: &Path,
+        cache_file: &Path,
         channel: UpdateChannel,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let cache_path = cache_path_from_state(state_file)
-            .context("cannot resolve state directory for update cache")?;
+        let cache_path = cache_file;
         let release = match channel {
             UpdateChannel::Preview => source.latest_preview()?,
             UpdateChannel::Stable => source.latest(false)?,
         };
-        UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+        UpdateCheckCache::update_file_locked(cache_path, |cache| {
             cache.checked_at = Some(now);
             cache.spawned_at = None;
             cache.channel = channel;
@@ -236,15 +228,11 @@ impl UpdateNotifier {
     #[cfg(test)]
     pub fn refresh_cache(
         source: &dyn ReleaseSource,
-        state_file: &Path,
+        cache_file: &Path,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        Self::refresh_cache_for(source, state_file, UpdateChannel::Stable, now)
+        Self::refresh_cache_for(source, cache_file, UpdateChannel::Stable, now)
     }
-}
-
-fn cache_path_from_state(state_file: &Path) -> Option<PathBuf> {
-    state_file.parent().map(|dir| dir.join(CACHE_FILE_NAME))
 }
 
 #[cfg(test)]
@@ -281,7 +269,7 @@ mod tests {
     #[test]
     fn notifies_at_most_once_per_day_for_same_version() {
         let dir = TempDir::new().expect("temp dir");
-        let state_file = dir.path().join("state.json");
+        let cache_file = dir.path().join("cache").join("update-check.json");
         let now = Utc::now();
         let newer = Release {
             tag: "v99.0.0".parse().expect("tag"),
@@ -291,25 +279,25 @@ mod tests {
             assets: Vec::new(),
         };
 
-        UpdateNotifier::refresh_cache(&StaticSource(newer), &state_file, now)
+        UpdateNotifier::refresh_cache(&StaticSource(newer), &cache_file, now)
             .expect("refresh cache");
 
         let mut buf = Vec::new();
-        UpdateNotifier::maybe_notify(&state_file, now, false, &mut buf);
+        UpdateNotifier::maybe_notify(&cache_file, now, false, &mut buf);
         assert!(buf.is_empty(), "non-TTY stderr must stay quiet");
 
-        UpdateNotifier::maybe_notify(&state_file, now, true, &mut buf);
+        UpdateNotifier::maybe_notify(&cache_file, now, true, &mut buf);
         let first = String::from_utf8(buf.clone()).expect("utf8");
         assert!(first.contains("99.0.0"), "{first}");
 
         buf.clear();
-        UpdateNotifier::maybe_notify(&state_file, now + TimeDelta::hours(1), true, &mut buf);
+        UpdateNotifier::maybe_notify(&cache_file, now + TimeDelta::hours(1), true, &mut buf);
         assert!(
             buf.is_empty(),
             "duplicate notice within 24h must be suppressed"
         );
 
-        UpdateNotifier::maybe_notify(&state_file, now + TimeDelta::hours(25), true, &mut buf);
+        UpdateNotifier::maybe_notify(&cache_file, now + TimeDelta::hours(25), true, &mut buf);
         assert!(!buf.is_empty(), "notice should repeat after 24h");
     }
 }

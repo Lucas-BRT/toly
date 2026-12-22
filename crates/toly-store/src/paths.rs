@@ -20,6 +20,9 @@ pub const TELEMETRY_FILE_NAME: &str = "telemetry.json";
 /// Profiles subdirectory stored under `$XDG_DATA_HOME/toly/`.
 pub const PROFILES_DIR_NAME: &str = "profiles";
 
+/// Directory under `$XDG_DATA_HOME/toly/` holding toly's helper programs.
+pub const SHIM_DIR_NAME: &str = "bin";
+
 /// Internal env var preserving the real host `$HOME` across isolated `FakeHome` child sessions.
 pub const ENV_HOST_HOME: &str = "TOLY_HOST_HOME";
 
@@ -39,6 +42,10 @@ const ENV_HOME: &str = "HOME";
 const ENV_XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 const ENV_XDG_STATE_HOME: &str = "XDG_STATE_HOME";
 const ENV_XDG_DATA_HOME: &str = "XDG_DATA_HOME";
+const ENV_XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
+
+/// Release-check cache filename stored under `$XDG_CACHE_HOME/toly/`.
+pub const UPDATE_CHECK_FILE_NAME: &str = "update-check.json";
 
 /// Resolved XDG filesystem layout for `toly`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +60,8 @@ pub struct XdgPaths {
     pub telemetry_file: PathBuf,
     /// Root directory containing per-account isolated profiles.
     pub profiles_dir: PathBuf,
+    /// Path to the cached result of the last release check, a cache that can be deleted.
+    pub update_check_file: PathBuf,
 }
 
 impl XdgPaths {
@@ -71,6 +80,9 @@ impl XdgPaths {
         let state_root = env_path_or(ENV_XDG_STATE_HOME, &home_dir.join(".local/state"));
         let data_root = env_path_or(ENV_XDG_DATA_HOME, &home_dir.join(".local/share"));
 
+        let cache_root = env_path_or(ENV_XDG_CACHE_HOME, &home_dir.join(".cache"));
+        let update_check_file = cache_root.join(APP_DIR_NAME).join(UPDATE_CHECK_FILE_NAME);
+
         let config_file = non_empty_env_path(ENV_HOST_CONFIG_FILE)
             .unwrap_or_else(|| config_root.join(APP_DIR_NAME).join(CONFIG_FILE_NAME));
         let state_file = non_empty_env_path(ENV_HOST_STATE_FILE)
@@ -86,6 +98,7 @@ impl XdgPaths {
             state_file,
             telemetry_file,
             profiles_dir,
+            update_check_file,
         })
     }
 
@@ -102,6 +115,16 @@ impl XdgPaths {
         ]
     }
 
+    /// Directory of toly's own helper programs, shared by every profile: `bin/` beside
+    /// `profiles/` under the data directory.
+    #[must_use]
+    pub fn shim_dir(&self) -> PathBuf {
+        self.profiles_dir
+            .parent()
+            .unwrap_or(&self.profiles_dir)
+            .join(SHIM_DIR_NAME)
+    }
+
     /// Builds an isolated [`XdgPaths`] rooted at `base_dir` (useful for tests).
     #[must_use]
     pub fn under(base_dir: &Path) -> Self {
@@ -111,6 +134,7 @@ impl XdgPaths {
             state_file: base_dir.join("state").join(STATE_FILE_NAME),
             telemetry_file: base_dir.join("state").join(TELEMETRY_FILE_NAME),
             profiles_dir: base_dir.join(PROFILES_DIR_NAME),
+            update_check_file: base_dir.join("cache").join(UPDATE_CHECK_FILE_NAME),
         }
     }
 }
@@ -123,4 +147,24 @@ fn non_empty_env_path(var: &str) -> Option<PathBuf> {
 
 fn env_path_or(var: &str, fallback: &Path) -> PathBuf {
     non_empty_env_path(var).unwrap_or_else(|| fallback.to_path_buf())
+}
+
+#[cfg(test)]
+mod shim_dir_tests {
+    use super::*;
+
+    #[test]
+    fn shim_dir_sits_beside_the_profiles_directory() {
+        let paths = XdgPaths::under(Path::new("/data/toly"));
+        assert_eq!(paths.shim_dir(), Path::new("/data/toly/bin"));
+    }
+
+    #[test]
+    fn the_update_check_cache_is_under_the_cache_directory() {
+        let paths = XdgPaths::under(Path::new("/data/toly"));
+        assert_eq!(
+            paths.update_check_file,
+            Path::new("/data/toly/cache/update-check.json")
+        );
+    }
 }
