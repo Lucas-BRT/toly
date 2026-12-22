@@ -141,6 +141,62 @@ impl RunObserver for Recorder {
     }
 }
 
+/// Dashboard-like observer that refuses a route other than the one shown.
+struct DisplayedOwner {
+    owner: AccountId,
+    launches: usize,
+}
+
+impl RunObserver for DisplayedOwner {
+    fn validate_selection(&mut self, selection: &Selection) -> Result<()> {
+        anyhow::ensure!(
+            selection.account.id == self.owner,
+            "displayed owner changed"
+        );
+        Ok(())
+    }
+
+    fn launching(&mut self, _: &Selection) {
+        self.launches += 1;
+    }
+}
+
+#[test]
+fn changed_displayed_owner_requires_new_activation() {
+    let mut host = Host::with_accounts(&["work", "spare"], "exit 0");
+    let mut observer = DisplayedOwner {
+        owner: account_id("spare"),
+        launches: 0,
+    };
+    let result = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new());
+    assert!(result.is_err());
+    assert_eq!(observer.launches, 0);
+    observer.owner = account_id("work");
+    let exit = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new())
+        .expect("reviewed launch");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(observer.launches, 1);
+}
+
+#[test]
+fn same_request_enters_child_once() {
+    let mut host = Host::new("exit 0");
+    let mut observer = DisplayedOwner {
+        owner: account_id("work"),
+        launches: 0,
+    };
+    let exit = host
+        .app
+        .run_agent(&automatic(), &mut observer, &mut Vec::new())
+        .expect("launch");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(observer.launches, 1);
+}
+
 #[test]
 fn a_recorded_limit_keeps_the_model_the_agent_was_asked_for() {
     for (args, model) in [
@@ -523,4 +579,380 @@ fn with_every_limit_used_up_an_account_runs_on_paid_usage_only_after_a_yes() {
     assert_eq!(seen.events, ["pay work", "launch work"]);
     assert!(ran.exists());
     assert_eq!(host.recorded_sessions(), 0);
+}
+
+fn setup_scripted_probe_host(ids_and_providers: &[(&str, ProviderKind, bool)]) -> Host {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = XdgPaths::under(dir.path());
+    fs::create_dir_all(&paths.home_dir).expect("create fake home");
+    let root = dir.path().display().to_string();
+    let script = dir.path().join("probe-agent.sh");
+    let body = format!(
+        r#"#!/bin/sh
+root='{root}'
+account="${{CODEX_HOME##*/}}"
+if [ "$account" = "" ] && [ -n "${{CLAUDE_CONFIG_DIR:-}}" ]; then
+  account="${{CLAUDE_CONFIG_DIR##*/}}"
+fi
+if [ "${{1:-}}" = "app-server" ]; then
+  echo "$account" >> "$root/probes.log"
+  IFS= read -r _
+  printf '%s\n' '{{"id":1,"result":{{}}}}'
+  IFS= read -r _
+  IFS= read -r _
+  [ -e "$root/used-$account" ] || exit 2
+  printf '{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":%s,"resetsAt":4102444800}}}}}}}}\n' "$(cat "$root/used-$account")"
+else
+  echo "$account" >> "$root/launches.log"
+  exit 0
+fi
+"#
+    );
+    fs::write(&script, body).expect("write probe script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(SCRIPT_MODE)).expect("chmod");
+
+    let mut config = AppConfig::default();
+    for (idx, (id, provider, enabled)) in ids_and_providers.iter().enumerate() {
+        let mut account = AccountConfig::new(
+            account_id(id),
+            *provider,
+            (*id).to_owned().parse().expect("label"),
+        );
+        account.binary_override = Some(script.display().to_string());
+        account.priority = Priority::new(u8::try_from(idx + 1).expect("priority"));
+        account.enabled = *enabled;
+        config.upsert_account(account);
+    }
+    config.save_atomic(&paths.config_file).expect("save config");
+    Host {
+        dir,
+        app: App {
+            paths,
+            config,
+            state: RuntimeState::default(),
+        },
+    }
+}
+
+#[test]
+fn measured_launch_probes_once_and_never_pays() {
+    let mut host = setup_scripted_probe_host(&[("work", ProviderKind::Codex, true)]);
+    fs::write(host.dir.path().join("used-work"), "20").expect("write quota");
+    let mut request = automatic();
+    request.require_quota = true;
+    let cwd = std::env::current_dir().expect("cwd");
+    let query = host
+        .app
+        .prepare_measured_query(&request, None, &cwd)
+        .expect("query");
+    let readings = query.measure(&mut host.app.state).expect("measure");
+    let duplicate = (query.clone(), readings.clone());
+    let mut seen = Recorder::default();
+    let exit = host
+        .app
+        .run_agent_measured(&request, &mut seen, &mut Vec::new(), query, readings)
+        .expect("run");
+    assert_eq!(exit, AgentExit::SUCCESS);
+    assert_eq!(seen.events, ["launch work"]);
+    assert!(
+        host.app
+            .run_agent_measured(
+                &request,
+                &mut seen,
+                &mut Vec::new(),
+                duplicate.0,
+                duplicate.1
+            )
+            .is_err()
+    );
+    assert_eq!(seen.events, ["launch work"]);
+    assert_eq!(
+        fs::read_to_string(host.dir.path().join("probes.log"))
+            .expect("probes")
+            .lines()
+            .count(),
+        1
+    );
+    use_up(&mut host, "work");
+    fs::write(host.dir.path().join("used-work"), "100").expect("used quota");
+    let query = host
+        .app
+        .prepare_measured_query(&request, None, &cwd)
+        .expect("query");
+    let readings = query.measure(&mut host.app.state).expect("measure");
+    let mut declined = Recorder {
+        accept_paid_usage: true,
+        ..Recorder::default()
+    };
+    assert!(
+        host.app
+            .run_agent_measured(&request, &mut declined, &mut Vec::new(), query, readings)
+            .is_err()
+    );
+    assert!(
+        declined.events.is_empty(),
+        "measured routing must not ask to pay"
+    );
+}
+
+#[test]
+fn only_this_requests_measurements_qualify() {
+    let mut host = setup_scripted_probe_host(&[("work", ProviderKind::Codex, true)]);
+    let work = account_id("work");
+    // Seed cached 90% remaining quota in saved state.
+    host.app
+        .update_state(|state| {
+            state.status_for_mut(&work).windows = vec![QuotaWindow {
+                window_name: "weekly".to_owned(),
+                bucket: ModelBucket::default_bucket(),
+                remaining: Some(RemainingPercent::try_from(90).expect("pct")),
+                resets_at: Some(Utc::now() + TimeDelta::hours(24)),
+                remaining_hundredths: None,
+            }];
+        })
+        .expect("seed cache");
+
+    // Request 1 succeeds and measures work.
+    fs::write(host.dir.path().join("used-work"), "15").expect("write used");
+    let mut req1 = automatic();
+    req1.require_quota = true;
+    let cwd = host.dir.path().to_path_buf();
+    let q1 = host
+        .app
+        .prepare_measured_query(&req1, None, &cwd)
+        .expect("q1");
+    let r1 = q1.measure(&mut host.app.state).expect("r1");
+    let router = toly_core::AccountRouter::new(host.app.config.default_policy).require_quota(true);
+    let sel = host
+        .app
+        .select_from_measured(&q1, &r1, router, &std::sync::atomic::AtomicBool::new(false))
+        .expect("r1 satisfies q1");
+    assert_eq!(sel.account.id, work);
+
+    // Request 2 (separate scope) cannot reuse r1 or cached state!
+    let mut req2 = automatic();
+    req2.require_quota = true;
+    let q2 = host
+        .app
+        .prepare_measured_query(&req2, None, &cwd)
+        .expect("q2");
+    let stale_reuse =
+        host.app
+            .select_from_measured(&q2, &r1, router, &std::sync::atomic::AtomicBool::new(false));
+    assert!(
+        stale_reuse.is_err(),
+        "readings from another request must not qualify for q2"
+    );
+
+    // Without fresh measurements for q2 (probe failure), cached quota in state must not qualify.
+    fs::remove_file(host.dir.path().join("used-work")).expect("remove used");
+    let err = host
+        .app
+        .run_agent(&req2, &mut Recorder::default(), &mut Vec::new())
+        .expect_err("cached quota must not qualify when fresh probe fails");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("work") || msg.contains("quota") || msg.contains("failed"),
+        "{msg}"
+    );
+
+    // Paid-usage reserve in cached state must never allow paid fallback under require-quota.
+    use_up(&mut host, "work");
+    let paid_refused = host
+        .app
+        .run_agent(&req2, &mut Recorder::default(), &mut Vec::new())
+        .expect_err("require-quota never falls back to paid usage");
+    assert!(
+        !paid_refused.to_string().contains("paid usage"),
+        "{paid_refused:#}"
+    );
+}
+
+#[test]
+fn interrupt_even_after_success_prevents_selection() {
+    let mut host = setup_scripted_probe_host(&[("work", ProviderKind::Codex, true)]);
+    fs::write(host.dir.path().join("used-work"), "20").expect("write used");
+    let mut req = automatic();
+    req.require_quota = true;
+    let cwd = host.dir.path().to_path_buf();
+    let query = host
+        .app
+        .prepare_measured_query(&req, None, &cwd)
+        .expect("query");
+    // Probes succeed cleanly first!
+    let readings = query.measure(&mut host.app.state).expect("probe succeeds");
+    assert_eq!(readings.probed_accounts(), [account_id("work")]);
+
+    // Cancel fires AFTER probes already succeeded, right before selection.
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let router = toly_core::AccountRouter::new(host.app.config.default_policy).require_quota(true);
+    let err = host
+        .app
+        .select_from_measured(&query, &readings, router, &cancel)
+        .expect_err("interrupt even after success must prevent selection");
+    assert!(err.to_string().contains("interrupt"), "{err:#}");
+}
+
+#[test]
+fn model_and_chain_restrict_candidate_set() {
+    let mut host = setup_scripted_probe_host(&[
+        ("work", ProviderKind::Codex, true),
+        ("off", ProviderKind::Codex, false),
+        ("spare", ProviderKind::Claude, true),
+    ]);
+    fs::write(host.dir.path().join("used-work"), "10").expect("write used");
+    fs::write(host.dir.path().join("used-spare"), "10").expect("write used");
+    host.app.config.fallback_chains.insert(
+        "only-codex".parse().expect("chain"),
+        vec!["codex".parse().expect("target")],
+    );
+    host.app
+        .config
+        .save_atomic(&host.app.paths.config_file)
+        .expect("save config");
+
+    let cwd = host.dir.path().to_path_buf();
+    let chain_req = RunRequest {
+        provider: None,
+        chain: Some("only-codex".parse().expect("chain")),
+        require_quota: true,
+        ..automatic()
+    };
+    let chain_query = host
+        .app
+        .prepare_measured_query(&chain_req, None, &cwd)
+        .expect("chain query");
+    let probed_ids: Vec<_> = chain_query
+        .candidates()
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(probed_ids, ["work"]);
+
+    // Model + explicit account also restricts candidate set strictly to matching candidates.
+    let forced_req = RunRequest {
+        account: Some(account_id("work")),
+        provider: Some(ProviderKind::Codex),
+        model: Some("o3".parse().expect("bucket")),
+        require_quota: true,
+        ..automatic()
+    };
+    let mut second_codex = AccountConfig::new(
+        account_id("backup"),
+        ProviderKind::Codex,
+        "backup".parse().expect("label"),
+    );
+    second_codex.binary_override = host.app.config.accounts[0].binary_override.clone();
+    host.app.config.upsert_account(second_codex);
+    host.app
+        .config
+        .save_atomic(&host.app.paths.config_file)
+        .expect("save config");
+
+    let forced_query = host
+        .app
+        .prepare_measured_query(&forced_req, None, &cwd)
+        .expect("forced query");
+    let forced_ids: Vec<_> = forced_query
+        .candidates()
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(
+        forced_ids,
+        ["work"],
+        "must not probe unrelated backup codex account"
+    );
+}
+
+#[test]
+fn removed_account_never_probed_or_recreated() {
+    let mut host = setup_scripted_probe_host(&[
+        ("work", ProviderKind::Codex, true),
+        ("removed", ProviderKind::Codex, true),
+    ]);
+    fs::write(host.dir.path().join("used-work"), "10").expect("write used");
+    fs::write(host.dir.path().join("used-removed"), "5").expect("write used");
+    let mut req = automatic();
+    req.require_quota = true;
+    let cwd = host.dir.path().to_path_buf();
+
+    // Dashboard / caller prepared a query while `removed` was still present.
+    let stale_query = host
+        .app
+        .prepare_measured_query(&req, None, &cwd)
+        .expect("prepare query");
+    assert_eq!(stale_query.candidates().len(), 2);
+
+    // User removes `removed` from config.toml and deletes its profile directory before measure runs.
+    let removed_profile = host.dir.path().join("profiles/codex/removed");
+    let _ = fs::remove_dir_all(&removed_profile);
+    let mut disk = AppConfig::load(&host.app.paths.config_file).expect("load config");
+    disk.accounts.retain(|a| a.id.as_str() != "removed");
+    disk.save_atomic(&host.app.paths.config_file)
+        .expect("save updated config");
+
+    let readings = stale_query
+        .measure(&mut host.app.state)
+        .expect("measure succeeds for remaining account");
+    assert_eq!(readings.probed_accounts(), [account_id("work")]);
+    assert!(
+        !removed_profile.exists(),
+        "removed account profile must never be recreated"
+    );
+    let logged = fs::read_to_string(host.dir.path().join("probes.log")).unwrap_or_default();
+    assert!(!logged.contains("removed"), "{logged}");
+}
+
+#[test]
+fn measured_selection_invariant_across_terminal_layouts() {
+    let mut host = setup_scripted_probe_host(&[
+        ("work", ProviderKind::Codex, true),
+        ("spare", ProviderKind::Codex, true),
+    ]);
+    fs::write(host.dir.path().join("used-work"), "60").expect("write used");
+    fs::write(host.dir.path().join("used-spare"), "15").expect("write used");
+    host.app.config.default_policy = toly_core::SelectionPolicy::MostQuota;
+    host.app
+        .config
+        .save_atomic(&host.app.paths.config_file)
+        .expect("save config");
+
+    let mut req = automatic();
+    req.require_quota = true;
+    req.policy = Some(toly_core::SelectionPolicy::MostQuota);
+    let cwd = host.dir.path().to_path_buf();
+    let query = host
+        .app
+        .prepare_measured_query(&req, None, &cwd)
+        .expect("prepare query");
+    let readings = query.measure(&mut host.app.state).expect("measure");
+    let isolated_statuses = readings.statuses().to_vec();
+
+    let mut rendered = Vec::new();
+    for (width, no_color) in [(120_u16, true), (120, false), (200, true), (200, false)] {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let plan = host
+            .app
+            .plan_measured_run(&query, &readings, &cancel)
+            .expect("plan measured");
+        assert_eq!(plan.decision.selection.account.id, account_id("spare"));
+        assert!(!plan.asks_for_paid_usage);
+
+        let mut buf = Vec::new();
+        plan.write_for_mode(
+            &mut buf,
+            &req,
+            &isolated_statuses,
+            crate::render::OutputMode::Terminal { width, no_color },
+        )
+        .expect("render");
+        let text = String::from_utf8(buf).expect("utf8");
+        assert!(text.starts_with("codex on spare"), "{text}");
+        assert!(text.contains("Quota: 85%"), "{text}");
+        assert!(text.contains("target: codex:default"), "{text}");
+        rendered.push(text);
+    }
+    assert_eq!(rendered[0], rendered[1]);
+    assert_eq!(rendered[2], rendered[3]);
 }

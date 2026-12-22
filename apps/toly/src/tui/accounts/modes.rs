@@ -1,5 +1,7 @@
 //! The state of an account on these screens, and how the list is sorted and filtered.
 
+use toly_core::ProviderKind;
+
 /// Health of an account as the list sorts and filters it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tui) enum AccountState {
@@ -39,15 +41,57 @@ impl AccountState {
     /// Plain-language state label shown in Accounts list and details.
     pub(in crate::tui::accounts) const fn label(self) -> &'static str {
         match self {
-            Self::Disabled => "disabled",
-            Self::AuthRequired => "login needed",
-            Self::ProbeError => "probe error",
-            Self::Cooling(_) => "cooling down",
-            Self::Exhausted => "out of quota",
-            Self::Partial => "partial",
-            Self::Unknown => "not measured",
-            Self::Ready => "ready",
+            Self::Disabled => "Disabled",
+            Self::AuthRequired => "Login required",
+            Self::ProbeError => "Probe error",
+            Self::Cooling(_) => "Cooldown",
+            Self::Exhausted => "Exhausted",
+            Self::Partial => "Partial",
+            Self::Unknown => "Unknown",
+            Self::Ready => "Ready",
         }
+    }
+
+    /// Single-glyph state indicator matching the prototype (`●`, `◐`, `◷`, `○`, `!`, `×`, `–`).
+    pub(in crate::tui::accounts) const fn mark(self) -> &'static str {
+        match self {
+            Self::Ready => "●",
+            Self::Partial => "◐",
+            Self::Cooling(_) => "◷",
+            Self::Exhausted | Self::Unknown => "○",
+            Self::AuthRequired => "!",
+            Self::ProbeError => "×",
+            Self::Disabled => "–",
+        }
+    }
+
+    /// Marked state text (`● Ready`, `◐ Partial`, `◷ Cooldown`, etc.).
+    pub(in crate::tui::accounts) fn marked_label(self) -> String {
+        format!("{} {}", self.mark(), self.label())
+    }
+}
+
+/// Compact provider name for table columns.
+pub(in crate::tui::accounts) const fn provider_short_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Agy",
+        ProviderKind::Claude => "Claude",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
+    }
+}
+
+/// Human-readable agent name for table columns and detail headers.
+pub(in crate::tui::accounts) const fn provider_display_name(
+    provider: ProviderKind,
+) -> &'static str {
+    match provider {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "Copilot",
+        ProviderKind::Opencode => "OpenCode",
     }
 }
 
@@ -66,6 +110,14 @@ pub(in crate::tui) enum SortMode {
 }
 
 impl SortMode {
+    /// All sort orders in display order inside the Filters sheet.
+    pub(in crate::tui::accounts) const ALL: [Self; 4] = [
+        Self::State,
+        Self::Priority,
+        Self::Provider,
+        Self::Configured,
+    ];
+
     pub(in crate::tui::accounts) const fn next(self) -> Self {
         match self {
             Self::State => Self::Configured,
@@ -77,10 +129,10 @@ impl SortMode {
 
     pub(in crate::tui::accounts) const fn label(self) -> &'static str {
         match self {
-            Self::State => "state",
-            Self::Configured => "config",
-            Self::Priority => "priority",
-            Self::Provider => "provider",
+            Self::State => "Problems first",
+            Self::Configured => "Configured order",
+            Self::Priority => "Priority",
+            Self::Provider => "Provider",
         }
     }
 }
@@ -98,19 +150,14 @@ pub(in crate::tui) enum FilterMode {
 }
 
 impl FilterMode {
-    pub(in crate::tui::accounts) const fn next(self) -> Self {
-        match self {
-            Self::All => Self::Problems,
-            Self::Problems => Self::Ready,
-            Self::Ready => Self::All,
-        }
-    }
+    /// All state filters in display order inside the Filters sheet.
+    pub(in crate::tui::accounts) const ALL: [Self; 3] = [Self::All, Self::Problems, Self::Ready];
 
     pub(in crate::tui::accounts) const fn label(self) -> &'static str {
         match self {
-            Self::All => "all",
-            Self::Problems => "problems",
-            Self::Ready => "ready",
+            Self::All => "All states",
+            Self::Problems => "Problems only",
+            Self::Ready => "Ready only",
         }
     }
 

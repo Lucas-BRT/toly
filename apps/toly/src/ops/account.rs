@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use toly_core::{
     AccountConfig, AccountId, AccountLabel, Priority, ProviderKind, RelativeLink,
     ShareBetweenAccounts,
@@ -319,6 +320,26 @@ pub(crate) fn set_enabled(
         writeln!(out, "{verb} account '{id}'")?;
         Ok(())
     })
+}
+
+/// Resolves the on-disk profile directory for `account` under `profiles_dir`.
+pub(crate) fn profile_dir_for(account: &AccountConfig, profiles_dir: &Path) -> PathBuf {
+    AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, profiles_dir)
+        .profile_dir
+}
+
+/// Checks whether a leftover profile directory for `(provider, id)` currently holds a saved login.
+pub(crate) fn profile_holds_login(
+    provider: ProviderKind,
+    id: AccountId,
+    profiles_dir: &Path,
+) -> bool {
+    let adapter = AdapterRegistry.adapter_for(provider);
+    let account = AccountConfig::new(id, provider, AccountLabel::default());
+    let profile = adapter.build_environment(&account, profiles_dir);
+    adapter.holds_login(&profile).unwrap_or(false)
 }
 
 /// Removes `id`, deleting its profile directory too with `purge`.

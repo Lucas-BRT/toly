@@ -1,0 +1,40 @@
+
+    [ Add server… ]                               Tools matrix  ──────────────────────────────────────────────────────
+
+    [ Add skill… ]                                MCP SERVERS claude  codex
+                                                    mem       ●       ○
+    [ Sync profiles ]
+                                                  SKILLS      claude  codex
+  MCP SERVERS                                       pdf       ○       own
+
+  ▸ mem (claude)         ● on                     Scope  ─────────────────────────────────────────────────────────────
+    mem (codex)          ○ off
+                                                  Shared MCP configs and linked skill folders across home and
+  SKILLS                                          profiles.
+
+    pdf (claude)         ○ off                    Toggle this MCP server in the named CLI's home and profile config
+    pdf (codex)          own                      files.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Configure  Esc Back  / Menu  ? Help                                                     ~/Projects/toly (main)

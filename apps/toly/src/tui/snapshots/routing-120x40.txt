@@ -1,0 +1,40 @@
+
+  Project (.toly.toml)  ──────────────────────────────────────────────    Selection queue  ───────────────────────────
+
+  ▸ Project policy                ‹ inherit (most-quota) ›                ★ work                      ━━━━╸──────  45%
+
+    Default chain                 ‹ coding ›                              × home                      ───────────   0%
+
+    Preferred Claude Code account ‹ work ›                                ● codex-host                ━━━━━━━╸───  69%
+
+    + Add preference                                                      ! copilot-dev               Login required
+
+                                                                          – opencode-home             Disabled
+  Global (config.toml)  ──────────────────────────────────────────────
+                                                                          ○ claude-lab                Never checked
+    Global policy                 ‹ most-quota ›
+
+
+  Fallback chains  ───────────────────────────────────────────────────
+
+    coding
+    all-priority  (built-in)
+    all-quota  (built-in)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Change  n New chain  Esc Back  / Menu  ? Help                                           ~/Projects/toly (main)

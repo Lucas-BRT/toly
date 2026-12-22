@@ -77,3 +77,15 @@ fn the_interface_shows_each_probe_result_before_the_run_finishes() {
     }
     assert_eq!(status, "Probe complete");
 }
+
+#[test]
+fn non_tty_bare_toly_still_lists() {
+    assert!(matches!(
+        crate::commands::Command::bare(false),
+        crate::commands::Command::Ls(_)
+    ));
+    assert!(matches!(
+        crate::commands::Command::bare(true),
+        crate::commands::Command::Dash(_)
+    ));
+}

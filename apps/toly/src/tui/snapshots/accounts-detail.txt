@@ -1,24 +1,24 @@
-╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
-│ 1 Home   [2 Accounts]   3 Sessions   4 Usage   5 Settings          6 Doctor  │
-│──────────────────────────────────────────────────────────────────────────────│
-│  claude-work   claude   ● ready   priority 50   "Work"                       │
-│  [Quota]   Sessions (0)   Profile   Stats                                    │
-│  ─────────────────────────────────────────────────────────────────────────── │
-│  QUOTA  1-1 of 1, checked 0m ago                                             │
-│  5h                 █████████░░░░░░░░░░░ 47% left                            │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ l log in  enter run here  e edit  d disable  x remove  ←→ tab  ? help  esc li│
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  claude-work   Claude Code   ● Ready
+
+  ▸ Quota    Sessions    Profile    Stats
+
+  Quota windows  ─────────────────────────────────────────────────────────────
+
+  Window                               Left                      Reset (local)
+
+  5h                                   ━━━━━━━──────── 47%             Unknown
+
+  Checked just now
+
+  Account actions  ───────────────────────────────────────────────────────────
+
+  Run on claude-work
+  Run with options
+  Probe quota
+  Log in
+  Edit account
+  Pause account
+  Remove account
+
+  Enter Open  Tab Section  Esc Back  / Menu  ? Help     ~/Projects/toly (main)

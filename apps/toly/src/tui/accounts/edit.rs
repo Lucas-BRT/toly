@@ -2,19 +2,21 @@
 
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{AccountConfig, AccountId, AccountLabel, Priority};
 
 /// Digits of the highest priority.
 const PRIORITY_DIGITS: usize = 3;
 
-/// The field the keys type into.
+/// The field or action row focused in Edit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Field {
     #[default]
     Name,
     Label,
     Priority,
+    Save,
+    Cancel,
 }
 
 impl Field {
@@ -22,15 +24,26 @@ impl Field {
         match self {
             Self::Name => Self::Label,
             Self::Label => Self::Priority,
-            Self::Priority => Self::Name,
+            Self::Priority => Self::Save,
+            Self::Save => Self::Cancel,
+            Self::Cancel => Self::Name,
         }
     }
 
     const fn prev(self) -> Self {
         match self {
-            Self::Name => Self::Priority,
+            Self::Name => Self::Cancel,
             Self::Label => Self::Name,
             Self::Priority => Self::Label,
+            Self::Save => Self::Priority,
+            Self::Cancel => Self::Save,
+        }
+    }
+
+    pub(super) const fn verb(self) -> &'static str {
+        match self {
+            Self::Cancel => "Cancel",
+            Self::Name | Self::Label | Self::Priority | Self::Save => "Save",
         }
     }
 }
@@ -78,14 +91,28 @@ impl EditForm {
         }
     }
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) -> Edited {
+    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Edited {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('g') {
+                self.save()
+            } else {
+                Edited::Open
+            };
+        }
         match code {
             KeyCode::Esc => return Edited::Cancelled,
-            KeyCode::Enter => return self.save(),
+            KeyCode::Enter => {
+                if self.field == Field::Cancel {
+                    return Edited::Cancelled;
+                }
+                return self.save();
+            }
             KeyCode::Tab | KeyCode::Down => self.field = self.field.next(),
             KeyCode::BackTab | KeyCode::Up => self.field = self.field.prev(),
             KeyCode::Backspace => {
-                self.typed().pop();
+                if let Some(text) = self.typed() {
+                    text.pop();
+                }
             }
             KeyCode::Char(typed) => match self.field {
                 Field::Name => self.name.push(typed),
@@ -95,17 +122,19 @@ impl EditForm {
                         self.priority.push(typed);
                     }
                 }
+                Field::Save | Field::Cancel => {}
             },
             _ => {}
         }
         Edited::Open
     }
 
-    fn typed(&mut self) -> &mut String {
+    fn typed(&mut self) -> Option<&mut String> {
         match self.field {
-            Field::Name => &mut self.name,
-            Field::Label => &mut self.label,
-            Field::Priority => &mut self.priority,
+            Field::Name => Some(&mut self.name),
+            Field::Label => Some(&mut self.label),
+            Field::Priority => Some(&mut self.priority),
+            Field::Save | Field::Cancel => None,
         }
     }
 
@@ -150,19 +179,33 @@ impl AccountsState {
         }
     }
 
+    /// Closes the open edit form after persistence succeeds and updates selection on rename.
+    pub(in crate::tui) fn edited(&mut self, old_id: &AccountId, new_id: Option<&AccountId>) {
+        self.edit = None;
+        self.notice = None;
+        if let Some(new_id) = new_id {
+            self.renamed(old_id, new_id);
+        }
+    }
+
     /// A key typed into the open form, which every key is while it is open.
-    pub(in crate::tui::accounts) fn handle_edit_key(&mut self, code: KeyCode) -> AccountsEffect {
+    pub(in crate::tui::accounts) fn handle_edit_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> AccountsEffect {
         let Some(form) = &mut self.edit else {
             return AccountsEffect::None;
         };
-        let effect = match form.handle_key(code) {
+        let effect = match form.handle_key(code, modifiers) {
             Edited::Open => return AccountsEffect::None,
             Edited::Refused(why) => {
                 self.notice = Some(why);
                 return AccountsEffect::None;
             }
             Edited::Cancelled => AccountsEffect::None,
-            Edited::Saved(change) => AccountsEffect::Edit(change),
+            // Keep the edit form open until the host saves (live-session refusal keeps draft).
+            Edited::Saved(change) => return AccountsEffect::Edit(change),
         };
         self.edit = None;
         self.notice = None;

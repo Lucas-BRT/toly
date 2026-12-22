@@ -19,6 +19,21 @@ use tracing::debug;
 /// clean empirical sample size).
 pub(crate) const CALIBRATION_SCAN_SESSIONS: usize = 100;
 
+/// Calibrates and persists autocompact overrides from owned config and XDG paths.
+///
+/// # Errors
+///
+/// Returns an error if the calibrated configuration cannot be saved.
+pub(crate) fn calibrate_and_apply_owned(
+    config: &AppConfig,
+    paths: &XdgPaths,
+    preset: AutocompactPreset,
+) -> Result<(AppConfig, CalibrationBatchReport, CalibrationApplyOutcome)> {
+    let report = calibrate_all(config, paths, preset, None, CALIBRATION_SCAN_SESSIONS);
+    let (updated, outcome) = apply_calibration(paths, &report)?;
+    Ok((updated, report, outcome))
+}
+
 /// Aggregated calibration run across all discovered `<provider>/<model>` pairs.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CalibrationBatchReport {

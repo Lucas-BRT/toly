@@ -1,0 +1,24 @@
+
+  Claude Code on claude-work
+  ▸ Agent                          ‹ claude ›
+    Target                         ‹ automatic ›
+    Model                          ‹ default ›
+    Policy                         ‹ most-quota ›
+    Arguments                      [                                       ]
+    Require measured quota         ○
+
+      Run Claude Code
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Edit  Ctrl+G Launch  Esc Back  ? Help           ~/Projects/toly (main)

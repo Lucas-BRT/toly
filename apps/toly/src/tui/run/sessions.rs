@@ -103,13 +103,13 @@ impl Interface {
         };
         match self.screen {
             Screen::Accounts => self.accounts.set_notice(notice),
+            Screen::Sessions => self.sessions.set_notice(notice),
             Screen::Home
             | Screen::Options
             | Screen::Summary
             | Screen::Routing
             | Screen::Settings
             | Screen::Doctor
-            | Screen::Sessions
             | Screen::Telemetry
             | Screen::Welcome => {
                 self.home.set_notice(notice);

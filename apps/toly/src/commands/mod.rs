@@ -35,54 +35,54 @@ pub enum Command {
     /// The interactive dashboard. Not a command: `toly` alone opens it at a terminal.
     #[command(skip)]
     Dash(dash::Dash),
-    /// Route to the best account and run its CLI.
+    /// Pick an Account and start an Agent.
     #[command(visible_aliases = ["r", "x"])]
     Run(run::Run),
-    /// Pick a saved or active session and continue it, across all providers.
+    /// Pick a saved session and resume an Agent.
     Resume(resume::Resume),
-    /// List accounts with remaining quota and cooldowns (what `toly` alone does outside a terminal).
+    /// List each Account with remaining quota and cooldowns.
     Ls(ls::Ls),
-    /// Show which account would be used right now.
+    /// Preview which Account would be picked without launching.
     Where(run::Where),
-    /// Register an account and log in.
+    /// Register an Account and log in.
     Add(add::Add),
-    /// Discover installed CLIs and import their credentials.
+    /// Discover installed Agent CLIs and import logins.
     Import(import::Import),
-    /// Authenticate an existing account.
+    /// Authenticate an existing Account.
     Login(login::Login),
-    /// Change an account's name, label, priority or shared settings.
+    /// Change an Account name, label, priority, or shared links.
     Edit(account_ops::Edit),
-    /// Rename an account while keeping its profile and saved login.
+    /// Rename an Account while keeping its profile and login.
     Rename(account_ops::Rename),
-    /// Include an account in automatic routing.
+    /// Include an Account in automatic routing.
     Enable(account_ops::Enable),
-    /// Pause automatic routing to an account while keeping its profile.
+    /// Pause routing to an Account while keeping its profile.
     Disable(account_ops::Disable),
-    /// Remove an account.
+    /// Remove an Account.
     Rm(rm::Rm),
-    /// Pin routing for this project, or the global policy with `--global`.
+    /// Pin project routing or the global Policy (`--global`).
     Use(use_::Use),
-    /// Refresh quota windows by probing each provider CLI.
+    /// Probe quota windows across registered Accounts.
     Probe(probe::Probe),
-    /// Unattended runs for scripts and cron (`auto run`), and background probing (`auto probe`).
+    /// Unattended runs for scripts (`auto run` / `auto probe`).
     Auto(auto::Auto),
-    /// Token, cache and context use per account (`sessions`, `history`, `report`, `overhead`, `calibrate`).
+    /// Token, cache, and context use per Account.
     Telemetry(telemetry::Telemetry),
-    /// Run staged agent tasks from a task file (`start`, `step`, `run`, `status`, `resume`, `cancel`, `rm`).
+    /// Run staged Agent tasks from a task file.
     Task(task::Task),
-    /// Configure background probing or opt in to shell wrappers.
+    /// Configure background probing or shell wrappers.
     Setup(setup::Setup),
     /// Read or write global settings.
     Config(config::Config),
-    /// Install MCP servers in every CLI and account (`add`, `rm`, `ls`, `sync`).
+    /// Install MCP servers across Agents and Accounts.
     Mcp(mcp::Mcp),
-    /// Install skills in every CLI and account (`add`, `rm`, `ls`).
+    /// Install skills across Agents and Accounts.
     Skill(skill::Skill),
-    /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
+    /// Print shell code for wrappers and completion.
     Activate(activate::Activate),
-    /// Validate binaries, profiles and credential permissions.
+    /// Validate binaries, profiles, and credential permissions.
     Doctor(doctor::Doctor),
-    /// Manage installed provider CLIs.
+    /// Manage installed Agent CLIs.
     Providers(providers::Providers),
     /// Update toly itself.
     Update(update::Update),

@@ -1,0 +1,24 @@
+
+  Copies credentials into isolated toly profiles.
+  Original CLI logins stay untouched.
+
+  ▸ Import selected (1)
+
+    ● claude  claude-host
+      copies login
+    ○ codex  codex-host
+      replaces saved login
+
+    Add account manually
+    Skip setup
+
+
+
+
+
+
+
+
+
+
+  Enter Import  Ctrl-G Import  Space Mark  Esc Skip     ~/Projects/toly (main)

@@ -1,22 +1,19 @@
-//! Drawing the doctor screen inside the 80x24 minimum.
+//! Drawing the doctor screen across responsive terminal sizes.
 
-use super::{DoctorFocus, DoctorState};
+use super::{DoctorFocus, DoctorRow, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, ThemeRole};
 use crate::tui::view::{
-    MainTab, choice_line, format_updated_ago, panel, render_footer, render_keys, render_tab_bar,
-    truncate_end, wrapped_line_count,
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
+    TWO_TRACK_MIN_WIDTH, TrackOrder, choice_line, clip_line_cells, display_width, fit_cells,
+    format_updated_ago, render_keys, render_responsive_shell, wrap_prose, wrapped_line_count,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 
-/// Rows of the selected finding in full, with its rule.
-const DETAIL_ROWS: u16 = 9;
-/// Rows of the rule above the footer and the footer.
-const BOTTOM_ROWS: u16 = 2;
 /// Columns of what a finding is about.
 const SUBJECT_WIDTH: usize = 16;
 
@@ -24,10 +21,10 @@ const SUBJECT_WIDTH: usize = 16;
 const KEYS: &[(&str, &str)] = &[
     ("1-6", "jump to a top tab"),
     ("↑↓ / j k", "select finding (or scroll focused detail)"),
-    ("→ / enter", "focus detail pane"),
-    ("← / esc", "back to findings, or focus top tabs"),
+    ("→ / enter", "read finding or expand passed checks"),
+    ("← / esc", "back to findings, or back to previous screen"),
     ("J K, PgUp/Dn", "scroll detail pane"),
-    ("tab", "switch focus between findings and detail"),
+    ("Tab", "switch section"),
     ("Home / End", "first or last finding / top or bottom"),
     ("r", "check again"),
     ("/", "command palette"),
@@ -49,85 +46,85 @@ const fn tag(level: CheckLevel) -> &'static str {
     }
 }
 
-/// How many of `findings` there are of each level, in words.
-fn summary(findings: &[CheckItem]) -> String {
-    let count = |level| findings.iter().filter(|f| f.level == level).count();
-    let plural = |number: usize, noun: &str| {
-        let s = if number == 1 { "" } else { "s" };
-        format!("{number} {noun}{s}")
-    };
-    format!(
-        "{}, {}, {} ok",
-        plural(count(CheckLevel::Error), "error"),
-        plural(count(CheckLevel::Warn), "warning"),
-        count(CheckLevel::Ok)
-    )
-}
-
 impl DoctorFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let block = panel(" Doctor ".to_owned(), true, self.theme).border_style(self.theme.line());
-        let inner = render_tab_bar(frame, block.inner(area), MainTab::Doctor, self.theme);
-        frame.render_widget(block, area);
-        let [head, _, list, detail, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(DETAIL_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
-            )
+        let rows = self.state.visible_rows();
+        let on_toggle = matches!(rows.get(self.state.line), Some(DoctorRow::PassedToggle(_)));
+        let has_findings = self.state.findings.is_some();
+        let compact = area.width < TWO_TRACK_MIN_WIDTH;
+        let selected_action =
+            if !has_findings || (compact && self.state.focus == DoctorFocus::Detail) {
+                None
+            } else if on_toggle {
+                Some(if self.state.passed_expanded {
+                    "Collapse"
+                } else {
+                    "Expand"
+                })
+            } else {
+                Some("Read finding")
+            };
+        let secondary: &[(&str, &str)] = match (has_findings, self.state.focus) {
+            (true, DoctorFocus::List) if !compact => &[("Tab", "Section"), ("r", "Recheck")],
+            (true, DoctorFocus::Detail) => &[("↑↓", "Scroll"), ("r", "Recheck")],
+            _ => &[("r", "Recheck")],
         };
-        let findings = self.state.findings.as_deref();
-        let title = findings.map_or_else(
-            || "Checking...".to_owned(),
-            |items| match self.state.updated_at {
-                Some(at) => format!(
-                    "{} · {}",
-                    summary(items),
-                    format_updated_ago(at, self.state.refreshing)
-                ),
-                None => summary(items),
+        let status = if self.state.refreshing && has_findings {
+            Some(ShellStatus {
+                text: "Checked refreshing...",
+                role: ThemeRole::Supporting,
+            })
+        } else {
+            None
+        };
+        let content_rows = u16::try_from(rows.len().max(1) * 2).unwrap_or(u16::MAX);
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Settings / Doctor",
+            title_right: None,
+            context: "Local checks, cached",
+            selected_action,
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: true,
+                help: true,
+                secondary,
+                override_mode: None,
             },
-        );
-        frame.render_widget(
-            Paragraph::new(Line::styled(title, self.theme.heading())),
-            padded(head),
-        );
-        if let Some(findings) = findings {
-            let list_area = padded(list);
-            let rows = usize::from(list_area.height).max(1);
-            let width = usize::from(list_area.width);
-            frame.render_widget(Paragraph::new(self.lines(findings, rows, width)), list_area);
-            if let Some(finding) = findings.get(self.state.line) {
-                self.render_detail(frame, detail, finding);
-            }
-        }
-        let keys: &[(&str, &str)] = match self.state.focus {
-            DoctorFocus::List => &[
-                ("↑↓", "select"),
-                ("J/K", "scroll detail"),
-                ("tab", "pane"),
-                ("r", "check"),
-                ("?", "help"),
-                ("esc", "back"),
-            ],
-            DoctorFocus::Detail => &[
-                ("↑↓", "scroll detail"),
-                ("tab", "list"),
-                ("r", "check"),
-                ("?", "help"),
-                ("esc", "back"),
-            ],
+            status,
+            tracks: BodyTracks::TwoTracks(TrackOrder::WiderFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows },
         };
-        render_footer(frame, bottom, keys, self.theme);
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+
+        if self.state.findings.is_none() {
+            let line = Line::styled("  Checking...", self.theme.muted());
+            frame.render_widget(Paragraph::new(vec![line]), regions.primary);
+        } else if let Some(preview) = regions.preview {
+            let list_rows = usize::from(regions.primary.height).max(1);
+            let list_width = usize::from(regions.primary.width);
+            frame.render_widget(
+                Paragraph::new(self.lines(&rows, list_rows, list_width)),
+                regions.primary,
+            );
+            if let Some(finding) = self.state.selected_finding() {
+                self.render_detail(frame, preview, finding);
+            }
+        } else if self.state.focus == DoctorFocus::Detail {
+            if let Some(finding) = self.state.selected_finding() {
+                self.render_detail(frame, regions.primary, finding);
+            }
+        } else {
+            let list_rows = usize::from(regions.primary.height).max(1);
+            let list_width = usize::from(regions.primary.width);
+            frame.render_widget(
+                Paragraph::new(self.lines(&rows, list_rows, list_width)),
+                regions.primary,
+            );
+        }
+
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
         }
@@ -141,107 +138,164 @@ impl DoctorFrame<'_> {
         }
     }
 
-    /// The findings around the selected one, as many as `rows` hold.
-    fn lines(&self, findings: &[CheckItem], rows: usize, width: usize) -> Vec<Line<'static>> {
-        let first = self.state.line.saturating_sub(rows - 1);
-        findings
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(rows)
-            .map(|(at, finding)| {
-                let selected = at == self.state.line;
-                let subject = if finding.subject.chars().count() > SUBJECT_WIDTH {
-                    let mut clipped: String = finding
-                        .subject
-                        .chars()
-                        .take(SUBJECT_WIDTH.saturating_sub(1))
-                        .collect();
-                    clipped.push('…');
-                    clipped
-                } else {
-                    finding.subject.clone()
-                };
-                let full = format!(
-                    "{:<6}{:<SUBJECT_WIDTH$} {}",
-                    tag(finding.level),
-                    subject,
-                    finding.message
-                );
-                let text = if width > 2 {
-                    truncate_end(&full, width.saturating_sub(2))
-                } else {
-                    full
-                };
-                let line = choice_line(self.theme, selected, &text);
-                if selected {
-                    line
-                } else {
-                    line.style(self.style_of(finding.level))
+    /// The visible findings around the selected one, spaced cleanly when height allows.
+    fn lines(&self, rows: &[DoctorRow<'_>], max_rows: usize, width: usize) -> Vec<Line<'static>> {
+        let has_problems = rows.iter().any(|row| {
+            matches!(
+                row,
+                DoctorRow::Item(item) if item.level != CheckLevel::Ok
+            )
+        });
+        let spaced = rows.len() * 2 <= max_rows;
+        let capacity = if spaced {
+            max_rows.div_ceil(2)
+        } else {
+            max_rows
+        }
+        .max(1);
+        let first = self.state.line.saturating_sub(capacity.saturating_sub(1));
+        let mut out = Vec::new();
+        if !has_problems && first == 0 {
+            out.push(Line::styled("  No problems found.", self.theme.leaf()));
+            if spaced {
+                out.push(Line::raw(""));
+            }
+        }
+        for (idx, row) in rows.iter().enumerate().skip(first).take(capacity) {
+            let selected = idx == self.state.line;
+            let line = match row {
+                DoctorRow::PassedToggle(passed) => {
+                    let chevron = if self.state.passed_expanded {
+                        "▾"
+                    } else {
+                        "›"
+                    };
+                    let label = format!("{chevron} ✓ {passed} checks passed");
+                    let rendered = choice_line(self.theme, selected, &label);
+                    if selected {
+                        rendered
+                    } else {
+                        rendered.style(self.theme.leaf())
+                    }
                 }
-            })
-            .collect()
+                DoctorRow::Item(finding) => {
+                    let subject = fit_cells(&finding.subject, SUBJECT_WIDTH);
+                    let full = format!(
+                        "{:<6}{:<SUBJECT_WIDTH$} {}",
+                        tag(finding.level),
+                        subject,
+                        finding.message
+                    );
+                    let text = if width > 2 {
+                        fit_cells(&full, width.saturating_sub(2))
+                    } else {
+                        full
+                    };
+                    let rendered = choice_line(self.theme, selected, &text);
+                    if selected {
+                        rendered
+                    } else {
+                        rendered.style(self.style_of(finding.level))
+                    }
+                }
+            };
+            out.push(clip_line_cells(&line, width));
+            if spaced && out.len() < max_rows {
+                out.push(Line::raw(""));
+            }
+        }
+        out.truncate(max_rows);
+        out
     }
 
     /// The selected finding in full, scrollable when its wrapped text exceeds the detail pane.
     fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, finding: &CheckItem) {
-        let [rule, body] =
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let [header_area, body_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        let mut lines = vec![Line::from(vec![
+        let width = usize::from(area.width);
+        let detail_focused = self.state.focus == DoctorFocus::Detail;
+
+        let mut lines = Vec::new();
+        if let Some(updated_at) = self.state.updated_at {
+            lines.push(Line::styled(
+                format!(
+                    "Checked {}",
+                    format_updated_ago(updated_at, self.state.refreshing)
+                ),
+                self.theme.muted(),
+            ));
+        }
+        lines.push(Line::from(vec![
             Span::styled(
                 format!("{} ", tag(finding.level)),
                 self.style_of(finding.level),
             ),
             Span::styled(finding.subject.clone(), self.theme.heading()),
-        ])];
+        ]));
+        lines.push(Line::raw(""));
         for part in finding.message.split('\n') {
-            lines.push(Line::raw(part.to_owned()));
-        }
-        if let Some(advice) = finding.advice {
-            for part in advice.split('\n') {
-                lines.push(Line::styled(part.to_owned(), self.theme.accent()));
+            for wrapped in wrap_prose(part, width) {
+                lines.push(Line::raw(wrapped));
             }
         }
-        let padded = Rect::new(
-            body.x + 2,
-            body.y,
-            body.width.saturating_sub(3),
-            body.height,
-        );
-        let total_rows = wrapped_line_count(&lines, padded.width);
-        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-        let visible_rows = usize::from(padded.height);
+        if let Some(advice) = finding.advice {
+            lines.push(Line::raw(""));
+            for part in advice.split('\n') {
+                for wrapped in wrap_prose(part, width) {
+                    lines.push(Line::styled(wrapped, self.theme.accent()));
+                }
+            }
+        }
+
+        let total_rows = wrapped_line_count(&lines, body_area.width);
+        let visible_rows = usize::from(body_area.height);
         let max_scroll = total_rows.saturating_sub(visible_rows);
         self.state.detail_max_scroll.set(Some(max_scroll));
         let clamped_scroll = self.state.detail_scroll.get().min(max_scroll);
         self.state.detail_scroll.set(clamped_scroll);
         let scroll = u16::try_from(clamped_scroll).unwrap_or(u16::MAX);
 
-        let detail_focused = self.state.focus == DoctorFocus::Detail;
-        let rule_style = if detail_focused {
-            self.theme.accent()
-        } else {
-            self.theme.line()
-        };
-        let mut divider = Block::default()
-            .borders(Borders::TOP)
-            .border_style(rule_style);
-        if max_scroll > 0 {
+        let heading_suffix = if max_scroll > 0 {
             let start_row = clamped_scroll + 1;
             let end_row = (clamped_scroll + visible_rows).min(total_rows);
             let focus_tag = if detail_focused { " [focused]" } else { "" };
-            divider = divider.title(Span::styled(
-                format!(" detail{focus_tag} {start_row}-{end_row}/{total_rows} (J/K or PgUp/Dn) "),
+            format!(" detail{focus_tag} {start_row}-{end_row}/{total_rows}")
+        } else if detail_focused {
+            " detail [focused]".to_owned()
+        } else {
+            String::new()
+        };
+        let title = fit_cells(&finding.subject, width.saturating_sub(4));
+        let rule_len =
+            width.saturating_sub(display_width(&title) + display_width(&heading_suffix) + 2);
+        let header_line = Line::from(vec![
+            Span::styled(title, self.theme.heading()),
+            Span::raw("  "),
+            Span::styled(
+                "─".repeat(rule_len),
+                if detail_focused {
+                    self.theme.accent()
+                } else {
+                    self.theme.line()
+                },
+            ),
+            Span::styled(
+                heading_suffix,
                 if detail_focused {
                     self.theme.heading()
                 } else {
                     self.theme.muted()
                 },
-            ));
-        } else if detail_focused {
-            divider = divider.title(Span::styled(" detail [focused] ", self.theme.heading()));
-        }
-        frame.render_widget(divider, rule);
-        frame.render_widget(paragraph.scroll((scroll, 0)), padded);
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(clip_line_cells(&header_line, width)),
+            header_area,
+        );
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+        frame.render_widget(paragraph.scroll((scroll, 0)), body_area);
     }
 }

@@ -1,0 +1,40 @@
+
+    Chain name                    coding
+
+  Fallback order  ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ▸ 1  codex
+
+    2  claude:opus
+
+    Add member
+
+    Save chain
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  a Add  d Remove  K/J Move  Ctrl-G Save  Esc Back                                              ~/Projects/toly (main)

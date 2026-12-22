@@ -1,7 +1,8 @@
 //! Account health and quota text.
 
 use super::accounts::AccountState;
-use super::theme::Theme;
+use super::theme::{Theme, ThemeRole};
+use super::view::{THIN_METER_TRACK, thin_meter_segments, thin_meter_spans};
 use super::{QUOTA_BAR_WIDTH, QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use crate::render::format_countdown;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -9,7 +10,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
 use toly_core::{
-    AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, RESET_LABEL,
+    AccountConfig, AccountHealth, AccountStatus, Metric, MetricReading, ModelBucket, ProviderKind,
+    QuotaWindow, RESET_LABEL, RemainingPercent, RequestQuota, WindowState,
 };
 
 /// From this age or distance on, time is told in days.
@@ -114,14 +116,9 @@ pub(super) fn quota_line(
     blocked: bool,
     theme: &Theme,
 ) -> Line<'static> {
-    let (bar, mut style, label) = bar_of(remaining, theme);
-    if blocked {
-        style = theme.danger();
-    }
-    Line::from(vec![
-        Span::styled(format!("{bar} {label:<12}"), style),
-        Span::raw(name.to_owned()),
-    ])
+    let mut spans = bar_spans(remaining, blocked, theme);
+    spans.push(Span::raw(name.to_owned()));
+    Line::from(spans)
 }
 
 /// What is left in `bucket` and in the account as a whole, window by window; `None` when
@@ -303,54 +300,374 @@ fn window_line(
         Some(at) => format!("resets in {}", span(at.signed_duration_since(now))),
         None => String::new(),
     };
-    let (bar, mut style, label) = bar_of(remaining, theme);
-    if window.is_exhausted_at(now) {
-        style = theme.danger();
-    }
-    Line::from(vec![
-        Span::raw(format!("{name:<NAME_WIDTH$} ")),
-        Span::styled(format!("{bar} {label:<12}"), style),
-        Span::raw(reset),
-    ])
+    let mut spans = Vec::with_capacity(4);
+    spans.push(Span::raw(format!("{name:<NAME_WIDTH$} ")));
+    spans.extend(bar_spans(remaining, window.is_exhausted_at(now), theme));
+    spans.push(Span::raw(reset));
+    Line::from(spans)
 }
 
 fn quota_bar(pct: u8, width: usize) -> String {
-    let filled = usize::from(pct) * width / usize::from(toly_core::MAX_REMAINING_PERCENT);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+    let (filled, empty) = thin_meter_segments(pct, width);
+    format!("{filled}{empty}")
 }
 
 /// The bar, colour and words for what is left.
-fn bar_of(
+fn bar_spans(
     remaining: Option<toly_core::RemainingPercent>,
+    force_danger: bool,
     theme: &Theme,
-) -> (String, Style, String) {
-    remaining.map_or_else(
-        || {
-            (
-                "░".repeat(QUOTA_BAR_WIDTH),
-                theme.muted(),
-                "unknown".to_owned(),
-            )
-        },
-        |value| {
-            let pct = value.value();
-            let bar = quota_bar(pct, QUOTA_BAR_WIDTH);
-            let style = if pct < QUOTA_CRITICAL_PERCENT {
-                theme.danger()
-            } else if pct < QUOTA_LOW_PERCENT {
-                theme.warn()
+) -> Vec<Span<'static>> {
+    match remaining {
+        None => {
+            let role = if force_danger {
+                ThemeRole::Failure
             } else {
-                theme.leaf()
+                ThemeRole::Supporting
             };
-            (bar, style, format!("{value} left"))
-        },
-    )
+            vec![Span::styled(
+                format!(
+                    "{} {:<12}",
+                    THIN_METER_TRACK.repeat(QUOTA_BAR_WIDTH),
+                    "unknown"
+                ),
+                theme.role(role),
+            )]
+        }
+        Some(value) => {
+            let pct = value.value();
+            let role = if force_danger || pct < QUOTA_CRITICAL_PERCENT {
+                ThemeRole::Failure
+            } else if pct < QUOTA_LOW_PERCENT {
+                ThemeRole::Attention
+            } else {
+                ThemeRole::Healthy
+            };
+            let mut spans = thin_meter_spans(
+                QUOTA_BAR_WIDTH,
+                pct,
+                role,
+                ThemeRole::Supporting,
+                false,
+                theme,
+            );
+            spans.push(Span::styled(
+                format!(" {:<12}", format!("{value} left")),
+                theme.role(role),
+            ));
+            spans
+        }
+    }
+}
+
+/// Trustworthiness of a measured quota reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum QuotaFreshness {
+    Fresh,
+    Stale,
+    ProbeFailed,
+}
+
+/// Standardized presentation of one quota bucket or window reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum QuotaReading {
+    Measured {
+        remaining: RemainingPercent,
+        freshness: QuotaFreshness,
+        checked_age: Option<TimeDelta>,
+    },
+    ResetExpected,
+    Unlimited,
+    Unknown {
+        probe_failed: bool,
+    },
+}
+
+impl QuotaReading {
+    /// Derives a [`QuotaReading`] for `bucket` from `status` at `now`.
+    #[allow(dead_code)]
+    pub(super) fn from_status(
+        status: Option<&AccountStatus>,
+        bucket: &ModelBucket,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let Some(status) = status else {
+            return Self::Unknown {
+                probe_failed: false,
+            };
+        };
+        let probe_failed = status.last_probe_error.is_some();
+        if let Some(remaining) = status.lowest_remaining_percent(bucket, now) {
+            let checked_age = status
+                .last_probed_at
+                .map(|at| now.signed_duration_since(at).max(TimeDelta::zero()));
+            let freshness = if probe_failed {
+                QuotaFreshness::ProbeFailed
+            } else if status.bucket_state(bucket, now) == Some(WindowState::Fresh) {
+                QuotaFreshness::Fresh
+            } else {
+                QuotaFreshness::Stale
+            };
+            return Self::Measured {
+                remaining,
+                freshness,
+                checked_age,
+            };
+        }
+        if status.has_unlimited_quota(bucket) {
+            return Self::Unlimited;
+        }
+        if status.bucket_state(bucket, now) == Some(WindowState::Reset) {
+            return Self::ResetExpected;
+        }
+        Self::Unknown { probe_failed }
+    }
+
+    /// Derives a [`QuotaReading`] for one `window`.
+    #[allow(dead_code)]
+    pub(super) fn from_window(
+        window: &QuotaWindow,
+        probed_at: Option<DateTime<Utc>>,
+        probe_failed: bool,
+        now: DateTime<Utc>,
+    ) -> Self {
+        if window.is_unlimited() {
+            return Self::Unlimited;
+        }
+        if window.has_reset_at(now) {
+            return Self::ResetExpected;
+        }
+        let Some(remaining) = window.remaining else {
+            return Self::Unknown { probe_failed };
+        };
+        let checked_age = probed_at.map(|at| now.signed_duration_since(at).max(TimeDelta::zero()));
+        let freshness = if probe_failed {
+            QuotaFreshness::ProbeFailed
+        } else if window.state(probed_at, now) == WindowState::Fresh {
+            QuotaFreshness::Fresh
+        } else {
+            QuotaFreshness::Stale
+        };
+        Self::Measured {
+            remaining,
+            freshness,
+            checked_age,
+        }
+    }
+
+    /// Plain-language quota reading suitable for monochrome terminals.
+    #[allow(dead_code)]
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Measured {
+                remaining,
+                freshness: QuotaFreshness::Fresh,
+                ..
+            } => format!("{remaining} left"),
+            Self::Measured {
+                remaining,
+                freshness: QuotaFreshness::Stale,
+                checked_age,
+            } => checked_age.map_or_else(
+                || format!("~{remaining} left"),
+                |age| format!("~{remaining} left, checked {} ago", span(age)),
+            ),
+            Self::Measured {
+                remaining,
+                freshness: QuotaFreshness::ProbeFailed,
+                ..
+            } => format!("{remaining} left (stale), probe failed"),
+            Self::ResetExpected => "reset expected (unverified)".to_owned(),
+            Self::Unlimited => "unlimited".to_owned(),
+            Self::Unknown {
+                probe_failed: false,
+            } => "unknown".to_owned(),
+            Self::Unknown { probe_failed: true } => "unknown, probe failed".to_owned(),
+        }
+    }
+
+    /// Semantic theme role for this reading.
+    #[allow(dead_code)]
+    pub(super) const fn role(&self, blocked: bool) -> ThemeRole {
+        if blocked {
+            return ThemeRole::Failure;
+        }
+        match self {
+            Self::Measured {
+                remaining,
+                freshness,
+                ..
+            } => {
+                if remaining.value() < QUOTA_CRITICAL_PERCENT {
+                    ThemeRole::Failure
+                } else if remaining.value() < QUOTA_LOW_PERCENT
+                    || !matches!(freshness, QuotaFreshness::Fresh)
+                {
+                    ThemeRole::Attention
+                } else {
+                    ThemeRole::Healthy
+                }
+            }
+            Self::ResetExpected => ThemeRole::Attention,
+            Self::Unlimited => ThemeRole::Healthy,
+            Self::Unknown { probe_failed: true } => ThemeRole::Failure,
+            Self::Unknown {
+                probe_failed: false,
+            } => ThemeRole::Supporting,
+        }
+    }
+
+    /// Resolved ratatui style for this reading.
+    #[allow(dead_code)]
+    pub(super) fn style(&self, blocked: bool, theme: &Theme) -> Style {
+        theme.role(self.role(blocked))
+    }
+}
+
+/// Canonical plain-language state label for [`AccountHealth`].
+#[allow(dead_code)]
+pub(super) fn health_label(health: AccountHealth) -> String {
+    match health {
+        AccountHealth::Ready => "Ready".to_owned(),
+        AccountHealth::Partial => "Partial".to_owned(),
+        AccountHealth::Unknown => "Unknown".to_owned(),
+        AccountHealth::Cooling(Some(remaining)) => format!("Cooldown ({})", span(remaining)),
+        AccountHealth::Cooling(None) => "Cooldown".to_owned(),
+        AccountHealth::Exhausted => "Exhausted".to_owned(),
+        AccountHealth::AuthRequired => "Login required".to_owned(),
+        AccountHealth::ProbeError => "Error".to_owned(),
+        AccountHealth::Disabled => "Disabled".to_owned(),
+    }
+}
+
+/// Semantic [`ThemeRole`] for [`AccountHealth`].
+#[allow(dead_code)]
+pub(super) const fn health_role(health: AccountHealth) -> ThemeRole {
+    match health {
+        AccountHealth::Ready => ThemeRole::Healthy,
+        AccountHealth::Partial | AccountHealth::AuthRequired | AccountHealth::Cooling(_) => {
+            ThemeRole::Attention
+        }
+        AccountHealth::ProbeError | AccountHealth::Exhausted => ThemeRole::Failure,
+        AccountHealth::Unknown | AccountHealth::Disabled => ThemeRole::Supporting,
+    }
+}
+
+/// Resolved style for [`AccountHealth`].
+#[allow(dead_code)]
+pub(super) fn health_style(health: AccountHealth, theme: &Theme) -> Style {
+    theme.role(health_role(health))
+}
+
+/// Human-readable window label (e.g. `5h`, `week`, `5h gemini`).
+#[allow(dead_code)]
+pub(super) fn window_label(provider: Option<ProviderKind>, window: &QuotaWindow) -> String {
+    window_name(provider, window)
+}
+
+/// Short column label for a non-percentage usage metric (`Spend`, `Credits`, `Chat`, etc.).
+pub(super) const fn metric_window_label(metric: &Metric, roomy: bool) -> &'static str {
+    match metric.reading {
+        MetricReading::Spend { .. } => "Spend",
+        MetricReading::Credits { .. } => "Credits",
+        MetricReading::Allowance { .. } => {
+            if roomy {
+                "Allowance"
+            } else {
+                "Cap"
+            }
+        }
+        MetricReading::Requests {
+            meter: RequestQuota::CopilotChat,
+            ..
+        } => "Chat",
+        MetricReading::Requests {
+            meter: RequestQuota::CopilotPremium,
+            ..
+        } => {
+            if roomy {
+                "Premium"
+            } else {
+                "Prem."
+            }
+        }
+        MetricReading::Requests {
+            meter: RequestQuota::OpenRouterFree,
+            ..
+        } => {
+            if roomy {
+                "Requests"
+            } else {
+                "Req."
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toly_core::RemainingPercent;
+
+    #[test]
+    fn quota_reading_text_describes_all_states() {
+        let now = Utc::now();
+        let default_bucket = ModelBucket::default_bucket();
+        let unknown = QuotaReading::from_status(None, &default_bucket, now);
+        assert_eq!(unknown.text(), "unknown");
+
+        let mut failed_status = AccountStatus::empty("test-acc".parse().expect("id"));
+        failed_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
+        let failed = QuotaReading::from_status(Some(&failed_status), &default_bucket, now);
+        assert_eq!(failed.text(), "unknown, probe failed");
+
+        let mut reset_status = AccountStatus::empty("test-acc".parse().expect("id"));
+        reset_status.windows.push(QuotaWindow {
+            window_name: "5h".to_owned(),
+            bucket: default_bucket.clone(),
+            remaining: RemainingPercent::rounded_up(10.0),
+            resets_at: Some(now - TimeDelta::minutes(5)),
+            remaining_hundredths: None,
+        });
+        let reset = QuotaReading::from_status(Some(&reset_status), &default_bucket, now);
+        assert_eq!(reset.text(), "reset expected (unverified)");
+
+        let mut measured_status = AccountStatus::empty("test-acc".parse().expect("id"));
+        measured_status.last_probed_at = Some(now);
+        measured_status.windows.push(QuotaWindow {
+            window_name: "5h".to_owned(),
+            bucket: default_bucket.clone(),
+            remaining: RemainingPercent::rounded_up(62.0),
+            resets_at: Some(now + TimeDelta::hours(2)),
+            remaining_hundredths: None,
+        });
+        let measured = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
+        assert_eq!(measured.text(), "62% left");
+
+        measured_status.last_probed_at = Some(now - TimeDelta::minutes(18));
+        let stale = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
+        assert_eq!(stale.text(), "~62% left, checked 18m ago");
+
+        measured_status.last_probe_error = Some(toly_core::ProbeFailure::other("timeout"));
+        let failed_cached = QuotaReading::from_status(Some(&measured_status), &default_bucket, now);
+        assert_eq!(failed_cached.text(), "62% left (stale), probe failed");
+    }
+
+    #[test]
+    fn health_labels_cover_all_states() {
+        assert_eq!(health_label(AccountHealth::Ready), "Ready");
+        assert_eq!(health_label(AccountHealth::Partial), "Partial");
+        assert_eq!(health_label(AccountHealth::Unknown), "Unknown");
+        assert_eq!(
+            health_label(AccountHealth::Cooling(Some(TimeDelta::minutes(90)))),
+            "Cooldown (1h30m)"
+        );
+        assert_eq!(health_label(AccountHealth::Exhausted), "Exhausted");
+        assert_eq!(health_label(AccountHealth::AuthRequired), "Login required");
+        assert_eq!(health_label(AccountHealth::ProbeError), "Error");
+        assert_eq!(health_label(AccountHealth::Disabled), "Disabled");
+    }
 
     #[test]
     fn all_buckets_left_shows_all_families_even_when_one_is_zero() {
@@ -382,7 +699,7 @@ mod tests {
         let summary = all_buckets_left(&status, now).expect("summary");
         assert_eq!(
             summary,
-            "gemini week ░░░░░ 0% left | claude 5h █░░░░ 30% left | claude week ███░░ 65% left"
+            "gemini week ───── 0% left | claude 5h ━╸─── 30% left | claude week ━━━── 65% left"
         );
     }
 }

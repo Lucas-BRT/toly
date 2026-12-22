@@ -1,5 +1,8 @@
 use super::*;
-use crate::tui::testing::{VIEWPORTS, assert_frame_invariants, rows_drawn, with_single_spaces};
+use crate::tui::snapshots::assert_snapshot;
+use crate::tui::testing::{
+    RenderedFrame, VIEWPORTS, Viewport, rows_drawn, rows_drawn_at, with_single_spaces,
+};
 use crate::tui::theme::Theme;
 
 fn finding(level: CheckLevel, subject: &str, message: &str) -> CheckItem {
@@ -33,6 +36,17 @@ fn screen(state: &DoctorState) -> String {
     }))
 }
 
+fn wide_screen(state: &DoctorState) -> String {
+    let theme = Theme::default();
+    with_single_spaces(&rows_drawn_at(120, 40, |frame| {
+        DoctorFrame {
+            state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    }))
+}
+
 #[test]
 fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
     let long = format!("a finding that {}ends here", "goes on and ".repeat(8));
@@ -44,18 +58,35 @@ fn problems_come_first_and_the_selected_one_is_shown_in_full_with_its_advice() {
         broken,
     ]);
 
-    let shown = screen(&state);
+    let shown = wide_screen(&state);
 
-    assert!(shown.contains("1 error, 1 warning, 1 ok"), "{shown}");
+    assert!(shown.contains("› ✓ 1 checks passed"), "{shown}");
+    assert!(
+        !shown.lines().any(|line| line.trim() == "Doctor"),
+        "{shown}"
+    );
     let at = |text: &str| {
         shown
             .find(text)
             .unwrap_or_else(|| panic!("no `{text}`:\n{shown}"))
     };
-    assert!(at("> error work") < at("warn profiles"));
-    assert!(at("warn profiles") < at("ok work"));
+    assert!(at("▸ error work") < at("warn profiles"));
+    assert!(
+        !shown.contains("ok work"),
+        "passed checks should be collapsed:\n{shown}"
+    );
+    assert!(shown.contains("Checked"), "{shown}");
     assert!(shown.contains("ends here"), "{shown}");
     assert!(shown.contains("Do this about it."), "{shown}");
+
+    let mut compact_state = state;
+    press(&mut compact_state, KeyCode::Enter);
+    let compact_detail = screen(&compact_state);
+    assert!(compact_detail.contains("ends here"), "{compact_detail}");
+    assert!(
+        compact_detail.contains("Do this about it."),
+        "{compact_detail}"
+    );
 }
 
 #[test]
@@ -67,18 +98,62 @@ fn the_list_follows_the_selection_without_wrapping_and_can_check_again() {
     );
     press(&mut state, KeyCode::Up);
     assert_eq!(state.line, 0);
+    press(&mut state, KeyCode::Enter);
     press(&mut state, KeyCode::End);
     press(&mut state, KeyCode::Down);
 
     let shown = screen(&state);
 
-    assert!(shown.contains("> ok account-29"), "{shown}");
+    assert!(shown.contains("▸ ok account-29"), "{shown}");
     assert!(!shown.contains("account-00"), "{shown}");
     assert_eq!(press(&mut state, KeyCode::Char('r')), DoctorEffect::Check);
     let refreshed = screen(&state);
     assert!(refreshed.contains("refreshing..."), "{refreshed}");
-    assert!(refreshed.contains("> ok account-29"), "{refreshed}");
+    assert!(refreshed.contains("▸ ok account-29"), "{refreshed}");
     assert_eq!(press(&mut state, KeyCode::Esc), DoctorEffect::Back);
+}
+
+#[test]
+fn passed_checks_collapse_and_expand_as_one_enter_row() {
+    let state = checked(vec![
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    let collapsed = screen(&state);
+    assert!(collapsed.contains("› ✓ 2 checks passed"), "{collapsed}");
+    assert!(!collapsed.contains("permissions"), "{collapsed}");
+
+    let mut state = state;
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    let expanded = screen(&state);
+    assert!(expanded.contains("▾ ✓ 2 checks passed"), "{expanded}");
+    assert!(expanded.contains("permissions"), "{expanded}");
+}
+
+#[test]
+fn doctor_matches_prototype_at_each_tier() {
+    let state = checked(vec![
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    for (viewport, name) in [
+        (Viewport::COMPACT, "doctor-80x24"),
+        (Viewport::LAPTOP, "doctor-120x40"),
+        (Viewport::FULL_SCREEN, "doctor-200x55"),
+    ] {
+        let theme = Theme::default();
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        assert_snapshot(name, &frame.text());
+    }
 }
 
 #[test]
@@ -94,7 +169,7 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     let second = finding(CheckLevel::Ok, "binary", "ok");
     let mut state = checked(vec![first, second]);
 
-    let initial = screen(&state);
+    let initial = wide_screen(&state);
     assert!(initial.contains("detail-line-00"), "{initial}");
     assert!(!initial.contains("FINAL-ADVICE-TOKEN"), "{initial}");
     assert!(initial.contains("detail 1-"), "{initial}");
@@ -103,7 +178,7 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     for _ in 0..20 {
         press(&mut state, KeyCode::PageDown);
     }
-    let bottom = screen(&state);
+    let bottom = wide_screen(&state);
     assert!(bottom.contains("FINAL-ADVICE-TOKEN"), "{bottom}");
     let max_scroll = state.detail_max_scroll.get().expect("measured max scroll");
     assert!(max_scroll > 0);
@@ -115,12 +190,12 @@ fn long_finding_detail_scrolls_smoothly_without_sticking_and_resets_on_selection
     // Tab switches focus to detail pane so j/k and Home/End control detail scroll directly.
     press(&mut state, KeyCode::Tab);
     assert_eq!(state.focus, DoctorFocus::Detail);
-    assert!(screen(&state).contains("detail [focused]"));
+    assert!(wide_screen(&state).contains("detail [focused]"));
     press(&mut state, KeyCode::Home);
     assert_eq!(state.detail_scroll.get(), 0);
-    assert!(screen(&state).contains("detail-line-00"));
+    assert!(wide_screen(&state).contains("detail-line-00"));
     press(&mut state, KeyCode::End);
-    assert!(screen(&state).contains("FINAL-ADVICE-TOKEN"));
+    assert!(wide_screen(&state).contains("FINAL-ADVICE-TOKEN"));
 
     // Tab back to list and move to next finding resets detail scroll.
     press(&mut state, KeyCode::Tab);
@@ -178,13 +253,15 @@ proptest::proptest! {
             if effect == DoctorEffect::Back {
                 continue;
             }
-            let _ = assert_frame_invariants(width, height, &["Doctor"], |frame| {
+            let frame = RenderedFrame::draw_at(width, height, |frame| {
                 DoctorFrame {
                     state: &state,
                     theme: &theme,
                 }
                 .render(frame, frame.area());
             });
+            frame.assert_bounds();
+            frame.assert_footer_at(height - 1, &["r Recheck"]);
             if let Some(max) = state.detail_max_scroll.get() {
                 assert!(state.detail_scroll.get() <= max);
             }
@@ -193,16 +270,213 @@ proptest::proptest! {
         // Scrolling to End on any finding must always reveal the advice marker at every standard viewport.
         state.help = false;
         state.focus = DoctorFocus::Detail;
-        press(&mut state, KeyCode::End);
         for &(vw, vh) in &VIEWPORTS {
-            let text = assert_frame_invariants(vw, vh, &["Doctor", "TAIL-ADVICE-MARKER"], |frame| {
+            press(&mut state, KeyCode::End);
+            let frame = RenderedFrame::draw_at(vw, vh, |frame| {
                 DoctorFrame {
                     state: &state,
                     theme: &theme,
                 }
                 .render(frame, frame.area());
             });
-            assert!(text.contains("TAIL-ADVICE-MARKER"));
+            frame.assert_bounds();
+            let text = frame.single_spaced_text();
+            assert!(text.contains("TAIL-ADVICE-MARKER"), "{text}");
         }
+    }
+}
+
+#[test]
+fn doctor_table_of_sizes_invariants() {
+    use crate::tui::testing::SELECTION_MARKER;
+
+    let mut warn = finding(CheckLevel::Warn, "mcp", "settings differ across profiles");
+    warn.advice = Some("Sync MCP settings with toly doctor --fix.");
+    let state = checked(vec![
+        warn,
+        finding(CheckLevel::Ok, "permissions", "profile is accessible"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    let theme = Theme::default();
+
+    for (w, h) in [
+        (80u16, 24u16),
+        (100, 30),
+        (120, 40),
+        (140, 45),
+        (200, 55),
+        (235, 55),
+        (300, 60),
+    ] {
+        let frame = RenderedFrame::draw(Viewport::new(w, h), |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_unique_marker(SELECTION_MARKER);
+        frame.assert_footer_at(h - 1, &["Enter Read finding", "r Recheck"]);
+        let text = frame.text();
+        assert!(
+            !text.contains('╭'),
+            "unexpected outer border at {w}x{h}:\n{text}"
+        );
+        assert!(
+            !text.contains("[6 Doctor]"),
+            "unexpected tab bar at {w}x{h}:\n{text}"
+        );
+        if w >= 100 {
+            assert!(
+                text.contains("Checked"),
+                "expected side-by-side detail at {w}x{h}:\n{text}"
+            );
+        } else {
+            assert!(
+                !text.contains("Checked"),
+                "expected list-only view before Enter at {w}x{h}:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn errors_sort_before_warnings() {
+    let mut err_item = finding(
+        CheckLevel::Error,
+        "config",
+        "config.toml could not be parsed",
+    );
+    err_item.advice = Some("Fix syntax in config.toml.");
+    let mut warn_item = finding(CheckLevel::Warn, "mcp", "settings differ across profiles");
+    warn_item.advice = Some("Sync MCP settings.");
+    let state = checked(vec![
+        finding(CheckLevel::Ok, "binary", "binary found"),
+        warn_item,
+        finding(CheckLevel::Ok, "permissions", "owner-only"),
+        err_item,
+    ]);
+
+    let frame = RenderedFrame::draw(Viewport::LAPTOP, |frame| {
+        DoctorFrame {
+            state: &state,
+            theme: &Theme::default(),
+        }
+        .render(frame, frame.area());
+    });
+    frame.assert_bounds();
+    let text = frame.text();
+    let err_pos = text.find("▸ error config").expect("error row");
+    let warn_pos = text.find("warn  mcp").expect("warn row");
+    let ok_pos = text.find("› ✓ 2 checks passed").expect("passed summary");
+    assert!(
+        err_pos < warn_pos,
+        "errors must sort before warnings:\n{text}"
+    );
+    assert!(
+        warn_pos < ok_pos,
+        "warnings must precede passed summary:\n{text}"
+    );
+    assert_snapshot("doctor-findings", &text);
+}
+
+#[test]
+fn cold_check_never_claims_healthy() {
+    let mut state = DoctorState::default();
+    state.open();
+    let theme = Theme::default();
+
+    for viewport in [Viewport::COMPACT, Viewport::LAPTOP, Viewport::FULL_SCREEN] {
+        let frame = RenderedFrame::draw(viewport, |frame| {
+            DoctorFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        frame.assert_bounds();
+        frame.assert_footer_at(
+            viewport.rows - 1,
+            &["r Recheck", "Esc Back", "/ Menu", "? Help"],
+        );
+        let text = frame.text();
+        assert!(
+            text.contains("Checking..."),
+            "missing Checking at {viewport}:\n{text}"
+        );
+        assert!(
+            !text.contains("No problems found")
+                && !text.contains("checks passed")
+                && !text.contains("healthy"),
+            "cold check must not claim healthy at {viewport}:\n{text}"
+        );
+        if viewport == Viewport::LAPTOP {
+            assert_snapshot("doctor-checking", &text);
+        }
+    }
+}
+
+#[test]
+fn recheck_preserves_finding_and_age() {
+    let mut state = checked(vec![
+        finding(CheckLevel::Error, "config", "broken config"),
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.line, 1);
+
+    assert_eq!(press(&mut state, KeyCode::Char('r')), DoctorEffect::Check);
+    assert!(state.refreshing);
+    assert_eq!(state.line, 1);
+
+    let during = wide_screen(&state);
+    assert!(during.contains("▸ warn mcp"), "{during}");
+    assert!(during.contains("Checked refreshing..."), "{during}");
+
+    // Refreshed result keeps selection on the same finding and updates age.
+    state.show(vec![
+        finding(CheckLevel::Error, "config", "broken config"),
+        finding(CheckLevel::Warn, "mcp", "settings differ"),
+        finding(CheckLevel::Ok, "binary", "binary found"),
+    ]);
+    assert!(!state.refreshing);
+    assert_eq!(state.line, 1);
+    let after = wide_screen(&state);
+    assert!(after.contains("▸ warn mcp"), "{after}");
+    assert!(after.contains("Checked updated"), "{after}");
+}
+
+#[test]
+fn long_advice_wraps_at_minimum() {
+    let mut item = finding(
+        CheckLevel::Warn,
+        "permissions",
+        "credential file has group or world permissions",
+    );
+    item.advice = Some(
+        "Run chmod 600 on ~/.local/share/toly/profiles/claude/work/.credentials.json and verify no shared group owns the parent profile directory.",
+    );
+    let mut state = checked(vec![item]);
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.focus, DoctorFocus::Detail);
+
+    let frame = RenderedFrame::draw(Viewport::COMPACT, |frame| {
+        DoctorFrame {
+            state: &state,
+            theme: &Theme::default(),
+        }
+        .render(frame, frame.area());
+    });
+    frame.assert_bounds();
+    let joined = frame.single_spaced_text().replace('\n', " ");
+    for needle in [
+        "Run chmod 600",
+        ".credentials.json",
+        "verify no shared group",
+        "parent profile directory.",
+    ] {
+        assert!(joined.contains(needle), "missing `{needle}`:\n{joined}");
     }
 }

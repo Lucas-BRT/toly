@@ -1,0 +1,40 @@
+
+
+  ×  claude did not start                         Quota windows  ─────────────────────────────────────────────────────
+
+  claude    Error   42m 10s                       No quota reading yet.
+
+  spawn failed: claude binary not found
+
+
+  ▸ Back to Launch
+
+    Run again
+    View accounts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Back to Launch  Esc Back  / Menu  ? Help                                                ~/Projects/toly (main)

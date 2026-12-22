@@ -1,0 +1,40 @@
+
+  Last 7 days    By account    All accounts    Updated 2m ago             claude-work
+  Tokens 212.0k (+657%)            Cache hit 80% (+3 pp)                  Token breakdown
+  Spend (estimate) $0.28 (+304%)   Sessions 4 (+3)                        Read         100.0k    New      16.0k
+                                                                          Write          8.0k    Out       8.0k
+  Daily tokens
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                             █████████    Sessions          2    Turns       14
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                             █████████    Compactions       0    Peak     60.0k
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁          ▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅█████████    Latest context  60.0k/200.0k (30%)
+  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▂▂▂▂▂▂▂▂▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅█████████    Average TTFT    920ms
+                                                                          Quota           45% left
+    Account                        Tokens     Est. spend     Cache hit
+  ▸ claude-work                    132.0k          $0.14           81%    Recent sessions
+    codex-home                      80.0k          $0.14           79%    claude-sonnet-5-5  8t  80%  60.0k/200.0k
+                                                                          claude-sonnet-5-5  6t  82%  unknown
+
+                                                                          Daily spend (USD)
+                                                                          2026-01-13  $0.05 (est.)
+                                                                          2026-01-15  $0.09 (est.)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Details  f Period/group  r Refresh  Esc Back  / Menu  ? Help                            ~/Projects/toly (main)

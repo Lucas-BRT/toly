@@ -1515,3 +1515,238 @@ fn rename_refuses_while_session_is_active_but_label_edit_still_works() {
     assert!(!old_profile.exists());
     assert!(new_profile.is_dir());
 }
+
+#[cfg(unix)]
+fn run_pty_cmd(
+    env: &TestEnv,
+    args: &[&str],
+    cols: u16,
+    rows: u16,
+    extra_path: Option<&str>,
+) -> Option<(i32, String)> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let pair = match native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }) {
+        Ok(pair) => pair,
+        Err(err) if err.to_string().contains("Permission denied") => return None,
+        Err(err) => panic!("openpty failed: {err}"),
+    };
+
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_toly"));
+    for arg in args {
+        cmd.arg(arg);
+    }
+    cmd.cwd(env.dir.path());
+    cmd.env("PATH", extra_path.unwrap_or("/usr/bin:/bin"));
+    cmd.env("HOME", env.dir.path().join("home"));
+    cmd.env("XDG_CONFIG_HOME", env.dir.path().join("config"));
+    cmd.env("XDG_STATE_HOME", env.dir.path().join("state"));
+    cmd.env("XDG_DATA_HOME", env.dir.path().join("data"));
+    cmd.env("TOLY_NO_UPDATE_CHECK", "1");
+    cmd.env("NO_COLOR", "1");
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("LANG", "C.UTF-8");
+    for var in [
+        "TOLY_HOST_HOME",
+        "TOLY_HOST_CONFIG_FILE",
+        "TOLY_HOST_STATE_FILE",
+        "TOLY_HOST_TELEMETRY_FILE",
+        "TOLY_HOST_PROFILES_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let mut child = pair.slave.spawn_command(cmd).expect("spawn toly");
+    drop(pair.slave);
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let status = child.wait().expect("wait toly");
+    let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+    let code = i32::try_from(status.exit_code()).unwrap_or(1);
+    Some((code, text))
+}
+
+#[cfg(unix)]
+#[test]
+fn tty_ls_fits_80_without_losing_fields() {
+    let env = TestEnv::new();
+    env.run_ok(&[
+        "add",
+        "claude",
+        "claude-work",
+        "--no-login",
+        "--priority",
+        "15",
+        "--label",
+        "Personal Workspace Pro Account",
+    ]);
+    env.run_ok(&["add", "codex", "codex-unprobed", "--no-login"]);
+    let state = serde_json::json!({
+        "statuses": [{
+            "account_id": "claude-work",
+            "last_probed_at": "2026-12-01T10:00:00Z",
+            "windows": [
+                {
+                    "window_name": "five_hour",
+                    "bucket": "default",
+                    "remaining": 72,
+                    "resets_at": "2099-01-01T15:00:00Z"
+                },
+                {
+                    "window_name": "weekly",
+                    "bucket": "opus",
+                    "remaining": 45,
+                    "resets_at": "2099-01-07T00:00:00Z"
+                }
+            ]
+        }]
+    });
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    fs::write(state_dir.join("state.json"), state.to_string()).expect("write state");
+
+    let Some((code, out_80)) = run_pty_cmd(&env, &["ls"], 80, 24, None) else {
+        return;
+    };
+    assert_eq!(code, 0, "{out_80}");
+    assert!(
+        !out_80.contains('\x1b'),
+        "NO_COLOR emitted escape:\n{out_80}"
+    );
+    let lines: Vec<&str> = out_80.lines().collect();
+    assert!(
+        lines.first().is_some_and(|hdr| {
+            hdr.contains("ACCOUNT")
+                && hdr.contains("AGENT")
+                && hdr.contains("STATE")
+                && hdr.contains("QUOTA LEFT")
+                && hdr.contains("LAST CHECK")
+        }),
+        "expected 80-col TTY header:\n{out_80}"
+    );
+    for line in &lines {
+        assert!(
+            line.chars().count() <= 80,
+            "line exceeded 80 chars ({}): {line}",
+            line.chars().count()
+        );
+    }
+    for required in [
+        "claude-work",
+        "Personal Workspace Pro Account",
+        "priority 15",
+        "sessions 0",
+        "72%",
+        "45%",
+        "2099-01-07 00:00",
+        "codex-unprobed",
+        "unknown",
+    ] {
+        assert!(out_80.contains(required), "missing `{required}`:\n{out_80}");
+    }
+    assert!(
+        !out_80.contains("codex-unprobed")
+            || !out_80
+                .lines()
+                .any(|l| l.contains("codex-unprobed") && l.contains("0%")),
+        "unknown must never look like zero:\n{out_80}"
+    );
+
+    let (code_120, out_120) = run_pty_cmd(&env, &["ls"], 120, 40, None).expect("pty 120");
+    assert_eq!(code_120, 0);
+    assert!(out_120.contains("claude-work") && out_120.contains("Personal Workspace Pro Account"));
+    let (code_200, out_200) = run_pty_cmd(&env, &["ls"], 200, 55, None).expect("pty 200");
+    assert_eq!(code_200, 0);
+    assert!(out_200.contains("claude-work") && out_200.contains("Personal Workspace Pro Account"));
+}
+
+#[test]
+fn redirected_text_and_json_stay_compatible() {
+    let env = TestEnv::new();
+    env.run_ok(&[
+        "add",
+        "agy",
+        "agy-student",
+        "--no-login",
+        "--priority",
+        "10",
+        "--label",
+        "Student",
+    ]);
+
+    let piped = env.run_ok(&["ls"]);
+    let expected_header = format!(
+        "{:<18} {:<10} {:<4} {:<18} {:<13} {:<28} {:<20} {:<8} LABEL",
+        "ACCOUNT", "PROVIDER", "PRI", "STATE", "LOGIN", "QUOTA", "LAST PROBE (UTC)", "SESSIONS"
+    );
+    assert!(
+        piped.lines().next() == Some(expected_header.as_str()),
+        "redirected header drifted:\n{piped}"
+    );
+    assert!(
+        piped.contains("agy-student        agy        10   READY              unverified    unknown                      never                0        Student"),
+        "redirected row drifted:\n{piped}"
+    );
+
+    let json = env.run_ok(&["ls", "--json"]);
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(parsed["accounts"][0]["id"], "agy-student");
+    assert!(parsed["quota"].is_array());
+}
+
+#[cfg(unix)]
+#[test]
+fn filtered_empty_and_auth_have_specific_hints() {
+    let env = TestEnv::new();
+    let Some((_, empty_80)) = run_pty_cmd(&env, &["ls"], 80, 24, None) else {
+        return;
+    };
+    assert!(
+        empty_80.contains("import --dry-run") && empty_80.contains("add"),
+        "unfiltered empty TTY must suggest import --dry-run and add:\n{empty_80}"
+    );
+
+    env.run_ok(&["add", "agy", "work", "--no-login"]);
+    let (_, filtered_80) = run_pty_cmd(&env, &["ls", "codex"], 80, 24, None).expect("pty filtered");
+    assert!(
+        filtered_80.contains("codex")
+            && filtered_80.contains("import --dry-run")
+            && filtered_80.contains("add codex"),
+        "filtered empty TTY missing specific codex hints:\n{filtered_80}"
+    );
+
+    env.run_ok(&["add", "claude", "claude-auth", "--no-login"]);
+    let state = serde_json::json!({
+        "statuses": [{
+            "account_id": "claude-auth",
+            "last_probed_at": "2026-12-01T10:00:00Z",
+            "last_probe_error": { "kind": "authentication", "message": "session expired" }
+        }]
+    });
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    fs::write(state_dir.join("state.json"), state.to_string()).expect("write state");
+
+    for (w, h) in [(80, 24), (120, 40), (200, 55)] {
+        let (code, auth_out) = run_pty_cmd(&env, &["ls"], w, h, None).expect("pty auth");
+        assert_eq!(code, 0);
+        assert!(
+            auth_out.contains("AUTH") && auth_out.contains("toly login claude-auth"),
+            "auth hint missing at {w}x{h}:\n{auth_out}"
+        );
+    }
+}
