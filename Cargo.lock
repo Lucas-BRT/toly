@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "toly"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2979,7 +2979,7 @@ dependencies = [
 
 [[package]]
 name = "toly-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "proptest",
@@ -2991,11 +2991,11 @@ dependencies = [
 
 [[package]]
 name = "toly-macros"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "toly-mascot"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ratatui",
  "thiserror 2.0.21",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "toly-mascot-preview"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "toly-providers"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "rustix",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "toly-server"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "toly-store"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "proptest",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "toly-usage"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",

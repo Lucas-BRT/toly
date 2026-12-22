@@ -1,5 +1,5 @@
 
-    toly v0.7.0: v9.2.0 available                 Scope  ─────────────────────────────────────────────────────────────
+    toly vX.Y.Z: v9.2.0 available                 Scope  ─────────────────────────────────────────────────────────────
     [ Install v9.2.0 ]
                                                   Release channel and installed provider CLIs.
     Check for updates    ● on

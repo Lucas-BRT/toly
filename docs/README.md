@@ -16,7 +16,7 @@ Pick the page that matches what you need.
 
 ## Versions
 
-These pages describe release **0.7.0**, the first under the name Toly. Releases up
+These pages describe release **0.8.0**. Releases up
 to **0.6.1** were called **tayassu**; where it matters when moving over, the pages
 say how 0.6.1 behaved. Coming from tayassu? See
 [migrating](getting-started.md#coming-from-tayassu).
