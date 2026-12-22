@@ -995,6 +995,11 @@ impl RenderedFrame {
 /// modifying `snapshots.rs`.
 #[track_caller]
 pub(in crate::tui) fn assert_local_snapshot(name: &str, actual: &str) {
+    // A fixed marker, so that a version bump does not change a golden.
+    let actual = actual.replace(
+        concat!("toly v", env!("CARGO_PKG_VERSION"), ":"),
+        "toly vX.Y.Z:",
+    );
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src/tui/snapshots")
         .join(format!("{name}.txt"));
@@ -1002,7 +1007,7 @@ pub(in crate::tui) fn assert_local_snapshot(name: &str, actual: &str) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("create snapshot directory");
         }
-        std::fs::write(&path, actual).expect("write snapshot");
+        std::fs::write(&path, &actual).expect("write snapshot");
     }
     let expected = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("read snapshot {}: {err}", path.display()));
