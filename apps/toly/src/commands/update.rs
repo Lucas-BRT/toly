@@ -2,26 +2,57 @@ use crate::app::{App, Execute};
 use crate::integrations::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
 use crate::integrations::systemd::{Systemctl, SystemdUnits};
 use crate::release::registry::{
-    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseSource, archive_name,
-    asset_checksum_name, current_target, current_version, extract_binary, is_cargo_install,
-    replace_binary_atomically, verify_sha256,
+    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseAsset, ReleaseSource,
+    archive_name, asset_checksum_name, commits_match, current_build_commit, current_channel,
+    current_target, current_version, extract_binary, is_cargo_install, replace_binary_atomically,
+    verify_sha256,
 };
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use std::env;
 use std::io::Write;
 use std::path::Path;
+use toly_store::UpdateChannel;
+
+/// Optional release archive mirror. GitHub still supplies release metadata and checksums.
+const MIRROR_URL_ENV: &str = "TOLY_MIRROR_URL";
+
+/// CLI value selector for `toly update --channel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ChannelArg {
+    /// Tagged stable releases from `main`.
+    Stable,
+    /// Rolling preview builds from `develop`.
+    #[value(alias = "dev")]
+    Preview,
+}
+
+impl From<ChannelArg> for UpdateChannel {
+    fn from(value: ChannelArg) -> Self {
+        match value {
+            ChannelArg::Stable => Self::Stable,
+            ChannelArg::Preview => Self::Preview,
+        }
+    }
+}
 
 /// Update toly itself to the latest release (with mandatory SHA-256 verification).
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Update {
     /// Check if a newer release is available without downloading or replacing the binary.
     #[arg(long)]
     check: bool,
-    /// Install a specific release tag (e.g. `v0.2.0`).
+    /// Install a specific release tag (e.g. `v0.2.0` or `preview`).
     #[arg(long)]
     version: Option<String>,
-    /// Include pre-release versions when resolving the latest release.
+    /// Release channel to pull from (`stable` or `preview`; defaults to `config.toml`).
+    #[arg(long, value_enum)]
+    channel: Option<ChannelArg>,
+    /// Shorthand for `--channel preview` (rolling builds from `develop`).
+    #[arg(long, alias = "dev")]
+    preview: bool,
+    /// Include `SemVer` pre-release versions when resolving the latest release.
     #[arg(long)]
     pre: bool,
     /// Print what would be updated without modifying the binary.
@@ -47,23 +78,30 @@ impl Update {
         out: &mut dyn Write,
     ) -> Result<()> {
         let current = current_version()?;
-        let release = self.resolve_release(source)?;
+        let channel = self.effective_channel(app);
+        let release = self.resolve_release(source, channel)?;
+        let label = release.display_label();
+        let up_to_date = Self::is_already_up_to_date(&release, &current);
 
         if self.check {
-            if *release.tag.version() > current {
+            if up_to_date {
+                writeln!(out, "toly {} is up to date.", env!("TOLY_DISPLAY_VERSION"))?;
+            } else {
                 writeln!(
                     out,
-                    "Update available: {} (current: v{current})",
-                    release.tag
+                    "Update available: {label} (current: {})",
+                    env!("TOLY_DISPLAY_VERSION")
                 )?;
-            } else {
-                writeln!(out, "toly v{current} is up to date.")?;
             }
             return Ok(());
         }
 
-        if self.version.is_none() && *release.tag.version() <= current {
-            writeln!(out, "toly v{current} is already up to date.")?;
+        if self.version.is_none() && up_to_date {
+            writeln!(
+                out,
+                "toly {} is already up to date.",
+                env!("TOLY_DISPLAY_VERSION")
+            )?;
             if !self.dry_run {
                 let dir = SystemdTimer::systemd_dir(app)?;
                 for line in SystemdUnits::repair_replaced_binary_in(&dir, exe, systemctl)? {
@@ -75,7 +113,7 @@ impl Update {
 
         if is_cargo_install(exe) && !self.dry_run {
             bail!(
-                "binary at {} looks managed by Cargo; update with `cargo install --locked --git https://github.com/Lucas-BRT/toly`",
+                "binary at {} looks managed by Cargo, so `toly update` leaves it alone; install with `just install` or install.sh (both into ~/.local/bin) and `toly update` works, or update with `cargo install --locked --git https://github.com/Lucas-BRT/toly`",
                 exe.display()
             );
         }
@@ -86,7 +124,7 @@ impl Update {
             .assets
             .iter()
             .find(|a| a.name == asset_name)
-            .with_context(|| format!("release {} has no asset '{asset_name}'", release.tag))?;
+            .with_context(|| format!("release {label} has no asset '{asset_name}'"))?;
         let per_asset_sums = asset_checksum_name(&asset_name);
         let sums_asset = release
             .assets
@@ -94,31 +132,34 @@ impl Update {
             .find(|a| a.name == per_asset_sums || a.name == CHECKSUMS_ASSET_NAME)
             .with_context(|| {
                 format!(
-                    "release {} is missing '{per_asset_sums}' / '{CHECKSUMS_ASSET_NAME}'; refusing unverified update",
-                    release.tag
+                    "release {label} is missing '{per_asset_sums}' / '{CHECKSUMS_ASSET_NAME}'; refusing unverified update"
                 )
             })?;
 
         if self.dry_run {
             writeln!(
                 out,
-                "[dry-run] would update {} from v{current} to {} ({asset_name})",
+                "[dry-run] would update {} from {} to {label} ({asset_name})",
                 exe.display(),
-                release.tag
+                env!("TOLY_DISPLAY_VERSION")
             )?;
             return Ok(());
         }
 
-        writeln!(out, "Downloading {} ({asset_name})...", release.tag)?;
+        writeln!(out, "Downloading {label} ({asset_name})...")?;
         out.flush()?;
         let sums_bytes = source.download(&sums_asset.download_url)?;
         let sums_txt = String::from_utf8(sums_bytes).context("SHA256SUMS is not valid UTF-8")?;
-        let archive_bytes = source.download(&archive_asset.download_url)?;
-        verify_sha256(&archive_bytes, &sums_txt, &asset_name)?;
+        let channel = if release.tag.is_preview() {
+            "preview"
+        } else {
+            "stable"
+        };
+        let archive_bytes = Self::download_archive(source, channel, archive_asset, &sums_txt)?;
         let binary_bytes = extract_binary(&archive_bytes, BIN_NAME)?;
 
         replace_binary_atomically(exe, &binary_bytes)?;
-        writeln!(out, "Updated {} to {}.", exe.display(), release.tag)?;
+        writeln!(out, "Updated {} to {label}.", exe.display())?;
 
         // Refresh shell activation and any existing systemd units.
         if !ShellActivation.planned_removals(app)?.is_empty() {
@@ -136,21 +177,74 @@ impl Update {
         Ok(())
     }
 
+    fn download_archive(
+        source: &dyn ReleaseSource,
+        channel: &str,
+        asset: &ReleaseAsset,
+        sums: &str,
+    ) -> Result<Vec<u8>> {
+        if let Ok(base) = env::var(MIRROR_URL_ENV) {
+            let base = base.trim().trim_end_matches('/');
+            if (base.starts_with("https://") || base.starts_with("http://"))
+                && let Ok(bytes) =
+                    source.download(&format!("{base}/releases/{channel}/{}", asset.name))
+                && verify_sha256(&bytes, sums, &asset.name).is_ok()
+            {
+                return Ok(bytes);
+            }
+        }
+        let bytes = source.download(&asset.download_url)?;
+        verify_sha256(&bytes, sums, &asset.name)?;
+        Ok(bytes)
+    }
+
     /// The update of the dashboard: to the release the user was shown and confirmed.
     pub(crate) fn to(tag: String) -> Self {
         Self {
             check: false,
             version: Some(tag),
+            channel: None,
+            preview: false,
             pre: false,
             dry_run: false,
         }
     }
 
-    fn resolve_release(&self, source: &dyn ReleaseSource) -> Result<Release> {
-        match &self.version {
-            Some(tag) => source.by_tag(tag),
-            None => source.latest(self.pre),
+    fn effective_channel(&self, app: &App) -> UpdateChannel {
+        if self.preview {
+            UpdateChannel::Preview
+        } else if let Some(channel) = self.channel {
+            channel.into()
+        } else {
+            app.config.update_channel
         }
+    }
+
+    fn resolve_release(
+        &self,
+        source: &dyn ReleaseSource,
+        channel: UpdateChannel,
+    ) -> Result<Release> {
+        if let Some(tag) = &self.version {
+            return source.by_tag(tag);
+        }
+        match channel {
+            UpdateChannel::Preview => source.latest_preview(),
+            UpdateChannel::Stable => source.latest(self.pre),
+        }
+    }
+
+    fn is_already_up_to_date(release: &Release, current: &semver::Version) -> bool {
+        if release.tag.is_preview() {
+            return current_channel() == UpdateChannel::Preview
+                && current_build_commit()
+                    .zip(release.commit_sha())
+                    .is_some_and(|(cur, remote)| commits_match(cur, &remote));
+        }
+        if current_channel() == UpdateChannel::Preview {
+            return false;
+        }
+        release.tag.version().is_some_and(|ver| ver <= current)
     }
 }
 
@@ -205,6 +299,8 @@ mod tests {
         let release = Release {
             tag: "v99.0.0".parse().expect("tag"),
             prerelease: false,
+            target_commitish: None,
+            body: None,
             assets: vec![
                 ReleaseAsset {
                     name: asset.clone(),
@@ -241,6 +337,8 @@ mod tests {
         let cmd = Update {
             check: false,
             version: None,
+            channel: None,
+            preview: false,
             pre: false,
             dry_run: false,
         };
@@ -295,6 +393,8 @@ mod tests {
             releases: vec![Release {
                 tag: "v99.0.0".parse().expect("tag"),
                 prerelease: false,
+                target_commitish: None,
+                body: None,
                 assets: vec![
                     ReleaseAsset {
                         name: asset_name.clone(),
@@ -328,6 +428,8 @@ mod tests {
         let cmd = Update {
             check: false,
             version: None,
+            channel: None,
+            preview: false,
             pre: false,
             dry_run: false,
         };
@@ -371,6 +473,8 @@ mod tests {
             let cmd = Update {
                 check: false,
                 version: None,
+                channel: None,
+                preview: false,
                 pre: false,
                 dry_run: false,
             };
@@ -474,5 +578,44 @@ mod tests {
             "{}",
             unreadable.report
         );
+    }
+
+    #[test]
+    fn preview_channel_downloads_rolling_preview_release_and_verifies_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("toly");
+        fs::write(&exe, b"old-binary").expect("write old");
+
+        let base = fake_registry();
+        let preview_release = Release {
+            tag: "preview".parse().expect("preview tag"),
+            prerelease: true,
+            target_commitish: Some("develop".to_owned()),
+            body: Some("commit: deadbeef12345678\n".to_owned()),
+            assets: base.releases[0].assets.clone(),
+        };
+        let registry = FakeReleaseRegistry {
+            releases: vec![base.releases[0].clone(), preview_release],
+            blobs: base.blobs,
+        };
+        let app = App {
+            paths: XdgPaths::under(dir.path()),
+            config: toly_store::AppConfig::default(),
+            state: toly_store::RuntimeState::default(),
+        };
+        let cmd = Update {
+            check: false,
+            version: None,
+            channel: None,
+            preview: true,
+            pre: false,
+            dry_run: false,
+        };
+        let mut out = Vec::new();
+        cmd.run_with(&registry, &exe, &unused_systemctl(), &app, &mut out)
+            .expect("preview update");
+        assert_eq!(fs::read(&exe).expect("read"), NEW_BINARY);
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("preview (deadbee)"), "{text}");
     }
 }

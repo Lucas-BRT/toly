@@ -39,7 +39,7 @@ impl WindowState {
 }
 
 /// Largest difference between two reports of one reset time: sources round it differently.
-const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
+pub(in crate::quota) const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
 
 /// Names providers give the five hour window: `agy`, `codex` in minutes, and `OpenCode`
 /// Go. The `claude` label is matched by its start.
@@ -47,6 +47,9 @@ const FIVE_HOUR_NAMES: [&str; 3] = ["5h", "300m", "rolling"];
 
 /// Names providers give the seven day window.
 const WEEK_NAMES: [&str; 3] = ["weekly", "week", "10080m"];
+
+/// Names providers give the thirty day / monthly window (`codex` in minutes, `OpenCode`).
+const MONTH_NAMES: [&str; 4] = ["monthly", "month", "30d", "43200m"];
 
 /// Start of the `claude` label of its five hour window.
 const CLAUDE_SESSION_PREFIX: &str = "current session";
@@ -59,6 +62,7 @@ const CLAUDE_WEEK_PREFIX: &str = "current week";
 pub enum WindowPeriod {
     FiveHours,
     Week,
+    Month,
 }
 
 impl WindowPeriod {
@@ -68,6 +72,7 @@ impl WindowPeriod {
         match self {
             Self::FiveHours => "5h",
             Self::Week => "week",
+            Self::Month => "month",
         }
     }
 }
@@ -84,6 +89,11 @@ pub struct QuotaWindow {
     pub remaining: Option<RemainingPercent>,
     /// Next reset instant if reported by the provider.
     pub resets_at: Option<DateTime<Utc>>,
+    /// Remaining quota in hundredths of a percent (`0..=10_000`), only when the provider
+    /// reports a fraction (Claude's `utilization_precise`). `remaining` stays the rounded
+    /// value routing uses; telemetry prefers this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_hundredths: Option<u16>,
 }
 
 impl QuotaWindow {
@@ -139,6 +149,13 @@ impl QuotaWindow {
         self.window_name == "unlimited" || self.window_name.ends_with("-unlimited")
     }
 
+    /// Returns `true` when this window is a login/plan marker (`auth`, `auth:<tier>`) rather
+    /// than a measurable quota window.
+    #[must_use]
+    pub fn is_auth_marker(&self) -> bool {
+        self.window_name == "auth" || self.window_name.starts_with("auth:")
+    }
+
     /// The known length of this window, if its name tells it.
     #[must_use]
     pub fn period(&self) -> Option<WindowPeriod> {
@@ -147,6 +164,8 @@ impl QuotaWindow {
             Some(WindowPeriod::FiveHours)
         } else if WEEK_NAMES.contains(&name.as_str()) || name.starts_with(CLAUDE_WEEK_PREFIX) {
             Some(WindowPeriod::Week)
+        } else if MONTH_NAMES.contains(&name.as_str()) {
+            Some(WindowPeriod::Month)
         } else {
             None
         }
@@ -173,6 +192,7 @@ mod window_period_tests {
                 bucket: ModelBucket::default_bucket(),
                 remaining: None,
                 resets_at: None,
+                remaining_hundredths: None,
             }
             .period()
         };
@@ -182,9 +202,27 @@ mod window_period_tests {
         for name in ["weekly", "10080m", "current week (opus only)"] {
             assert_eq!(period(name), Some(WindowPeriod::Week), "{name}");
         }
+        for name in ["monthly", "month", "30d", "43200m"] {
+            assert_eq!(period(name), Some(WindowPeriod::Month), "{name}");
+        }
         // The length of these is not told by the name.
-        for name in ["monthly", "primary", "chat", "auth"] {
+        for name in ["primary", "chat", "auth"] {
             assert_eq!(period(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn auth_markers_are_distinguished_from_quota_windows() {
+        let mk = |name: &str| QuotaWindow {
+            window_name: name.to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+            remaining_hundredths: None,
+        };
+        assert!(mk("auth").is_auth_marker());
+        assert!(mk("auth:pro").is_auth_marker());
+        assert!(!mk("5h").is_auth_marker());
+        assert!(!mk("43200m").is_auth_marker());
     }
 }

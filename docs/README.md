@@ -12,10 +12,11 @@ Pick the page that matches what you need.
 | Fix something that does not work | [Troubleshooting](troubleshooting.md) |
 | Know what is isolated, what is shared and what deletes data | [Safety](safety.md) |
 | Build, test or release toly | [Development](development.md) |
+| See what is planned next | [Roadmap](roadmap.md) |
 
 ## Versions
 
-These pages describe release **0.7.0**, the first under the name Toly. Releases up
+These pages describe release **0.8.0**. Releases up
 to **0.6.1** were called **tayassu**; where it matters when moving over, the pages
 say how 0.6.1 behaved. Coming from tayassu? See
 [migrating](getting-started.md#coming-from-tayassu).

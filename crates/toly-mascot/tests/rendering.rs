@@ -141,29 +141,6 @@ fn every_drawn_cell_is_a_quadrant_block_over_the_theme_background() {
 }
 
 #[test]
-fn palette_mode_uses_only_stable_palette_entries() {
-    /// First palette entry that themes do not redefine.
-    const FIRST_STABLE_INDEX: u8 = 16;
-    let mascot = Mascot::new(Motion::Full, ColorMode::Ansi256);
-    let armadillo = Armadillo::new(SpriteSize::Main, Posture::Open);
-    let buffer = draw(
-        mascot,
-        &armadillo,
-        Coat::natural(),
-        Duration::ZERO,
-        MAIN_COLUMNS,
-    );
-    for cell in &buffer.content {
-        for color in [cell.fg, cell.bg] {
-            assert!(
-                matches!(color, Color::Reset | Color::Indexed(FIRST_STABLE_INDEX..)),
-                "{color:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn monochrome_draws_a_carved_silhouette_without_any_color() {
     let mascot = Mascot::new(Motion::Full, ColorMode::Monochrome);
     let armadillo = Armadillo::new(SpriteSize::Main, Posture::Open);

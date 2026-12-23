@@ -45,6 +45,7 @@ fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
         bucket: "default".parse().expect("bucket"),
         remaining: Some(RemainingPercent::try_from(REMAINING).expect("percent")),
         resets_at: None,
+        remaining_hundredths: None,
     });
     let mut cooling = AccountStatus::empty(accounts[1].id.clone());
     cooling.set_cooldown(CooldownEntry {
@@ -91,6 +92,7 @@ fn render(
                     probed,
                     profile: &profile,
                     status: None,
+                    telemetry: None,
                 }
                 .render(frame, frame.area());
             }
@@ -110,46 +112,6 @@ fn render(
 
 /// A terminal much larger than the minimum.
 const LARGE: (u16, u16) = (160, 45);
-/// Blank columns on each side of a minimum screen centred in [`LARGE`].
-const CENTRE_COLUMNS: usize = 40;
-/// Blank rows above a minimum screen centred in [`LARGE`], give or take the rounding.
-const CENTRE_ROWS: std::ops::RangeInclusive<usize> = 9..=12;
-
-/// Asserts that the `rows` of a screen at the minimum size, inside its side borders, are
-/// drawn unchanged in the middle of a large terminal.
-pub(super) fn assert_centred(
-    rows: std::ops::Range<usize>,
-    render: impl Fn(&mut ratatui::Frame<'_>, &Theme),
-) {
-    let theme = Theme::default();
-    let cells = |(columns, height): (u16, u16)| -> Vec<Vec<String>> {
-        let mut terminal = Terminal::new(TestBackend::new(columns, height)).expect("test terminal");
-        terminal
-            .draw(|frame| {
-                assert!(render_backdrop(frame, &theme));
-                render(frame, &theme);
-            })
-            .expect("draw");
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(usize::from(columns))
-            .map(|row| row.iter().map(|cell| cell.symbol().to_owned()).collect())
-            .collect()
-    };
-    let (small, large) = (cells(MINIMUM), cells(LARGE));
-    let inside = 1..usize::from(MINIMUM.0) - 1;
-    let found = CENTRE_ROWS.into_iter().any(|top| {
-        rows.clone().all(|row| {
-            let at = row + top;
-            let columns = inside.start + CENTRE_COLUMNS..inside.end + CENTRE_COLUMNS;
-            large[at][columns] == small[row][inside.clone()]
-        })
-    });
-    let drawn: Vec<String> = large.iter().map(|row| row.concat()).collect();
-    assert!(found, "not centred:\n{}", drawn.join("\n"));
-}
 
 pub(super) fn assert_snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -189,28 +151,40 @@ fn the_detail_of_an_account() {
 }
 
 #[test]
-fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
+fn the_progress_of_a_probe_uses_the_width_of_a_large_terminal() {
     let now: DateTime<Utc> = NOW.parse().expect("instant");
     let (accounts, statuses) = fixture(now);
     let done = HashSet::from([accounts[0].id.clone()]);
     let mut state = AccountsState::default();
     state.show_progress();
-    let profile = |_: &AccountConfig| String::new();
-    assert_centred(1..19, |frame, theme| {
-        AccountsFrame {
-            state: &state,
-            data: AccountsData {
-                accounts: &accounts,
-                statuses: &statuses,
-                now,
-            },
-            theme,
-            probed: Some(&done),
-            profile: &profile,
-            status: None,
-        }
-        .render(frame, frame.area());
-    });
+    let rendered = render(
+        &state,
+        AccountsData {
+            accounts: &accounts,
+            statuses: &statuses,
+            now,
+        },
+        Some(&done),
+        LARGE,
+    );
+    let rows: Vec<&str> = rendered.lines().collect();
+    let first_content_row = rows
+        .iter()
+        .find(|row| !row.trim().is_empty())
+        .expect("content row");
+    // The responsive shell uses the whole 160-column width behind a 2-cell inset.
+    assert!(
+        first_content_row.contains("Account"),
+        "probe content not at the shell inset at 160x45:\n{rendered}"
+    );
+    assert!(rendered.contains("Back to Accounts"), "{rendered}");
+}
+
+#[test]
+fn the_filters_sheet_at_the_minimum_size() {
+    let mut state = AccountsState::default();
+    assert_eq!(press(&mut state, KeyCode::Char('f')), AccountsEffect::None);
+    assert_snapshot("account-filters", &screen(&state, MINIMUM));
 }
 
 #[test]

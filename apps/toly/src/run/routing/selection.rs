@@ -1,15 +1,14 @@
 //! Which accounts a run may use, and which comes next.
 
 use crate::app::App;
-use crate::probing::probe_accounts;
 use crate::run::builtin_chains::BuiltinChain;
 use crate::run::decision::{Selection, SkipCause, SkippedAccount};
 use crate::run::routing::request::RunRequest;
-use crate::run::spawn::AgentExit;
 use anyhow::Context;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use toly_core::{
     AccountConfig, AccountId, AccountRouter, ChainName, FallbackTarget, SelectionPolicy,
 };
@@ -28,87 +27,24 @@ impl App {
             .unwrap_or(self.config.default_policy)
     }
 
-    /// Chooses the account for one launch attempt, leaving out those that already failed.
+    /// Chooses the account for a launch.
     ///
     /// With `--require-quota` the choice only sees quota fetched by this call.
-    pub(in crate::run::routing) fn select_for_attempt(
+    pub(in crate::run::routing) fn select_account(
         &mut self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
         router: AccountRouter,
-        failed_accounts: &[(AccountId, AgentExit)],
     ) -> Result<Selection> {
         if req.require_quota {
-            // The previous agent may have run for hours: probing an account removed
-            // meanwhile would recreate its profile.
-            self.config.accounts = AppConfig::load(&self.paths.config_file)
-                .with_context(|| format!("failed to load {}", self.paths.config_file.display()))?
-                .accounts;
+            let query = self.prepare_measured_query(req, project_cfg, cwd)?;
+            let readings = query.measure(&mut self.state)?;
+            let cancel = AtomicBool::new(false);
+            return self.select_from_measured(&query, &readings, router, &cancel);
         }
-        let candidates: Vec<_> = self
-            .config
-            .accounts
-            .iter()
-            .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
-            .cloned()
-            .collect();
-        let measured;
-        let state = if req.require_quota {
-            measured = self.refresh_routing_quota(req, project_cfg, cwd, &candidates)?;
-            &measured
-        } else {
-            &self.state
-        };
-        self.resolve_run_target(req, project_cfg, cwd, router, &candidates, state)
-    }
-
-    /// Probes every candidate that routing could select and returns a state whose account
-    /// statuses are only those measured now, so no cached reading can satisfy the router.
-    fn refresh_routing_quota(
-        &mut self,
-        req: &RunRequest,
-        project_cfg: Option<&ProjectConfig>,
-        cwd: &Path,
-        candidates: &[AccountConfig],
-    ) -> Result<RuntimeState> {
-        let targets = self.run_targets(req, project_cfg, &self.state)?;
-        // A resumed conversation returns to its account even when that one is disabled.
-        let resume_owner = Self::resume_owner(req, project_cfg, cwd, &targets, &self.state);
-        let accounts: Vec<_> = candidates
-            .iter()
-            .filter(|account| {
-                resume_owner.as_ref() == Some(&account.id)
-                    || account.enabled
-                        && targets
-                            .iter()
-                            .any(|target| target.provider == account.provider)
-            })
-            .cloned()
-            .collect();
-        let mut measured = Vec::new();
-        if !accounts.is_empty() {
-            probe_accounts(
-                &accounts,
-                &self.config.accounts,
-                &self.paths,
-                &mut self.state,
-                false,
-                None,
-                &mut |progress| measured.extend(progress.measured.cloned()),
-            )
-            .context("failed to refresh quota")?;
-        }
-        // Another session may have hit a limit while slower probes were still running.
-        for status in &mut measured {
-            if let Some(latest) = self.state.status_for(&status.account_id) {
-                status.adopt_passive_cooldowns(latest);
-            }
-        }
-        Ok(RuntimeState {
-            statuses: measured,
-            ..self.state.clone()
-        })
+        let candidates = self.config.accounts.clone();
+        self.resolve_run_target(req, project_cfg, cwd, router, &candidates, &self.state)
     }
 
     /// Returns the account owning the conversation being resumed in `cwd`, if this request
@@ -124,7 +60,7 @@ impl App {
             return None;
         }
         let provider = targets.first()?.provider;
-        if !resumes_conversation(provider, &req.args) {
+        if req.resume.is_none() && !resumes_conversation(provider, &req.args) {
             return None;
         }
         state.last_cwd_account(cwd, provider).cloned()
@@ -149,37 +85,7 @@ impl App {
         project_cfg: Option<&ProjectConfig>,
         state: &RuntimeState,
     ) -> Result<Vec<FallbackTarget>> {
-        let bucket = req.model.clone().unwrap_or_default();
-        if let Some(id) = &req.account {
-            let account = self
-                .config
-                .find_account(id)
-                .with_context(|| format!("account '{id}' not found"))?;
-            account.ensure_provider(req.provider)?;
-            return Ok(vec![FallbackTarget::new(account.provider, bucket)]);
-        }
-        if let Some(name) = Self::chain_name(req, project_cfg) {
-            if let Some(chain) = BuiltinChain::named(&self.config, name.as_str()) {
-                let router = AccountRouter::new(self.effective_policy(req, project_cfg))
-                    .require_quota(req.require_quota);
-                return Ok(chain.targets(
-                    &self.config.accounts,
-                    &state.statuses,
-                    router,
-                    Utc::now(),
-                ));
-            }
-            return self
-                .config
-                .fallback_chains
-                .get(name)
-                .cloned()
-                .with_context(|| format!("fallback chain '{name}' not found in config.toml"));
-        }
-        let provider = req
-            .provider
-            .context("specify a provider, `--account <id>`, or `--chain <name>`")?;
-        Ok(vec![FallbackTarget::new(provider, bucket)])
+        resolve_run_targets(&self.config, req, project_cfg, state)
     }
 
     pub(in crate::run::routing) fn unavailable_summary(
@@ -238,4 +144,46 @@ impl App {
         }
         reasons.join("; ")
     }
+}
+
+/// Resolves ordered routing targets for `req` against `config` and `state`.
+pub(in crate::run::routing) fn resolve_run_targets(
+    config: &AppConfig,
+    req: &RunRequest,
+    project_cfg: Option<&ProjectConfig>,
+    state: &RuntimeState,
+) -> Result<Vec<FallbackTarget>> {
+    let bucket = req.model.clone().unwrap_or_default();
+    if let Some(id) = &req.account {
+        let account = config
+            .find_account(id)
+            .with_context(|| format!("account '{id}' not found"))?;
+        account.ensure_provider(req.provider)?;
+        return Ok(vec![FallbackTarget::new(account.provider, bucket)]);
+    }
+    if let Some(name) = App::chain_name(req, project_cfg) {
+        if let Some(chain) = BuiltinChain::named(config, name.as_str()) {
+            let policy = req
+                .policy
+                .or_else(|| project_cfg.and_then(|cfg| cfg.default_policy))
+                .unwrap_or(config.default_policy);
+            let router = AccountRouter::new(policy).require_quota(req.require_quota);
+            let mut targets = chain.targets(&config.accounts, &state.statuses, router, Utc::now());
+            if let Some(requested_bucket) = &req.model {
+                for target in &mut targets {
+                    target.bucket = requested_bucket.clone();
+                }
+            }
+            return Ok(targets);
+        }
+        return config
+            .fallback_chains
+            .get(name)
+            .cloned()
+            .with_context(|| format!("fallback chain '{name}' not found in config.toml"));
+    }
+    let provider = req
+        .provider
+        .context("specify a provider, `--account <id>`, or `--chain <name>`")?;
+    Ok(vec![FallbackTarget::new(provider, bucket)])
 }

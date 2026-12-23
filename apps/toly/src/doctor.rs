@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use toly_core::AccountConfig;
 use toly_providers::{AdapterRegistry, HostDiscovery};
-use toly_store::XdgPaths;
+use toly_store::{AppConfig, RuntimeState, TelemetryStore, XdgPaths};
 
 /// Sensitive credential paths (relative to `state_root`) checked for overly permissive Unix modes.
 const SENSITIVE_CRED_FILES: &[&str] = &[
@@ -19,6 +19,8 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
 ];
 
 /// What the dashboard suggests about each kind of finding that does not say.
+const MCP_PROFILE_DRIFT_ADVICE: &str = "With config-sync on (the default), the account's next run takes your home's change; `toly config sync --apply` does it now. A server only the profile has, or one only the profile changed, is kept: delete it in the profile file if it is no longer wanted.";
+const MCP_HOST_CONFLICT_ADVICE: &str = "Make the definitions match in every CLI's config, so an agent handing work to another CLI reaches the same server.";
 const LEGACY_SHARING_ADVICE: &str = "To separate its login, remove the account and add it again.";
 const MISSING_BINARY_ADVICE: &str =
     "Install the CLI, or add the account again with --binary naming where it is.";
@@ -26,6 +28,10 @@ const NEW_PROFILE_ADVICE: &str =
     "toly creates it when the account is next probed, run or signed in.";
 const ORPHAN_ADVICE: &str =
     "It may hold a login. Keep it, or delete it yourself once you are sure.";
+const CORRUPTED_CONFIG_ADVICE: &str =
+    "Fix the syntax error in config.toml or restore a backup before running other commands.";
+const CORRUPTED_STATE_ADVICE: &str = "Back up or remove the corrupted state.json after closing any active sessions; toly will recreate it.";
+const CORRUPTED_TELEMETRY_ADVICE: &str = "Move the damaged telemetry.db aside: toly rebuilds session summaries from the agents' logs, but the turn and quota history it held is lost.";
 
 /// Warning for accounts created before login separation was the default.
 const LEGACY_SHARING_WARNING: &str = "created without `sharing = \"allowlist\"`: it may use or overwrite logins from your real home; nothing changes until you recreate it (see docs/safety.md)";
@@ -66,6 +72,31 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
+    /// Loads `config.toml` leniently and runs health diagnostics across accounts and storage files.
+    ///
+    /// Keeps `toly doctor` usable when `config.toml`, `state.json`, or `telemetry.json` is
+    /// corrupted so the operator gets a full diagnostic report instead of a startup crash.
+    #[must_use]
+    pub fn run_diagnostic(paths: &XdgPaths) -> (Option<AppConfig>, Self) {
+        match AppConfig::load(&paths.config_file) {
+            Ok(config) => {
+                let report = Self::run(&config.accounts, paths);
+                (Some(config), report)
+            }
+            Err(err) => {
+                let mut report = Self::default();
+                report.push(
+                    CheckLevel::Error,
+                    "config",
+                    format!("failed to load {}: {err}", paths.config_file.display()),
+                );
+                report.advise(CORRUPTED_CONFIG_ADVICE);
+                check_storage_files(paths, &mut report);
+                (None, report)
+            }
+        }
+    }
+
     /// Runs health diagnostics across `accounts` and `paths`.
     #[must_use]
     pub fn run(accounts: &[AccountConfig], paths: &XdgPaths) -> Self {
@@ -78,7 +109,6 @@ impl DoctorReport {
                 "config",
                 "no accounts configured; run `toly import` or `toly add`",
             );
-            return report;
         }
 
         for account in accounts {
@@ -136,7 +166,18 @@ impl DoctorReport {
                 continue;
             }
 
-            for backup in toly_providers::mirror::find_backups(&state_root) {
+            let mut backups = toly_providers::mirror::find_backups(&state_root);
+            // A file in place of a shared link is moved aside next to it, which can be deeper
+            // than the directories the mirror scan looks at (agy `.gemini/config`).
+            for link in env_profile.all_shared_links() {
+                let mut backup = state_root.join(&link.dest_rel).into_os_string();
+                backup.push(toly_providers::mirror::BACKUP_SUFFIX);
+                let backup = std::path::PathBuf::from(backup);
+                if backup.symlink_metadata().is_ok() && !backups.contains(&backup) {
+                    backups.push(backup);
+                }
+            }
+            for backup in backups {
                 report.push(
                     CheckLevel::Warn,
                     &subject,
@@ -148,9 +189,12 @@ impl DoctorReport {
             }
 
             check_credential_permissions(&state_root, &subject, &mut report);
+            check_mcp_profile_drift(&env_profile, &paths.home_dir, &subject, &mut report);
         }
 
+        check_mcp_host_conflicts(&paths.home_dir, &mut report);
         check_orphaned_profiles(accounts, &paths.profiles_dir, &mut report);
+        check_storage_files(paths, &mut report);
 
         report
     }
@@ -233,6 +277,88 @@ fn check_credential_permissions(state_root: &Path, subject: &str, report: &mut D
 
 #[cfg(not(unix))]
 fn check_credential_permissions(_state_root: &Path, _subject: &str, _report: &mut DoctorReport) {}
+
+/// Profile MCP servers that the host's edits or removals never reached (#194).
+fn check_mcp_profile_drift(
+    env: &toly_providers::ProfileEnvironment,
+    home: &Path,
+    subject: &str,
+    report: &mut DoctorReport,
+) {
+    use toly_providers::mcp_drift::{ProfileDriftKind, profile_drift};
+    // toly adds its own status line server to codex profiles while the bridge is on.
+    let added_by_toly = toly_usage::CODEX_STATUSLINE_MCP_SERVER;
+    for drift in profile_drift(env, home) {
+        if drift.kind == ProfileDriftKind::OnlyInProfile && drift.server == added_by_toly {
+            continue;
+        }
+        let profile_file = drift.profile_file.display();
+        let host_file = in_home(&drift.host_file, home);
+        let message = match drift.kind {
+            ProfileDriftKind::Changed => format!(
+                "MCP server '{}' in {profile_file} differs from the one in {host_file}",
+                drift.server
+            ),
+            ProfileDriftKind::OnlyInProfile => format!(
+                "MCP server '{}' is in {profile_file} but not in {host_file}",
+                drift.server
+            ),
+        };
+        report.push(CheckLevel::Warn, subject, message);
+        report.advise(MCP_PROFILE_DRIFT_ADVICE);
+    }
+}
+
+/// MCP servers that the CLIs' own config files define in different ways (#202). Only file
+/// names are shown: the arguments can hold tokens.
+fn check_mcp_host_conflicts(home: &Path, report: &mut DoctorReport) {
+    for conflict in toly_providers::mcp_drift::host_conflicts(home) {
+        let groups: Vec<String> = conflict
+            .groups
+            .iter()
+            .map(|files| {
+                let names: Vec<String> = files.iter().map(|file| in_home(file, home)).collect();
+                names.join(", ")
+            })
+            .collect();
+        report.push(
+            CheckLevel::Warn,
+            "mcp",
+            format!(
+                "MCP server '{}' is defined {} ways: {}",
+                conflict.server,
+                groups.len(),
+                groups.join(" vs ")
+            ),
+        );
+        report.advise(MCP_HOST_CONFLICT_ADVICE);
+    }
+}
+
+/// `path` written from `~` when it is in `home`.
+fn in_home(path: &Path, home: &Path) -> String {
+    path.strip_prefix(home).map_or_else(
+        |_| path.display().to_string(),
+        |rel| format!("~/{}", rel.display()),
+    )
+}
+
+fn check_storage_files(paths: &XdgPaths, report: &mut DoctorReport) {
+    if let Err(err) = RuntimeState::load(&paths.state_file) {
+        report.push(
+            CheckLevel::Error,
+            "state",
+            format!("failed to load {}: {err}", paths.state_file.display()),
+        );
+        report.advise(CORRUPTED_STATE_ADVICE);
+    }
+
+    if let Err(err) = TelemetryStore::load(&paths.telemetry_file) {
+        // The error names the database file.
+        report.push(CheckLevel::Error, "telemetry", err.to_string());
+        report.advise(CORRUPTED_TELEMETRY_ADVICE);
+    }
+}
 
 fn check_orphaned_profiles(
     accounts: &[AccountConfig],

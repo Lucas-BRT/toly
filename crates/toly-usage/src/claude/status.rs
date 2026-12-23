@@ -72,6 +72,7 @@ impl QuotaSource for ClaudeUsage {
                 bucket: ModelBucket::default_bucket(),
                 remaining: None,
                 resets_at: status.login_expires_at,
+                remaining_hundredths: None,
             }],
             ..ProbeOutput::default()
         })

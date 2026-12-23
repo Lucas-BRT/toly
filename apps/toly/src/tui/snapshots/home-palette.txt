@@ -1,24 +1,24 @@
-╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
-│                                                                              │
-│        ╭────────────────────────────────────────────────────────────╮        │
-│        │> /_                                                        │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
-│ > /run                          Route to the best account and run its CLI    │
-│   /accounts                     Quotas, cooldowns and sessions               │
-│   /add                          Register an account and log in               │
-│   /import                       Copy credentials from installed CLIs         │
-│   /login                        Authenticate an existing account             │
-│   /probe                        Refresh quota windows                        │
-│   /routing                      Project pins and policy                      │
-│   /doctor                       Check binaries, profiles and permissions     │
-│   /settings                     Preferences                                  │
-│   /setup                        Background probe and shell integration       │
-│   /update                       Update toly or provider CLIs                 │
-│   /help                         Keys of this screen                          │
-│   /quit                         Leave toly                                   │
-│   /uninstall                    Remove toly                                  │
-│                                                                              │
-│ ~/Projects/demo, main, policy most-quota (project)                           │
-│──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter open  tab complete  esc close                          │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Find  _
+
+    DESTINATIONS
+  ▸ Launch                        Recommended agent, account and status
+    Accounts                      Quotas, cooldowns, logins and profiles
+    Sessions                      Continue a saved or active session
+    Usage                         Cache hits, tokens, reported vs estimated c…
+    Settings                      Preferences, theme, mascot and autocompact
+    Routing                       Project pins, chains and selection policy
+    Doctor                        Check binaries, profiles and permissions
+
+    ACTIONS
+    Run Claude Code on claude-w…  5h 72% left, week 72% left
+    Run Codex on codex-main       5h 72% left, week 72% left
+    Log in to claude-work         re-authenticate (leaves toly)
+    Log in to codex-main          re-authenticate (leaves toly)
+    Probe quotas                  checked 12m ago
+    Add account                   new isolated profile
+    Import installed CLIs         copy existing CLI logins
+    Run with options              agent, target, model, policy
+    Setup                         background probe timer and shell setup
+    ↓ 7 more
+  Type Find  Up/Down Choose  Enter Open  Esc Back       ~/Projects/toly (main)

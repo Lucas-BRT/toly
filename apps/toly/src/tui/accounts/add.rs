@@ -4,21 +4,20 @@
 use crate::ops::account::NewAccount;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{
     AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
-    RelativeLink,
+    RelativeLink, ShareBetweenAccounts,
 };
 use toly_providers::AdapterRegistry;
 
 /// Providers in the order the form offers them, the first one at the start.
-const PROVIDERS: [ProviderKind; 6] = [
+const PROVIDERS: [ProviderKind; 5] = [
     ProviderKind::Claude,
     ProviderKind::Codex,
     ProviderKind::Copilot,
     ProviderKind::Agy,
     ProviderKind::Opencode,
-    ProviderKind::Custom,
 ];
 /// Separates the paths typed into one field.
 const PATH_SEPARATOR: char = ',';
@@ -28,36 +27,51 @@ const PRIORITY_DIGITS: usize = 3;
 /// A line of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
+    Create,
     Provider,
     Name,
-    /// Where a custom CLI keeps its login.
-    LoginPaths,
-    Binary,
     /// What happens to a login saved under the name.
     SavedLogin,
     LogIn,
-    Tools,
     Advanced,
     Label,
     Priority,
+    Binary,
+    Tools,
     /// More of the home to link into the profile.
     Share,
+    Cancel,
 }
 
 impl Row {
     pub(super) const fn name(self) -> &'static str {
         match self {
-            Self::Provider => "provider",
-            Self::Name => "name",
-            Self::LoginPaths => "logins",
-            Self::Binary => "binary",
-            Self::SavedLogin => "old login",
-            Self::LogIn => "log in",
-            Self::Tools => "tools",
-            Self::Advanced => "advanced",
-            Self::Label => "label",
-            Self::Priority => "priority",
-            Self::Share => "share",
+            Self::Create => "Create",
+            Self::Provider => "Agent",
+            Self::Name => "Account ID",
+            Self::SavedLogin => "Saved login",
+            Self::LogIn => "Log in after creating",
+            Self::Advanced => "Advanced options",
+            Self::Label => "Label",
+            Self::Priority => "Priority",
+            Self::Binary => "Binary",
+            Self::Tools => "Isolate tools",
+            Self::Share => "Extra shared paths",
+            Self::Cancel => "Cancel",
+        }
+    }
+
+    pub(super) const fn verb(self) -> &'static str {
+        match self {
+            Self::Provider | Self::SavedLogin => "Change",
+            Self::Create
+            | Self::Name
+            | Self::Label
+            | Self::Priority
+            | Self::Binary
+            | Self::Share => "Create",
+            Self::LogIn | Self::Tools | Self::Advanced => "Toggle",
+            Self::Cancel => "Cancel",
         }
     }
 }
@@ -106,7 +120,6 @@ pub(super) enum OldLogin {
 pub(super) struct AddForm {
     pub(super) provider: ProviderKind,
     pub(super) name: String,
-    pub(super) login_paths: String,
     pub(super) binary: String,
     pub(super) log_in: bool,
     pub(super) old_login: OldLogin,
@@ -124,7 +137,6 @@ impl Default for AddForm {
         Self {
             provider: PROVIDERS[0],
             name: String::new(),
-            login_paths: String::new(),
             binary: String::new(),
             log_in: true,
             old_login: OldLogin::default(),
@@ -158,28 +170,43 @@ impl AddForm {
             .is_none()
     }
 
-    /// The lines the form has for its provider. A custom CLI needs its login paths and
-    /// usually its binary, so they are not folded away for it.
+    /// The lines the form has for its provider.
     pub(super) fn rows(&self) -> Vec<Row> {
-        let custom = self.provider == ProviderKind::Custom;
-        let mut rows = vec![Row::Provider, Row::Name];
+        let mut rows = vec![Row::Create, Row::Provider, Row::Name];
         if self.saved_login() {
             rows.push(Row::SavedLogin);
         }
-        if custom {
-            rows.extend([Row::LoginPaths, Row::Binary]);
-        }
-        rows.extend([Row::LogIn, Row::Tools, Row::Advanced]);
+        rows.extend([Row::LogIn, Row::Advanced]);
         if self.advanced {
-            rows.extend([Row::Label, Row::Priority]);
-            if !custom {
-                rows.push(Row::Binary);
-            }
+            rows.extend([Row::Label, Row::Priority, Row::Binary, Row::Tools]);
             if self.can_share() {
                 rows.push(Row::Share);
             }
         }
+        rows.push(Row::Cancel);
         rows
+    }
+
+    /// Suggested or typed account identifier shown before creation.
+    pub(super) fn display_id(&self) -> String {
+        let trimmed = self.name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+        if let Some(preview) = &self.preview {
+            return preview.default_id.to_string();
+        }
+        self.provider.to_string()
+    }
+
+    /// Primary button label reflecting the named target ID and login preference.
+    pub(super) fn create_label(&self) -> String {
+        let id = self.display_id();
+        if self.log_in {
+            format!("Create {id} and log in")
+        } else {
+            format!("Create {id}")
+        }
     }
 
     /// Whether the name has a saved login that adding would delete.
@@ -215,12 +242,17 @@ impl AddForm {
     fn text_of(&mut self, row: Row) -> Option<&mut String> {
         match row {
             Row::Name => Some(&mut self.name),
-            Row::LoginPaths => Some(&mut self.login_paths),
             Row::Binary => Some(&mut self.binary),
             Row::Label => Some(&mut self.label),
             Row::Priority => Some(&mut self.priority),
             Row::Share => Some(&mut self.share),
-            Row::Provider | Row::SavedLogin | Row::LogIn | Row::Tools | Row::Advanced => None,
+            Row::Create
+            | Row::Provider
+            | Row::SavedLogin
+            | Row::LogIn
+            | Row::Tools
+            | Row::Advanced
+            | Row::Cancel => None,
         }
     }
 
@@ -271,16 +303,26 @@ impl AddForm {
         Filled::Open
     }
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) -> Filled {
+    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Filled {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('g') {
+                self.submit()
+            } else {
+                Filled::Open
+            };
+        }
         let count = self.rows().len();
         let row = self.selected_row();
-        let chosen = !matches!(
-            row,
-            Row::Name | Row::LoginPaths | Row::Binary | Row::Label | Row::Priority | Row::Share
-        );
+        let is_checkbox = matches!(row, Row::LogIn | Row::Tools | Row::Advanced);
+        let is_selector = matches!(row, Row::Provider | Row::SavedLogin);
         match code {
             KeyCode::Esc => Filled::Cancelled,
-            KeyCode::Enter => self.submit(),
+            KeyCode::Enter => match row {
+                Row::Cancel => Filled::Cancelled,
+                Row::Advanced => self.change(Row::Advanced, true),
+                Row::LogIn | Row::Tools => self.change(row, true),
+                _ => self.submit(),
+            },
             KeyCode::Down | KeyCode::Tab => {
                 self.selected = (self.selected + 1) % count;
                 Filled::Open
@@ -289,8 +331,9 @@ impl AddForm {
                 self.selected = (self.selected + count - 1) % count;
                 Filled::Open
             }
-            KeyCode::Right | KeyCode::Char(' ') if chosen => self.change(row, true),
-            KeyCode::Left if chosen => self.change(row, false),
+            KeyCode::Char(' ') if is_checkbox || is_selector => self.change(row, true),
+            KeyCode::Right if is_selector => self.change(row, true),
+            KeyCode::Left if is_selector => self.change(row, false),
             KeyCode::Char(letter) => self.edit(Some(letter)),
             KeyCode::Backspace => self.edit(None),
             _ => Filled::Open,
@@ -314,7 +357,6 @@ impl AddForm {
         let Ok(label) = self.label.parse::<AccountLabel>() else {
             return Filled::Refused("A label cannot have control characters.".to_owned());
         };
-        let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
         // What was typed for another provider is left behind.
         let share = if self.can_share() {
@@ -322,12 +364,7 @@ impl AddForm {
         } else {
             Ok(Vec::new())
         };
-        let login_paths = if custom {
-            paths(&self.login_paths)
-        } else {
-            Ok(Vec::new())
-        };
-        let (share, login_paths) = match share.and_then(|share| Ok((share, login_paths?))) {
+        let share = match share {
             Ok(typed) => typed,
             Err(why) => return Filled::Refused(why.to_string()),
         };
@@ -340,7 +377,8 @@ impl AddForm {
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
                 share,
                 isolate_tools: self.isolate_tools,
-                login_paths,
+                isolate_keyring: false,
+                share_between_accounts: ShareBetweenAccounts::all(),
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,
@@ -360,11 +398,15 @@ impl AccountsState {
     }
 
     /// A key given to the open add form, which every key is while it is open.
-    pub(in crate::tui::accounts) fn handle_add_key(&mut self, code: KeyCode) -> AccountsEffect {
+    pub(in crate::tui::accounts) fn handle_add_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> AccountsEffect {
         let Some(form) = &mut self.add else {
             return AccountsEffect::None;
         };
-        let filled = form.handle_key(code);
+        let filled = form.handle_key(code, modifiers);
         if filled != Filled::Open {
             self.notice = None;
         }

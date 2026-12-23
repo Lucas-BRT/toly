@@ -1,5 +1,6 @@
 use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,6 +25,9 @@ pub struct RuntimeState {
     /// Last account used per `<cwd>::<provider>` key to support `--continue`/`--resume`.
     #[serde(default)]
     pub last_account_by_cwd: BTreeMap<String, AccountId>,
+    /// Timestamp of the last completed autocompact calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_calibrated_at: Option<DateTime<Utc>>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -36,6 +40,7 @@ impl Default for RuntimeState {
             schema_version: STATE_SCHEMA_VERSION,
             statuses: Vec::new(),
             last_account_by_cwd: BTreeMap::new(),
+            last_calibrated_at: None,
         }
     }
 }
@@ -127,6 +132,27 @@ impl RuntimeState {
             .retain(|status| &status.account_id != account_id);
         self.last_account_by_cwd
             .retain(|_, mapped_id| mapped_id != account_id);
+    }
+
+    /// Updates all runtime status and per-directory resume entries referencing `old_id` to `new_id`.
+    ///
+    /// Any stale status entry already stored under `new_id` is discarded so `statuses` stays
+    /// unique by account identifier.
+    pub fn rename_account(&mut self, old_id: &AccountId, new_id: &AccountId) {
+        if old_id == new_id {
+            return;
+        }
+        self.statuses.retain(|status| &status.account_id != new_id);
+        for status in &mut self.statuses {
+            if &status.account_id == old_id {
+                status.account_id = new_id.clone();
+            }
+        }
+        for mapped_id in self.last_account_by_cwd.values_mut() {
+            if mapped_id == old_id {
+                *mapped_id = new_id.clone();
+            }
+        }
     }
 
     /// Records the last account used in `cwd` for `provider`.

@@ -1,0 +1,40 @@
+  Toly / Accounts / Help                                                                                 From Accounts
+    Enter            Details
+    f                Filters
+    a                Add
+    Esc              Back
+    /                Menu
+    ?                Help
+    q                Quit
+    i                Import
+    l                Log in
+    r                Probe
+    Space            Enable/disable
+    1-6              Jump to a destination
+    Ctrl-C           Quit
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Up/Down Scroll  Esc Close  ? Close                                                            ~/Projects/toly (main)

@@ -1,4 +1,4 @@
-//! The `toly dash` terminal interface.
+//! The terminal interface `toly` opens at a terminal.
 
 mod accounts;
 mod doctor;
@@ -11,9 +11,11 @@ mod quota;
 mod refresh;
 mod routing;
 mod run;
+mod sessions;
 mod settings;
 #[cfg(test)]
 mod snapshots;
+mod telemetry;
 mod terminal;
 #[cfg(test)]
 mod testing;
@@ -26,8 +28,13 @@ mod welcome;
 pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use maintenance::UpdateOutcome;
 pub(crate) use probe::ProbeJob;
-pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
-pub(crate) use run::{Host, ReleaseCheckJob, Surroundings, UiOptions, run};
+pub(crate) use routing::{
+    ChainSummary, Preference, ProviderQueue, QueueEntry, RoutingChange, RoutingView,
+};
+pub(crate) use run::{
+    DoctorJob, Host, InitialSessions, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob,
+    UiOptions, run_with_sessions,
+};
 pub(crate) use settings::{PreferenceChange, Preferences};
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.

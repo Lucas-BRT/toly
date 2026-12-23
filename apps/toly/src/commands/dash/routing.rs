@@ -9,8 +9,10 @@ use crate::tui::RoutingChange;
 use anyhow::{Result, bail};
 use chrono::Utc;
 use std::collections::BTreeSet;
-use toly_core::StatusLookup;
-use toly_core::{AccountConfig, AccountRouter, ChainName, FallbackTarget, ModelBucket};
+use toly_core::{
+    AccountConfig, AccountHealth, AccountRouter, AccountStatus, ChainName, FallbackTarget,
+    ModelBucket, StatusLookup, Unavailability,
+};
 use toly_store::{ProjectConfig, RuntimeState};
 
 /// `view` filled in with what the project, the configuration and the readings say.
@@ -20,14 +22,18 @@ pub(in crate::commands::dash) fn routing_view(
     state: &RuntimeState,
     mut view: tui::RoutingView,
 ) -> tui::RoutingView {
+    let now = Utc::now();
+    let bucket = ModelBucket::default_bucket();
     view.project_policy = project.and_then(|project| project.default_policy);
     view.project_chain = project.and_then(|project| project.fallback_chain.clone());
     let accounts = &app.config.accounts;
     let mut providers: Vec<_> = accounts.iter().map(|account| account.provider).collect();
     providers.sort_unstable();
     providers.dedup();
+    let router = AccountRouter::new(view.project_policy.unwrap_or(app.config.default_policy));
     view.preferences = providers
-        .into_iter()
+        .iter()
+        .copied()
         .map(|provider| tui::Preference {
             provider,
             current: project
@@ -40,7 +46,36 @@ pub(in crate::commands::dash) fn routing_view(
                 .collect(),
         })
         .collect();
-    let router = AccountRouter::new(view.project_policy.unwrap_or(app.config.default_policy));
+    view.queues = providers
+        .into_iter()
+        .map(|provider| {
+            let preferred = project.and_then(|p| p.preferred_account_for(provider));
+            let mut ranked =
+                router.rank_provider(accounts, &state.statuses, provider, &bucket, now);
+            if let Some(pref_id) = preferred
+                && let Some(pos) = ranked
+                    .iter()
+                    .position(|(acc, unavail)| &acc.id == pref_id && unavail.is_none())
+            {
+                let item = ranked.remove(pos);
+                ranked.insert(0, item);
+            }
+            let entries = ranked
+                .into_iter()
+                .map(|(account, unavail)| {
+                    let status = state.statuses.status_for(&account.id);
+                    let label = queue_entry_label(account, status, unavail.as_ref(), &bucket, now);
+                    tui::QueueEntry {
+                        id: account.id.clone(),
+                        status: label,
+                        available: unavail.is_none(),
+                        preferred: preferred == Some(&account.id),
+                    }
+                })
+                .collect();
+            tui::ProviderQueue { provider, entries }
+        })
+        .collect();
     view.chains = builtin_chains::chain_names(&app.config)
         .into_iter()
         .map(|name| {
@@ -53,7 +88,7 @@ pub(in crate::commands::dash) fn routing_view(
                         .cloned()
                         .unwrap_or_default()
                 },
-                |chain| chain.targets(accounts, &state.statuses, router, Utc::now()),
+                |chain| chain.targets(accounts, &state.statuses, router, now),
             );
             tui::ChainSummary {
                 targets: targets.iter().map(target_label).collect(),
@@ -171,4 +206,102 @@ pub(in crate::commands::dash) fn apply_to_project(
         | RoutingChange::DeleteChain(_) => bail!("not a project setting"),
     }
     Ok(())
+}
+
+fn queue_entry_label(
+    account: &AccountConfig,
+    status: Option<&AccountStatus>,
+    unavail: Option<&Unavailability>,
+    bucket: &ModelBucket,
+    now: chrono::DateTime<Utc>,
+) -> String {
+    match unavail {
+        None => {
+            let pct = status.and_then(|st| {
+                st.lowest_remaining_percent(bucket, now).or_else(|| {
+                    st.windows
+                        .iter()
+                        .filter(|w| w.resets_at.is_none_or(|reset| reset > now))
+                        .filter_map(|w| w.remaining)
+                        .min()
+                })
+            });
+            if let Some(pct) = pct {
+                pct.to_string()
+            } else if AccountStatus::classify(account, status, bucket, now)
+                == AccountHealth::Unknown
+            {
+                "unknown".to_owned()
+            } else {
+                "ready".to_owned()
+            }
+        }
+        Some(Unavailability::LoginRequired(_)) => "login needed ✗".to_owned(),
+        Some(Unavailability::Disabled) => "off ✗".to_owned(),
+        Some(Unavailability::BlockedUntil(until)) => {
+            let left = (*until - now).max(chrono::TimeDelta::zero());
+            format!("cooldown {} ✗", toly_core::format_countdown(left))
+        }
+        Some(Unavailability::Exhausted) => "0% ✗".to_owned(),
+        Some(Unavailability::QuotaUnconfirmed) => "unmeasured ✗".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_entry_label;
+    use chrono::{TimeDelta, Utc};
+    use toly_core::{
+        AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, RemainingPercent,
+    };
+
+    #[test]
+    fn queue_entry_label_reports_unknown_for_unmeasured_account() {
+        let account = AccountConfig::new(
+            "opencode-host".parse().expect("id"),
+            ProviderKind::Opencode,
+            "OpenCode Host".parse().expect("label"),
+        );
+        let label = queue_entry_label(
+            &account,
+            None,
+            None,
+            &ModelBucket::default_bucket(),
+            Utc::now(),
+        );
+        assert_eq!(label, "unknown");
+    }
+
+    #[test]
+    fn queue_entry_label_uses_named_bucket_windows_for_multi_group_accounts() {
+        let now = Utc::now();
+        let account = AccountConfig::new(
+            "agy-host".parse().expect("id"),
+            ProviderKind::Agy,
+            "Agy Host".parse().expect("label"),
+        );
+        let mut status = AccountStatus::empty(account.id.clone());
+        status.windows.push(QuotaWindow {
+            window_name: "5h".to_owned(),
+            bucket: "gemini".parse().expect("bucket"),
+            remaining: RemainingPercent::rounded_up(82.0),
+            resets_at: Some(now + TimeDelta::hours(2)),
+            remaining_hundredths: None,
+        });
+        status.windows.push(QuotaWindow {
+            window_name: "week".to_owned(),
+            bucket: "claude".parse().expect("bucket"),
+            remaining: RemainingPercent::rounded_up(47.0),
+            resets_at: Some(now + TimeDelta::days(3)),
+            remaining_hundredths: None,
+        });
+        let label = queue_entry_label(
+            &account,
+            Some(&status),
+            None,
+            &ModelBucket::default_bucket(),
+            now,
+        );
+        assert_eq!(label, "47%");
+    }
 }

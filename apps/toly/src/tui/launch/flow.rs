@@ -1,30 +1,23 @@
-//! Lending the terminal to a run and taking it back.
+//! Lending the terminal to a run and taking it back immediately.
 
-use super::view::{FailoverFrame, HandoffFrame};
-use super::{FAILOVER_DELAY, Limit, SessionEnd, SessionRecord, seconds_left, stops_failover};
+use super::view::HandoffFrame;
+use super::{Limit, SessionEnd, SessionRecord};
 use crate::run::decision::Selection;
 use crate::run::handover::HandoverQuestion;
-use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::observer::RunObserver;
 use crate::run::paid_usage::PaidQuestion;
 use crate::run::routing::RunRequest;
 use crate::run::session::INTERRUPTS;
 use crate::tui::run::Host;
-use crate::tui::terminal::TerminalGuard;
+use crate::tui::terminal::{TerminalGuard, TerminalSession};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
-use anyhow::{Context, Result};
-use chrono::Utc;
-use crossterm::event::{self, Event, KeyEventKind};
+use anyhow::Result;
 use ratatui::Frame;
 use std::time::{Duration, Instant};
 use toly_core::{AccountId, CooldownEntry};
 use toly_mascot::Mascot;
 use toly_store::RuntimeState;
-
-/// How long the handoff to an agent is shown.
-pub(super) const HANDOFF: Duration = Duration::from_millis(400);
-/// Time between two frames of an animation that runs its course.
-const FRAME: Duration = Duration::from_millis(40);
 
 /// How the screens of a run look.
 #[derive(Debug, Clone, Copy)]
@@ -68,99 +61,65 @@ impl Handoff {
     }
 }
 
-fn draw(
-    guard: &mut TerminalGuard,
+fn draw<T: TerminalSession>(
+    guard: &mut T,
     theme: &Theme,
     render: impl FnOnce(&mut Frame<'_>),
 ) -> Result<()> {
-    guard
-        .terminal
-        .draw(|frame| {
-            if render_backdrop(frame, theme) {
-                render(frame);
-            }
-        })
-        .context("failed to draw TUI frame")?;
-    Ok(())
-}
-
-/// Forgets what was typed while nothing was there to read it, so that it cannot act.
-fn discard_typed_ahead() -> Result<()> {
-    while event::poll(Duration::ZERO).context("failed to poll terminal events")? {
-        event::read().context("failed to read terminal event")?;
-    }
-    Ok(())
+    guard.draw_frame(|frame| {
+        if render_backdrop(frame, theme) {
+            render(frame);
+        }
+    })
 }
 
 /// Takes the terminal back from a command that had it. `Ctrl-C` is a key again from here
 /// on, so a pending signal was meant for that command, not for the interface.
-pub(in crate::tui) fn take_back(guard: &mut TerminalGuard) -> Result<()> {
+pub(in crate::tui) fn take_back<T: TerminalSession>(guard: &mut T) -> Result<()> {
     guard.reclaim()?;
     INTERRUPTS.clear();
-    discard_typed_ahead()
+    guard.discard_typed_ahead()
 }
 
-/// Follows a run, taking the terminal for the time of a failover countdown.
-struct Following<'a> {
-    guard: &'a mut TerminalGuard,
-    look: Look,
+/// Follows a run, taking the terminal back for the questions asked before it starts.
+struct Following<'a, T: TerminalSession> {
+    guard: &'a mut T,
     record: SessionRecord,
+    expected_account: Option<AccountId>,
+    changed_account: Option<AccountId>,
 }
 
-impl Following<'_> {
-    /// Waits out the failover delay; `false` if the user stopped it.
-    fn countdown(&mut self, next: &Selection) -> Result<bool> {
-        let Some(limit) = self.record.limits.last().cloned() else {
-            return Ok(true);
-        };
-        let started = Instant::now();
-        while let Some(seconds) = seconds_left(started.elapsed()) {
-            let view = FailoverFrame {
-                theme: &self.look.theme,
-                mascot: self.look.mascot,
-                from: &limit,
-                to: &next.account,
-                now: Utc::now(),
-                elapsed: started.elapsed(),
-                seconds,
-            };
-            draw(self.guard, &self.look.theme, |frame| view.render(frame))?;
-            let left = FAILOVER_DELAY.saturating_sub(started.elapsed());
-            if !event::poll(left.min(FRAME)).context("failed to poll terminal events")? {
-                continue;
-            }
-            if let Event::Key(key) = event::read().context("failed to read terminal event")?
-                && key.kind == KeyEventKind::Press
-                && stops_failover(key.code, key.modifiers)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+impl<T: TerminalSession> RunObserver for Following<'_, T> {
+    fn validate_host_configuration(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.expected_account.is_none(),
+            "the displayed account is no longer available"
+        );
+        Ok(())
     }
-}
+    fn validate_selection(&mut self, selection: &Selection) -> Result<()> {
+        if let Some(expected) = &self.expected_account {
+            if &selection.account.id != expected {
+                self.changed_account = Some(selection.account.id.clone());
+            }
+            anyhow::ensure!(
+                &selection.account.id == expected,
+                "launch target changed from '{expected}' to '{}'; review the new choice",
+                selection.account.id
+            );
+        }
+        Ok(())
+    }
 
-impl RunObserver for Following<'_> {
     fn launching(&mut self, selection: &Selection) {
         self.record.launched(selection);
     }
 
     fn rate_limited(&mut self, account: &AccountId, cooldown: &CooldownEntry) {
-        self.record.limits.push(Limit {
+        self.record.limit = Some(Limit {
             account: account.clone(),
             resets_at: cooldown.resets_at,
         });
-    }
-
-    fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
-        take_back(self.guard)?;
-        let go = self.countdown(next)?;
-        if go {
-            self.guard.release();
-        } else {
-            self.record.stopped = true;
-        }
-        Ok(go)
     }
 
     /// Nothing is counted down: leaving the questions at no keeps the run where it is.
@@ -176,33 +135,21 @@ impl RunObserver for Following<'_> {
         self.guard.release();
         question.ask()
     }
-
-    fn no_failover(&mut self, reason: NoFailover) {
-        self.record.no_failover = Some(reason);
-    }
 }
 
-/// Shows the handoff for a moment. Without animation there is nothing to wait for.
-fn hand_off(guard: &mut TerminalGuard, look: Look, handoff: &Handoff) -> Result<()> {
+/// Draws at most one pre-release handoff frame for a resolved account, with zero timed delay.
+fn hand_off<T: TerminalSession>(guard: &mut T, look: Look, handoff: &Handoff) -> Result<()> {
     let Some(account) = &handoff.account else {
         return Ok(());
     };
-    if !look.mascot.motion.animates() {
-        return Ok(());
-    }
-    let started = Instant::now();
-    while started.elapsed() < HANDOFF {
-        let view = HandoffFrame {
-            theme: &look.theme,
-            mascot: look.mascot,
-            asked: &handoff.asked,
-            account,
-            elapsed: started.elapsed(),
-        };
-        draw(guard, &look.theme, |frame| view.render(frame))?;
-        std::thread::sleep(FRAME);
-    }
-    Ok(())
+    let view = HandoffFrame {
+        theme: &look.theme,
+        mascot: look.mascot,
+        asked: &handoff.asked,
+        account,
+        elapsed: Duration::ZERO,
+    };
+    draw(guard, &look.theme, |frame| view.render(frame))
 }
 
 /// Runs the agent on the shell screen and returns to the interface when it ends.
@@ -216,24 +163,78 @@ pub(in crate::tui) fn run_session(
     host: &mut impl Host,
     handoff: Handoff,
 ) -> Result<SessionEnd> {
+    run_session_with(guard, look, host, handoff)
+}
+
+/// Runs a request using the readings produced by its preflight.
+pub(in crate::tui) fn run_measured_session(
+    guard: &mut TerminalGuard,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+    query: crate::run::routing::measured::MeasuredQuery,
+    readings: crate::run::routing::measured::MeasuredReadings,
+) -> Result<(SessionEnd, Option<AccountId>)> {
+    run_session_inner(guard, look, host, handoff, Some((query, readings)))
+}
+
+/// Returns a changed routing owner so the dashboard can ask for a new activation.
+pub(in crate::tui) fn run_checked_session(
+    guard: &mut TerminalGuard,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+) -> Result<(SessionEnd, Option<AccountId>)> {
+    run_session_inner(guard, look, host, handoff, None)
+}
+
+/// Testable session handoff over [`TerminalSession`].
+pub(in crate::tui) fn run_session_with<T: TerminalSession>(
+    guard: &mut T,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+) -> Result<SessionEnd> {
+    run_session_inner(guard, look, host, handoff, None).map(|(end, _)| end)
+}
+
+fn run_session_inner<T: TerminalSession>(
+    guard: &mut T,
+    look: Look,
+    host: &mut impl Host,
+    handoff: Handoff,
+    measured: Option<(
+        crate::run::routing::measured::MeasuredQuery,
+        crate::run::routing::measured::MeasuredReadings,
+    )>,
+) -> Result<(SessionEnd, Option<AccountId>)> {
     hand_off(guard, look, &handoff)?;
     guard.release();
     let started = Instant::now();
     let mut following = Following {
         guard: &mut *guard,
-        look,
         record: SessionRecord::default(),
+        expected_account: handoff.account.clone(),
+        changed_account: None,
     };
-    let result = host
-        .run_agent(&handoff.request, &mut following)
-        .map_err(|error| format!("{error:#}"));
+    let result = match measured {
+        Some((query, readings)) => {
+            host.run_measured(&handoff.request, &mut following, query, readings)
+        }
+        None => host.run_agent(&handoff.request, &mut following),
+    }
+    .map_err(|error| format!("{error:#}"));
     let record = following.record;
+    let changed = following.changed_account;
     let took = started.elapsed();
     take_back(guard)?;
-    Ok(SessionEnd {
-        asked: handoff.asked,
-        record,
-        result,
-        took,
-    })
+    Ok((
+        SessionEnd {
+            asked: handoff.asked,
+            record,
+            result,
+            took,
+        },
+        changed,
+    ))
 }

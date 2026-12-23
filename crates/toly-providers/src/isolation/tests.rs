@@ -132,6 +132,37 @@ fn agy_fake_home_links_global_gemini_config_mcp_and_hooks() {
     assert!(fake_home.join(".gemini/config/plugins").is_dir());
 }
 
+/// #200: a profile `mcp_config.json` written inside a session must not shadow the host one.
+#[cfg(unix)]
+#[test]
+fn agy_profile_file_blocking_shared_mcp_config_is_backed_up_and_linked() {
+    let real_home = TempDir::new().expect("real home");
+    let profiles_root = TempDir::new().expect("profiles");
+    let host_config = real_home.path().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(host_config.parent().expect("parent")).expect("mkdir config");
+    fs::write(&host_config, r#"{"mcpServers":{"host":{}}}"#).expect("write host config");
+
+    let account = AccountConfig::new(
+        "agy-main".parse().expect("id"),
+        ProviderKind::Agy,
+        "Main".parse().expect("label"),
+    );
+    let env = AgyAdapter.build_environment(&account, profiles_root.path());
+    let own = env.profile_dir.join("home/.gemini/config/mcp_config.json");
+    fs::create_dir_all(own.parent().expect("parent")).expect("mkdir profile config");
+    fs::write(&own, r#"{"mcpServers":{"stale":{}}}"#).expect("write profile config");
+
+    let notices = env.prepare(real_home.path()).expect("prepare agy");
+
+    assert_eq!(fs::read_link(&own).expect("linked"), host_config);
+    let backup = own.with_file_name("mcp_config.json.toly-backup");
+    assert_eq!(
+        fs::read_to_string(&backup).expect("backup"),
+        r#"{"mcpServers":{"stale":{}}}"#
+    );
+    assert!(notices.iter().any(|notice| notice.starts_with("moved '")));
+}
+
 #[cfg(unix)]
 #[test]
 fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {
@@ -182,4 +213,70 @@ fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {
     let env2 = AgyAdapter.build_environment(&account, profiles_root.path());
     env2.prepare(real_home.path()).expect("re-prepare");
     assert!(fake_home.join(".custom-tool").symlink_metadata().is_err());
+}
+
+#[test]
+fn isolate_keyring_disables_dbus_and_strips_gnome_keyring() {
+    let profiles_root = TempDir::new().expect("profiles");
+    let mut account = AccountConfig::new(
+        "copilot-iso".parse().expect("id"),
+        ProviderKind::Copilot,
+        "Copilot".parse().expect("label"),
+    );
+
+    let default_env = CopilotAdapter.build_environment(&account, profiles_root.path());
+    assert!(
+        !default_env
+            .env_vars
+            .iter()
+            .any(|(key, _)| key == "DBUS_SESSION_BUS_ADDRESS"),
+        "keyring access stays enabled by default"
+    );
+
+    account.isolate_keyring = true;
+    let isolated_env = CopilotAdapter.build_environment(&account, profiles_root.path());
+    assert!(
+        isolated_env
+            .env_vars
+            .iter()
+            .any(|(key, value)| key == "DBUS_SESSION_BUS_ADDRESS" && value == "disabled:"),
+        "isolate_keyring must disable D-Bus session bus access"
+    );
+    assert!(
+        isolated_env
+            .env_remove
+            .iter()
+            .any(|key| key == "GNOME_KEYRING_CONTROL"),
+        "isolate_keyring must strip GNOME_KEYRING_CONTROL"
+    );
+}
+
+#[test]
+fn bookkeeping_lives_in_one_toly_directory_of_the_profile() {
+    let real_home = TempDir::new().expect("real home");
+    let profiles_root = TempDir::new().expect("profiles root");
+    fs::write(real_home.path().join(".gitconfig"), "[user]\n").expect("write gitconfig");
+    let account = AccountConfig::new(
+        "agy-student".parse().expect("id"),
+        ProviderKind::Agy,
+        "Student".parse().expect("label"),
+    );
+    let env = AdapterRegistry
+        .adapter_for(ProviderKind::Agy)
+        .build_environment(&account, profiles_root.path());
+
+    env.prepare(real_home.path()).expect("prepare profile");
+
+    let toly_dir = env.profile_dir.join(crate::profile_files::TOLY_DIR);
+    assert!(toly_dir.join(crate::profile_files::LINKS_FILE).is_file());
+    assert!(toly_dir.join(crate::profile_files::LOCK_FILE).is_file());
+    let strays: Vec<_> = fs::read_dir(&env.profile_dir)
+        .expect("read profile")
+        .map(|entry| entry.expect("entry").file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".toly-"))
+        .collect();
+    assert!(
+        strays.is_empty(),
+        "files left at the profile root: {strays:?}"
+    );
 }

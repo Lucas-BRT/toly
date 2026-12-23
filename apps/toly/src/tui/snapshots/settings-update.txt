@@ -1,0 +1,40 @@
+
+    toly vX.Y.Z: v9.2.0 available                 Scope  ─────────────────────────────────────────────────────────────
+    [ Install v9.2.0 ]
+                                                  Release channel and installed provider CLIs.
+    Check for updates    ● on
+                                                  Scope: host provider CLI binaries discovered on PATH; user accounts
+    Release channel      ‹ stable ›               and config.toml stay untouched.
+                                                  claude: /usr/local/bin/claude update
+    Scope: host binaries on PATH (config          codex: package manager / manual
+    untouched).
+    claude     /usr/local/bin/claude update       Run built-in self-updaters for discovered host provider CLIs.
+    codex      package manager / manual
+  ▸ [ Update all ]
+    Uninstall: CLI only — run `toly uninstall`
+    in your shell.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Change  Esc Back  / Menu  ? Help                                                        ~/Projects/toly (main)

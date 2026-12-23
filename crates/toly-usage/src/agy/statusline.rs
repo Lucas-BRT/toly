@@ -9,11 +9,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use toly_providers::ProviderError;
 use toly_providers::isolation::write_bytes_atomic;
+use toly_providers::profile_files::{STATUSLINE_SAVED_FILE, toly_file};
 
 /// Settings file of `agy`, relative to the profile's home.
 const SETTINGS_REL: &str = ".gemini/antigravity-cli/settings.json";
-/// File in the profile directory holding the entry toly replaced.
-const SAVED_FILE: &str = ".toly-statusline.json";
 const STATUS_LINE_KEY: &str = "statusLine";
 const SAVED_KEY: &str = "previous";
 
@@ -32,7 +31,7 @@ impl AgyStatusLine {
     pub fn new(profile_dir: &Path, home: &Path, marker: &'static str) -> Self {
         Self {
             settings: home.join(SETTINGS_REL),
-            saved: profile_dir.join(SAVED_FILE),
+            saved: toly_file(profile_dir, STATUSLINE_SAVED_FILE),
             marker,
         }
     }
@@ -128,8 +127,7 @@ impl AgyStatusLine {
         fs::read(&self.saved)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .map(|saved| saved[SAVED_KEY].clone())
-            .unwrap_or_default()
+            .map_or_default(|saved| saved[SAVED_KEY].clone())
     }
 
     /// The settings, empty when there is no file; `None` when toly must not touch it.
@@ -213,7 +211,7 @@ mod tests {
         assert_eq!(profile.line.users_command().as_deref(), Some("mine.sh"));
         profile.line.restore().expect("restore");
         assert_eq!(profile.settings(), before);
-        assert!(!profile.dir.path().join(SAVED_FILE).exists());
+        assert!(!toly_file(profile.dir.path(), STATUSLINE_SAVED_FILE).exists());
     }
 
     #[test]

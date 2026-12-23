@@ -43,7 +43,6 @@ fn refresh_intervals_can_be_set_per_provider_and_turned_off() {
     assert_eq!(every(toly_core::ProviderKind::Copilot), Some(seconds(300)));
     assert_eq!(every(toly_core::ProviderKind::Codex), None);
     assert_eq!(every(toly_core::ProviderKind::Agy), Some(seconds(60)));
-    assert_eq!(every(toly_core::ProviderKind::Custom), None);
     let off: AppConfig = toml::from_str("[refresh]\nenabled = false\n").expect("parses");
     assert_eq!(off.refresh.interval(toly_core::ProviderKind::Claude), None);
     assert!(toml::from_str::<AppConfig>("[refresh]\nclaud = 60\n").is_err());
@@ -252,20 +251,376 @@ fn interface_settings_default_to_automatic_animation_without_the_mouse() {
 fn a_stored_path_that_leaves_the_home_stops_the_configuration_from_loading() {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("config.toml");
-    for field in ["shared_home_links", "login_paths"] {
-        let text = format!(
-            "[[accounts]]\nid = \"a\"\nprovider = \"custom\"\nlabel = \"A\"\n{field} = [\"../secret\"]\n"
-        );
-        std::fs::write(&path, text).expect("write");
+    let text = "[[accounts]]\nid = \"a\"\nprovider = \"claude\"\nlabel = \"A\"\nshared_home_links = [\"../secret\"]\n";
+    std::fs::write(&path, text).expect("write");
 
-        let error = AppConfig::load(&path).expect_err("must be refused");
+    let error = AppConfig::load(&path).expect_err("must be refused");
 
-        let shown = format!(
-            "{error}: {}",
-            std::error::Error::source(&error).map_or_else(String::new, ToString::to_string)
-        );
-        for part in [field, "../secret", "parent directory traversal"] {
-            assert!(shown.contains(part), "{part} is missing from: {shown}");
-        }
+    let shown = format!(
+        "{error}: {}",
+        std::error::Error::source(&error).map_or_else(String::new, ToString::to_string)
+    );
+    for part in [
+        "shared_home_links",
+        "../secret",
+        "parent directory traversal",
+    ] {
+        assert!(shown.contains(part), "{part} is missing from: {shown}");
     }
+}
+
+#[test]
+fn statusline_settings_round_trip_and_honor_legacy_bridge_flag() {
+    let default_toml = toml::to_string_pretty(&AppConfig::default()).expect("serialize");
+    assert!(!default_toml.contains("[statusline]"), "{default_toml}");
+
+    let legacy: AppConfig = toml::from_str("statusline_bridge = true\n").expect("legacy");
+    let effective = legacy.effective_statusline();
+    assert!(effective.enabled);
+    assert!(effective.enabled_for(ProviderKind::Codex));
+    assert!(effective.enabled_for(ProviderKind::Copilot));
+    assert!(effective.enabled_for(ProviderKind::Opencode));
+
+    let custom: AppConfig = toml::from_str(
+        r#"
+[statusline]
+enabled = true
+direction = "used"
+style = "blocks"
+color = "mascot"
+show_reset = true
+
+[statusline.providers]
+codex = false
+copilot = false
+"#,
+    )
+    .expect("custom");
+    let effective = custom.effective_statusline();
+    assert_eq!(effective.direction, StatuslineDirection::Used);
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
+    assert_eq!(effective.color, StatuslineColor::Mascot);
+    assert!(effective.show_reset);
+    assert!(effective.enabled_for(ProviderKind::Claude));
+    assert!(!effective.enabled_for(ProviderKind::Codex));
+    assert!(!effective.enabled_for(ProviderKind::Copilot));
+
+    let serialized = toml::to_string_pretty(&custom).expect("serialize");
+    assert_eq!(
+        toml::from_str::<AppConfig>(&serialized).expect("reload"),
+        custom
+    );
+    assert!(toml::from_str::<AppConfig>("[statusline]\nstyle = \"sparkline\"").is_err());
+
+    // Readable aliases and advanced explicit opt-ins round-trip cleanly.
+    let aliased: AppConfig = toml::from_str(
+        r#"
+[statusline]
+enabled = true
+show_telemetry = true
+telemetry_detail = "full"
+show_compact_advice = true
+show_compact_diagnostics = true
+show_compact_savings = true
+show_compact_break_even = true
+
+[statusline.telemetry_metrics.cache]
+enabled = false
+
+[statusline.telemetry_metrics.context]
+style = "blocks"
+
+[statusline.telemetry_metrics.compact_advice]
+enabled = true
+"#,
+    )
+    .expect("aliased statusline config");
+    let eff = aliased.effective_statusline();
+    assert!(eff.show_compact_warning);
+    assert!(eff.show_compact_diagnostics);
+    assert!(eff.show_compact_savings);
+    assert!(eff.show_compact_break_even);
+    let resolved = eff.effective_telemetry_metrics();
+    assert!(!resolved.hit.enabled);
+    assert!(resolved.ctx.enabled);
+    assert!(resolved.cost.enabled);
+    assert!(resolved.turns.enabled);
+    // Token breakdown and TTFT require explicit per-metric opt-in even under `full`.
+    assert!(!resolved.tokens.enabled);
+    assert!(!resolved.ttft.enabled);
+    assert!(resolved.compact_warning.enabled);
+}
+
+#[test]
+fn legacy_ascii_statusline_styles_load_as_blocks_and_cli_parse_rejects_ascii() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("config.toml");
+    let legacy_toml = r#"
+[statusline]
+enabled = true
+style = "ascii"
+telemetry_style = "ascii"
+
+[statusline.telemetry_metrics.hit]
+style = "ascii"
+"#;
+    std::fs::write(&path, legacy_toml).expect("write legacy config");
+
+    let loaded = AppConfig::load(&path).expect("legacy ascii config must load");
+    let effective = loaded.effective_statusline();
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
+    assert_eq!(effective.telemetry_style, StatuslineTelemetryStyle::Blocks);
+    assert_eq!(
+        effective.telemetry_metrics.hit.style,
+        StatuslineTelemetryStyle::Blocks
+    );
+
+    let reserialized = toml::to_string_pretty(&loaded).expect("serialize");
+    assert!(!reserialized.contains("ascii"), "{reserialized}");
+    assert!(
+        reserialized.contains("style = \"blocks\""),
+        "{reserialized}"
+    );
+
+    let style_err = "ascii"
+        .parse::<StatuslineStyle>()
+        .expect_err("FromStr must reject ascii");
+    assert_eq!(
+        style_err,
+        "invalid statusline style 'ascii'; expected percent, blocks or compact"
+    );
+
+    let tel_err = "ascii"
+        .parse::<StatuslineTelemetryStyle>()
+        .expect_err("FromStr must reject ascii");
+    assert_eq!(
+        tel_err,
+        "invalid statusline telemetry style 'ascii'; expected inherit, percent, blocks or compact"
+    );
+}
+
+#[test]
+fn resolve_model_profile_with_observed_respects_manual_overrides() {
+    use crate::ObservedModelStats;
+    use toly_core::{ModelProfileOverride, TokenUsage};
+
+    let observed = ObservedModelStats {
+        provider: ProviderKind::Claude,
+        model: "claude-opus-5-5".to_owned(),
+        sessions: 2,
+        turns: 20,
+        compactions: 0,
+        total_usage: TokenUsage::default(),
+        total_reported_cost_usd: 0.0,
+        max_context_tokens: 90_000,
+        observed_context_window: Some(200_000),
+        avg_cache_hit_percent: None,
+        last_seen: None,
+    };
+
+    let mut cfg = AutocompactSettings::default();
+    let (resolved, used_obs) = cfg.resolve_model_profile_with_observed(
+        ProviderKind::Claude,
+        Some("claude-opus-5-5"),
+        Some(&observed),
+    );
+    assert!(used_obs);
+    assert_eq!(resolved.context_window, 200_000);
+
+    cfg.models.insert(
+        "claude/claude-opus-5-5".to_owned(),
+        ModelProfileOverride {
+            context_window: Some(500_000),
+            ..ModelProfileOverride::default()
+        },
+    );
+    let (manual, used_obs_manual) = cfg.resolve_model_profile_with_observed(
+        ProviderKind::Claude,
+        Some("claude-opus-5-5"),
+        Some(&observed),
+    );
+    assert!(!used_obs_manual);
+    assert_eq!(manual.context_window, 500_000);
+}
+
+#[test]
+fn calibration_schedule_serializes_and_checks_due_state() {
+    use chrono::{TimeDelta, Utc};
+
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.autocompact.calibration_type, CalibrationType::Manual);
+    assert_eq!(
+        cfg.autocompact.calibration_interval,
+        CalibrationInterval::SEVEN_DAYS
+    );
+
+    cfg.autocompact.calibration_type = CalibrationType::Periodic;
+    cfg.autocompact.calibration_interval = CalibrationInterval::THREE_DAYS;
+    let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+    let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize");
+    assert_eq!(
+        decoded.autocompact.calibration_type,
+        CalibrationType::Periodic
+    );
+    assert_eq!(
+        decoded.autocompact.calibration_interval,
+        CalibrationInterval::THREE_DAYS
+    );
+
+    assert!(CalibrationInterval::try_from(MIN_CALIBRATION_INTERVAL_SECS - 1).is_err());
+
+    let now = Utc::now();
+    assert!(decoded.autocompact.is_calibration_due(None, now));
+    assert!(
+        decoded
+            .autocompact
+            .is_calibration_due(Some(now - TimeDelta::days(3)), now)
+    );
+    assert!(
+        !decoded
+            .autocompact
+            .is_calibration_due(Some(now - TimeDelta::hours(71)), now)
+    );
+
+    cfg.autocompact.calibration_type = CalibrationType::Manual;
+    assert!(!cfg.autocompact.is_calibration_due(None, now));
+
+    cfg.autocompact.calibration_type = CalibrationType::Auto;
+    assert!(cfg.autocompact.is_calibration_due(Some(now), now));
+}
+
+#[test]
+fn resolve_autocompact_mode_for_model_respects_per_model_mode_and_project_cap() {
+    use toly_core::{AutocompactMode, ModelProfileOverride};
+
+    let mut global = AutocompactSettings::default();
+    global.models.insert(
+        "claude/claude-opus-4-6".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Adaptive),
+            auto_calibrated: true,
+            ..ModelProfileOverride::default()
+        },
+    );
+    global.models.insert(
+        "claude/claude-sonnet-4-6".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Observe),
+            auto_calibrated: true,
+            ..ModelProfileOverride::default()
+        },
+    );
+    let account: AccountId = "work".parse().expect("valid account id");
+
+    let opus = resolve_autocompact_mode_for_model(
+        &global,
+        None,
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-opus-4-6"),
+    );
+    assert_eq!(opus.effective, AutocompactMode::Adaptive);
+    assert_eq!(opus.source, "global.model");
+
+    let sonnet = resolve_autocompact_mode_for_model(
+        &global,
+        None,
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-sonnet-4-6"),
+    );
+    assert_eq!(sonnet.effective, AutocompactMode::Observe);
+    assert_eq!(sonnet.source, "global.model");
+
+    let project = AutocompactSettings {
+        mode: AutocompactMode::Observe,
+        ..AutocompactSettings::default()
+    };
+    let capped = resolve_autocompact_mode_for_model(
+        &global,
+        Some(&project),
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-opus-4-6"),
+    );
+    assert_eq!(capped.effective, AutocompactMode::Observe);
+}
+
+#[test]
+fn runtime_state_persists_last_calibrated_at() {
+    use crate::RuntimeState;
+    use chrono::Utc;
+
+    let now = Utc::now();
+    let state = RuntimeState {
+        last_calibrated_at: Some(now),
+        ..RuntimeState::default()
+    };
+    let json = serde_json::to_string(&state).expect("serialize state");
+    let decoded: RuntimeState = serde_json::from_str(&json).expect("deserialize state");
+    assert_eq!(decoded.last_calibrated_at, Some(now));
+}
+
+#[test]
+fn rename_account_updates_id_and_in_config_references() {
+    use toly_core::{AutocompactMode, CoreError};
+
+    let mut config = AppConfig::default();
+    connect(&mut config, "copilot-old", ProviderKind::Copilot);
+    let connected_at = config.accounts[0].connected_at;
+    let shade = config.accounts[0].shade;
+
+    let mut opencode = account("opencode-main", ProviderKind::Opencode);
+    opencode.opencode_copilot_account = Some("copilot-old".parse().expect("id"));
+    config.connect_account(opencode, Utc::now(), test_shades);
+    config.autocompact.accounts.insert(
+        "copilot-old".parse().expect("id"),
+        AutocompactMode::Adaptive,
+    );
+
+    let old_id: AccountId = "copilot-old".parse().expect("id");
+    let new_id: AccountId = "copilot-work".parse().expect("id");
+    let other_id: AccountId = "opencode-main".parse().expect("id");
+    let missing_id: AccountId = "missing".parse().expect("id");
+
+    assert_eq!(
+        config.rename_account(&old_id, &old_id),
+        Ok(false),
+        "same id is a no-op"
+    );
+    assert_eq!(
+        config.rename_account(&missing_id, &new_id),
+        Err(CoreError::AccountNotFound {
+            id: missing_id.clone()
+        })
+    );
+    assert_eq!(
+        config.rename_account(&old_id, &other_id),
+        Err(CoreError::AccountAlreadyExists {
+            id: other_id.clone()
+        })
+    );
+
+    assert_eq!(config.rename_account(&old_id, &new_id), Ok(true));
+    assert!(config.find_account(&old_id).is_none());
+    let renamed = config.find_account(&new_id).expect("renamed account");
+    assert_eq!(config.accounts[0].id, new_id);
+    assert_eq!(renamed.connected_at, connected_at);
+    assert_eq!(renamed.shade, shade);
+    assert_eq!(
+        config
+            .find_account(&other_id)
+            .expect("opencode")
+            .opencode_copilot_account
+            .as_ref(),
+        Some(&new_id)
+    );
+    assert!(!config.autocompact.accounts.contains_key(&old_id));
+    assert_eq!(
+        config.autocompact.accounts.get(&new_id).copied(),
+        Some(AutocompactMode::Adaptive)
+    );
 }

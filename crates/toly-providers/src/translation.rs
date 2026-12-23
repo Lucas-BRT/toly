@@ -13,7 +13,7 @@ pub(crate) mod parse;
 mod tests;
 
 use crate::AdapterRegistry;
-use toly_core::{ModelBucket, ProviderKind};
+use toly_core::{ModelBucket, ProviderKind, ResumeMode};
 
 /// What the arguments of a run ask for, in no CLI's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,6 +97,10 @@ pub trait ArgDialect: Send + Sync {
     /// Whether `args` resume a conversation of this CLI.
     fn resumes(&self, args: &[String]) -> bool;
 
+    /// CLI arguments to resume a conversation according to `mode`, or `None` when
+    /// the CLI has no native support for that mode.
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>>;
+
     /// Reads `args` as this CLI would.
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>);
 
@@ -104,27 +108,47 @@ pub trait ArgDialect: Send + Sync {
     fn render(&self, intent: &LaunchIntent, model: Option<&str>) -> Translation;
 }
 
-/// The options taken to resume a conversation of a CLI toly does not know.
-const COMMON_RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
-
 /// Whether `args`, written for `provider`, resume a conversation.
 #[must_use]
 pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
-    if let Some(dialect) = AdapterRegistry.adapter_for(provider).arg_dialect() {
-        return dialect.resumes(args);
-    }
-    args.iter().any(|arg| {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        COMMON_RESUME_FLAGS.contains(&name)
-    })
+    AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .resumes(args)
+}
+
+/// CLI arguments to resume a conversation on `provider` according to `mode`, or `None`
+/// when `provider` has no native flag/subcommand for that mode.
+#[must_use]
+pub fn resume_arguments(provider: ProviderKind, mode: &ResumeMode) -> Option<Vec<String>> {
+    AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .resume_args(mode)
+}
+
+/// Whether `args`, written for `provider`, ask its CLI to answer headless without an
+/// interactive interface.
+#[must_use]
+pub fn is_headless(provider: ProviderKind, args: &[String]) -> bool {
+    AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .parse(args)
+        .0
+        .headless
 }
 
 /// The model `args`, written for `provider`, ask its CLI to run, without any variant
-/// after `#`. `None` if they name none, or for a CLI toly does not know.
+/// after `#`. `None` if they name none.
 #[must_use]
 pub fn model_asked_for(provider: ProviderKind, args: &[String]) -> Option<ModelBucket> {
-    let dialect = AdapterRegistry.adapter_for(provider).arg_dialect()?;
-    let model = dialect.parse(args).0.model?;
+    let model = AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .parse(args)
+        .0
+        .model?;
     let name = model
         .split_once('#')
         .map_or(model.as_str(), |(name, _)| name);
@@ -148,16 +172,8 @@ pub fn translate(
         };
     }
     let registry = AdapterRegistry;
-    let (Some(source), Some(target)) = (
-        registry.adapter_for(from).arg_dialect(),
-        registry.adapter_for(to).arg_dialect(),
-    ) else {
-        // The arguments of a custom CLI mean whatever it says they mean.
-        return Translation {
-            args: Vec::new(),
-            losses: vec![Loss::new(args.join(" "), LossKind::Unknown)],
-        };
-    };
+    let source = registry.adapter_for(from).arg_dialect();
+    let target = registry.adapter_for(to).arg_dialect();
     let (intent, mut losses) = source.parse(args);
     let model = intent.model.as_deref().and_then(model_on_target);
     if let (Some(name), None) = (&intent.model, &model) {

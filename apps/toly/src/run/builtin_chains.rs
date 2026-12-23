@@ -155,6 +155,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             remaining: left.map(|left| RemainingPercent::try_from(left).expect("percent")),
             resets_at: None,
+            remaining_hundredths: None,
         });
         status
     }

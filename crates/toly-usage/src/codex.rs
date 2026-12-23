@@ -1,5 +1,7 @@
 //! How the quota of a Codex account is read.
 
+pub mod statusline;
+
 use crate::text::AUTH_REQUIRED_MARKER;
 use crate::{ProbeCommand, ProbeOutput, QuotaServer, QuotaSource, StructuredReading, UsageError};
 use chrono::{DateTime, Utc};
@@ -45,6 +47,7 @@ impl QuotaSource for CodexUsage {
                     bucket: ModelBucket::default_bucket(),
                     remaining: None,
                     resets_at: None,
+                    remaining_hundredths: None,
                 }],
                 ..ProbeOutput::default()
             });

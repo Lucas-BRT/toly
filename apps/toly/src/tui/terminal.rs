@@ -3,17 +3,18 @@
 use crate::notice::LogMute;
 use anyhow::{Context, Result};
 use crossterm::cursor::Show;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{execute, queue};
-use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout, Write};
 use std::panic;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Set while the interface owns the terminal, so that it is restored exactly once.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -189,6 +190,45 @@ impl TerminalGuard {
                 .clear()
                 .context("failed to redraw the terminal")?;
             self.terminal.swap_buffers();
+        }
+        Ok(())
+    }
+}
+
+/// Terminal ownership boundary for launching a child process and reclaiming the dashboard.
+pub(in crate::tui) trait TerminalSession {
+    /// Draws one TUI frame while the dashboard owns the terminal.
+    fn draw_frame(&mut self, render: impl FnOnce(&mut Frame<'_>)) -> Result<()>;
+
+    /// Hands terminal control to a child process.
+    fn release(&mut self);
+
+    /// Takes terminal control back after a child process exits or errors.
+    fn reclaim(&mut self) -> Result<()>;
+
+    /// Discards any key presses buffered while the child owned the terminal.
+    fn discard_typed_ahead(&mut self) -> Result<()>;
+}
+
+impl TerminalSession for TerminalGuard {
+    fn draw_frame(&mut self, render: impl FnOnce(&mut Frame<'_>)) -> Result<()> {
+        self.terminal
+            .draw(render)
+            .context("failed to draw TUI frame")?;
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        Self::release(self);
+    }
+
+    fn reclaim(&mut self) -> Result<()> {
+        Self::reclaim(self)
+    }
+
+    fn discard_typed_ahead(&mut self) -> Result<()> {
+        while event::poll(Duration::ZERO).context("failed to poll terminal events")? {
+            event::read().context("failed to read terminal event")?;
         }
         Ok(())
     }

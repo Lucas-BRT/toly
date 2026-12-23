@@ -396,3 +396,73 @@ impl ManagedArtifact for UserData {
         Ok(removed)
     }
 }
+
+/// Links `toly skill add` made in each CLI's skills folder, removed with the data they point
+/// into.
+pub struct SkillLinks;
+
+impl ManagedArtifact for SkillLinks {
+    fn label(&self) -> &'static str {
+        "skills"
+    }
+
+    fn install(&self, _app: &App) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
+        Ok(crate::ops::skill::links(app)?
+            .iter()
+            .map(|link| link.display().to_string())
+            .collect())
+    }
+
+    fn remove(&self, app: &App) -> Result<Vec<String>> {
+        let mut removed = Vec::new();
+        for link in crate::ops::skill::links(app)? {
+            fs::remove_file(&link)
+                .with_context(|| format!("failed to remove {}", link.display()))?;
+            removed.push(format!("removed {}", link.display()));
+        }
+        Ok(removed)
+    }
+}
+
+/// MCP servers in your home's files that `toly mcp add --secret` set to run a wrapper in
+/// toly's data, removed with that data.
+pub struct McpWrappers;
+
+impl ManagedArtifact for McpWrappers {
+    fn label(&self) -> &'static str {
+        "mcp"
+    }
+
+    fn install(&self, _app: &App) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
+        let home = &app.paths.home_dir;
+        Ok(crate::ops::mcp_secret::wrapped_servers(app)?
+            .into_iter()
+            .map(|(provider, name)| {
+                format!(
+                    "server '{name}' in {} (runs a --secret wrapper)",
+                    toly_providers::mcp_manage::host_file(home, provider).display()
+                )
+            })
+            .collect())
+    }
+
+    fn remove(&self, app: &App) -> Result<Vec<String>> {
+        let home = &app.paths.home_dir;
+        let mut removed = Vec::new();
+        for (provider, name) in crate::ops::mcp_secret::wrapped_servers(app)? {
+            let file = toly_providers::mcp_manage::host_file(home, provider);
+            toly_providers::mcp_manage::set_host_server(home, provider, &name, None)
+                .with_context(|| format!("failed to remove '{name}' from {}", file.display()))?;
+            removed.push(format!("removed server '{name}' from {}", file.display()));
+        }
+        Ok(removed)
+    }
+}

@@ -205,7 +205,8 @@ impl ProbeBatch {
             .windows
             .iter()
             .any(|w| w.remaining.is_some() || w.is_unlimited())
-            || status.key_budget.is_some();
+            || status.key_budget.is_some()
+            || !status.metrics.is_empty();
         let unmeasured = if !has_measured_quota && window_count > 0 {
             " (auth only, quota unmeasured)"
         } else {
@@ -632,6 +633,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             remaining: percent.map(|value| RemainingPercent::try_from(value).expect("percent")),
             resets_at: None,
+            remaining_hundredths: None,
         }
     }
 

@@ -45,4 +45,38 @@ pub enum StoreError {
     /// JSON state serialization failed.
     #[error("failed to serialize state: {0}")]
     StateSerialize(#[from] serde_json::Error),
+
+    /// The telemetry database failed.
+    #[error("telemetry database error at {path}: {source}")]
+    Sqlite {
+        /// Database file.
+        path: PathBuf,
+        /// Underlying `SQLite` error.
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    /// The telemetry database was written by a newer toly; this one only reads it.
+    #[error(
+        "{path} uses telemetry schema {found}, newer than this toly's {supported}; update toly to record telemetry again"
+    )]
+    NewerTelemetrySchema {
+        /// Database file.
+        path: PathBuf,
+        /// Schema found in the file.
+        found: i32,
+        /// Newest schema this build writes.
+        supported: i32,
+    },
+
+    /// Task specification failed validation.
+    #[error("invalid task specification: {0}")]
+    InvalidTaskSpec(String),
+
+    /// Another task controller already holds the exclusive lock for this worktree.
+    #[error("worktree is locked by another running task: {path}")]
+    WorktreeBusy {
+        /// Canonical worktree path that is currently locked.
+        path: PathBuf,
+    },
 }

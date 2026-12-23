@@ -1,53 +1,31 @@
-//! What has to be said yes to before a run moves: lost arguments or paid usage.
+//! What has to be said yes to before a run starts: lost arguments or paid usage.
 
 use crate::app::App;
 use crate::run::builtin_chains;
 use crate::run::builtin_chains::BuiltinChain;
 use crate::run::decision::{Selection, SelectionReason};
 use crate::run::handover::{Carried, HandoverQuestion};
-use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::observer::RunObserver;
 use crate::run::paid_usage::PaidQuestion;
 use crate::run::routing::request::RunRequest;
-use crate::run::spawn::AgentExit;
 use anyhow::Result;
 use chrono::Utc;
-use std::io;
-use std::io::Write;
-use toly_core::{AccountId, ProviderKind};
+use toly_core::ProviderKind;
 use toly_store::{ProjectConfig, RuntimeState};
 
-/// Has the user's say on going on to `next`: a question when arguments would be left
-/// behind, and otherwise the failover confirmation when an agent already ran.
-pub(in crate::run::routing) fn confirm_move(
+/// Has the user's say on launching `next` when arguments would be left behind.
+pub(in crate::run::routing) fn confirm_handover(
     observer: &mut dyn RunObserver,
     handover: Option<&Carried>,
     next: &Selection,
-    failing_over: bool,
 ) -> Result<bool> {
     let Some(carried) = handover.filter(|carried| carried.drops_something()) else {
-        return if failing_over {
-            observer.confirm_failover(next)
-        } else {
-            Ok(true)
-        };
+        return Ok(true);
     };
-    let question = HandoverQuestion {
+    observer.confirm_handover(&HandoverQuestion {
         account: next.account.id.clone(),
         carried: carried.clone(),
-    };
-    if observer.confirm_handover(&question)? {
-        return Ok(true);
-    }
-    if failing_over {
-        let _ = writeln!(
-            io::stderr(),
-            "toly: not switching to '{}': not every argument can be carried over (toly asks \
-             only in a terminal)",
-            question.account
-        );
-        observer.no_failover(NoFailover::HandoverDeclined);
-    }
-    Ok(false)
+    })
 }
 
 impl App {
@@ -76,8 +54,7 @@ impl App {
             .map(|target| target.provider))
     }
 
-    /// How the arguments of `req` change for `next`, whether the run starts there or
-    /// fails over to it.
+    /// How the arguments of `req` change for `next`.
     pub(in crate::run::routing) fn handover(
         &self,
         req: &RunRequest,
@@ -112,7 +89,6 @@ impl App {
         &self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
-        failed_accounts: &[(AccountId, AgentExit)],
         state: &RuntimeState,
     ) -> Result<Option<Selection>> {
         if req.require_quota || req.account.is_some() {
@@ -127,7 +103,6 @@ impl App {
                     .accounts
                     .iter()
                     .filter(|account| account.enabled && account.provider == target.provider)
-                    .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
                     .filter(|account| {
                         state
                             .status_for(&account.id)

@@ -59,7 +59,6 @@ links your whole home except:
 - other login locations: `~/.config/anthropic` and `~/.local/share/keyrings`,
   plus `~/.config/gcloud` for `agy` and `opencode`, and `~/.aws` and `~/.azure`
   for `opencode`;
-- for `custom`, the paths given with `--login-path`;
 - `~/.cache`, `~/.local/state`, `~/.config/toly` and toly's data.
 
 A file the profile already has is never replaced or moved by this sharing.
@@ -71,12 +70,6 @@ A file the profile already has is never replaced or moved by this sharing.
 | `copilot` | Skills, instructions, `copilot-instructions.md` and agents. From `mcp-config.json`, only `mcpServers`. |
 | `agy` | `~/.agents`, and under `~/.gemini`: `GEMINI.md`, `skills`, `antigravity-cli/skills` and `config/{mcp_config.json,hooks.json,plugins,skills}`. From the `settings.json` files, only MCP keys. |
 | `opencode` | `~/.agents`, `~/.claude/skills`, and under `~/.config/opencode`: `AGENTS.md`, `skills`, `plugins`, `commands`, `agent` and `agents`. From `opencode.json`, only `mcp`, `plugin` and `instructions`. |
-| `custom` | Nothing extra. |
-
-A `custom` account needs `add --login-path <PATH>`, repeated for each place where
-the CLI keeps its login, because toly cannot know it. **A wrong or missing
-path leaves that login shared with your home and with other accounts.** An entry
-in `config.toml` without `login_paths` does not get your home.
 
 - **Linked entries are your real files.** Writing or deleting through a link
   changes them, and every account that links an entry sees the change.
@@ -120,8 +113,13 @@ default sharing off for one account.
 
 ## What is not separated
 
-The system keyring (Secret Service) is reachable from every profile, and toly
-does not block it. Check which identity a new account actually uses.
+The system keyring (Secret Service) is reachable from every profile by default.
+Pass `add --isolate-keyring`, or set `isolate_keyring = true` in `config.toml`,
+to cut Secret Service access for an account (`DBUS_SESSION_BUS_ADDRESS=disabled:`
+and `GNOME_KEYRING_CONTROL` stripped) so logins fall back to files in the
+isolated profile. Trade-off: the agent and commands it launches also lose D-Bus
+desktop notifications and keyring-backed credential helpers. Check which
+identity a new account actually uses.
 
 | Provider | Limit |
 | --- | --- |
@@ -167,7 +165,7 @@ written through a link stays there.
 | `toly add <provider> <id>` | Login files left in a profile with the same provider and id. Only with `--replace-login`; otherwise it is refused. | No | No |
 | `toly import` | With `--replace-login`, a login left in a kept profile is written over; otherwise that CLI is skipped. With `--refresh`, the copies of registered accounts are written over. tayassu 0.6.1 writes over a kept login without the flag. | No | No |
 | `toly import --move-auth` | Certain files in your real home. | No | No |
-| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential. | Yes, unless `--yes` | `run` sessions only. tayassu 0.6.1: no. |
+| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential, the links `toly skill add` made in each CLI's skills folder, and the MCP servers in your home's files that run a `toly mcp add --secret` wrapper. | Yes, unless `--yes` | `run` sessions only. tayassu 0.6.1: no. |
 
 `import` and `uninstall` have `--dry-run`; use it first. Close all agents before
 removing accounts or purging.

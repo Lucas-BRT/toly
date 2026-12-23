@@ -24,7 +24,7 @@ impl AgentTarget {
         }
     }
 
-    /// The request `toly run <target>` makes, with failover.
+    /// The request `toly run <target>` makes.
     pub(crate) fn request(&self, dry_run: bool) -> RunRequest {
         let (provider, chain) = match self {
             Self::Provider(provider) => (Some(*provider), None),
@@ -36,16 +36,17 @@ impl AgentTarget {
             chain,
             model: None,
             policy: None,
+            autocompact: None,
             dry_run,
             require_quota: false,
-            failover: true,
+            resume: None,
             args: Vec::new(),
         }
     }
 }
 
 impl RunRequest {
-    /// The request `toly run --account <id>` makes. A named account never fails over.
+    /// The request `toly run --account <id>` makes.
     pub(crate) fn on_account(account: AccountId) -> Self {
         Self {
             account: Some(account),
@@ -53,9 +54,10 @@ impl RunRequest {
             chain: None,
             model: None,
             policy: None,
+            autocompact: None,
             dry_run: false,
             require_quota: false,
-            failover: false,
+            resume: None,
             args: Vec::new(),
         }
     }
@@ -191,9 +193,16 @@ codex = "codex-b"
             .map(|selection| selection.account.id.to_string())
     }
 
-    /// Each test runs in its own process under nextest, so it may change directory.
+    /// Restores the original cwd on drop so `cargo test` runs remain isolated.
     #[test]
     fn every_route_names_the_account_toly_where_names_on_the_same_data() {
+        struct CwdGuard(std::path::PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = env::set_current_dir(&self.0);
+            }
+        }
+        let _restore_cwd = CwdGuard(env::current_dir().expect("original cwd"));
         let dir = TempDir::new().expect("temp dir");
         let project_dir = dir.path().join("project");
         fs::create_dir_all(&project_dir).expect("project dir");

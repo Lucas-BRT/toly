@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Toly dashboard prototype</title>
+    <link rel="stylesheet" href="prototype.css" />
+  </head>
+  <body>
+    <header aria-label="Prototype controls">
+      <strong>Toly <span>/ Prototype</span></strong>
+      <label
+        >Grid
+        <select id="size">
+          <option>80×24</option>
+          <option selected>120×40</option>
+          <option>200×55</option>
+        </select></label
+      >
+      <label
+        >Accounts
+        <select id="count">
+          <option>2</option>
+          <option selected>8</option>
+        </select></label
+      >
+      <label
+        >Screen
+        <select id="screen"></select
+      ></label>
+      <label
+        >Scenario
+        <select id="scenario">
+          <option>Normal</option>
+          <option>Cooling down</option>
+          <option>Out of quota</option>
+          <option>Login needed</option>
+          <option>Probing</option>
+          <option>Rate-limited run</option>
+          <option>Paid usage</option>
+        </select></label
+      >
+      <label><input id="mono" type="checkbox" /> NO_COLOR</label>
+    </header>
+    <main aria-label="Terminal preview">
+      <div
+        id="terminal"
+        tabindex="0"
+        role="application"
+        aria-label="Toly dashboard. Press question mark for keys."
+      ></div>
+    </main>
+    <noscript>Enable JavaScript to use the terminal prototype.</noscript>
+    <script>
+      // ?size=80x24&accounts=2 preselects the controls (handy for screenshots).
+      const q = new URLSearchParams(location.search);
+      if (q.get('size')) document.getElementById('size').value = q.get('size').replace('x', '×');
+      if (q.get('accounts')) document.getElementById('count').value = q.get('accounts');
+    </script>
+    <script src="fixtures.js"></script>
+    <script src="grid.js"></script>
+    <script src="pages.js"></script>
+    <script src="settings.js"></script>
+    <script src="interaction.js"></script>
+  </body>
+</html>

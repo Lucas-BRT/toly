@@ -1,8 +1,9 @@
+use crate::run::browser;
 use crate::run::session::Console;
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Stdio};
 use std::thread;
@@ -12,7 +13,7 @@ use toly_providers::process::run_bounded_output;
 use toly_providers::{
     AdapterRegistry, AuthFlow, CredentialTransfer, ENV_HOME, ENV_XDG_CACHE_HOME,
     ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, HostDiscovery, HostToken,
-    ProfileEnvironment,
+    IsolationStrategy, ProfileEnvironment, is_headless,
 };
 use toly_store::XdgPaths;
 
@@ -25,8 +26,11 @@ pub const SIGINT_EXIT_CODE: i32 = 130;
 /// Maximum trailing stderr bytes buffered in memory during `toly run` for passive rate-limit detection.
 const MAX_CAPTURED_STDERR_BYTES: usize = 64 * 1024;
 
-/// Chunk size in bytes used when forwarding child stderr to the user's terminal.
-const STDERR_READ_CHUNK_BYTES: usize = 4096;
+/// Maximum trailing stdout bytes buffered in memory for headless staged runs (`spawn_capturing_output`).
+const MAX_CAPTURED_STDOUT_BYTES: usize = 256 * 1024;
+
+/// Chunk size in bytes used when forwarding or draining child stdio pipes.
+const STREAM_READ_CHUNK_BYTES: usize = 4096;
 
 /// Timeout when asking a host program for a token before starting a provider CLI.
 const HOST_TOKEN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,6 +82,8 @@ impl From<ExitStatus> for AgentExit {
 
 pub struct RunOutcome {
     pub status: ExitStatus,
+    #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+    pub captured_stdout: String,
     pub captured_stderr: String,
 }
 
@@ -149,6 +155,10 @@ fn apply_runtime_spawn_env(
     for (key, value) in paths.host_preservation_env() {
         cmd.env(key, value);
     }
+    cmd.env(
+        crate::integrations::statusline::ENV_SESSION_STARTED_AT,
+        chrono::Utc::now().to_rfc3339(),
+    );
     if !account.isolates_tools()
         && let Some(token) = AdapterRegistry
             .adapter_for(account.provider)
@@ -163,6 +173,48 @@ fn apply_runtime_spawn_env(
         cmd.env(token.variable, value);
     }
     profile.apply_to_command(cmd);
+    apply_browser_shim(
+        cmd,
+        profile,
+        account.isolate_keyring,
+        &paths.shim_dir(),
+        browser::host_pairs_from_process(&paths.home_dir),
+    );
+}
+
+/// Makes the provider CLI's browser launch run in the host environment, not the profile's.
+///
+/// Only a profile with its own `HOME` or without the desktop bus needs this. A shim that
+/// cannot be written is logged and skipped: the login URL can still be opened by hand.
+fn apply_browser_shim(
+    cmd: &mut ProcessCommand,
+    profile: &ProfileEnvironment,
+    isolate_keyring: bool,
+    shim_dir: &Path,
+    host: Vec<(String, String)>,
+) {
+    let fake_home = matches!(profile.strategy, IsolationStrategy::FakeHome { .. });
+    if !fake_home && !isolate_keyring {
+        return;
+    }
+    let shim = match browser::install_shim(shim_dir) {
+        Ok(shim) => shim,
+        Err(error) => {
+            tracing::warn!(%error, "could not install the browser shim; open login URLs by hand");
+            return;
+        }
+    };
+    let host_path = host
+        .iter()
+        .find(|(name, _)| name == "TOLY_HOST_PATH")
+        .map(|(_, value)| value.clone());
+    let mut dirs = vec![shim_dir.to_path_buf()];
+    dirs.extend(host_path.iter().flat_map(env::split_paths));
+    if let Ok(joined) = env::join_paths(dirs) {
+        cmd.env("PATH", joined);
+    }
+    cmd.env("BROWSER", shim);
+    cmd.envs(host);
 }
 
 fn query_host_token(token: HostToken, real_home: &Path) -> Option<String> {
@@ -220,8 +272,46 @@ pub fn spawn_interactive(
     Ok(())
 }
 
-/// Spawns the agent CLI with inherited stdin/stdout and teed stderr (retaining a rolling tail
-/// of [`MAX_CAPTURED_STDERR_BYTES`] for rate-limit detection even in long sessions).
+/// How child `stderr` is surfaced to the parent's `stderr` while the agent runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StderrMode {
+    /// Forward chunks to `io::stderr()` as they arrive.
+    LiveTee,
+    /// Buffer the rolling tail silently while the child owns the TTY, replaying it to
+    /// `io::stderr()` only after `child.wait()` if the child exits non-zero.
+    BufferedOnFailure,
+}
+
+impl StderrMode {
+    /// Selects live streaming for headless or non-TTY runs, and buffered-on-failure for
+    /// interactive TTY sessions where raw-mode terminal output would corrupt the child's UI.
+    #[must_use]
+    pub fn for_run(provider: ProviderKind, args: &[String]) -> Self {
+        Self::from_terminal_and_headless(
+            io::stdin().is_terminal(),
+            io::stdout().is_terminal(),
+            is_headless(provider, args),
+        )
+    }
+
+    const fn from_terminal_and_headless(
+        stdin_is_tty: bool,
+        stdout_is_tty: bool,
+        headless: bool,
+    ) -> Self {
+        if stdin_is_tty && stdout_is_tty && !headless {
+            Self::BufferedOnFailure
+        } else {
+            Self::LiveTee
+        }
+    }
+}
+
+/// Spawns the agent CLI with inherited stdin/stdout and captured stderr (retaining a rolling
+/// tail of [`MAX_CAPTURED_STDERR_BYTES`] for rate-limit detection even in long sessions).
+///
+/// Interactive TTY runs buffer stderr silently while the child owns the terminal and replay
+/// the captured tail only after exit on failure; headless and non-TTY runs stream live.
 pub fn spawn_capturing_stderr(
     account: &AccountConfig,
     executable: &Path,
@@ -229,10 +319,39 @@ pub fn spawn_capturing_stderr(
     paths: &XdgPaths,
     args: &[String],
 ) -> Result<RunOutcome> {
+    spawn_with_pipes(account, executable, profile, paths, args, false)
+}
+
+/// Spawns the agent CLI with inherited stdin and captured stdout + stderr (retaining rolling
+/// tails of [`MAX_CAPTURED_STDOUT_BYTES`] and [`MAX_CAPTURED_STDERR_BYTES`]) for headless stages.
+#[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+pub fn spawn_capturing_output(
+    account: &AccountConfig,
+    executable: &Path,
+    profile: &ProfileEnvironment,
+    paths: &XdgPaths,
+    args: &[String],
+) -> Result<RunOutcome> {
+    spawn_with_pipes(account, executable, profile, paths, args, true)
+}
+
+fn spawn_with_pipes(
+    account: &AccountConfig,
+    executable: &Path,
+    profile: &ProfileEnvironment,
+    paths: &XdgPaths,
+    args: &[String],
+    capture_stdout: bool,
+) -> Result<RunOutcome> {
+    let mode = StderrMode::for_run(account.provider, args);
     let mut cmd = ProcessCommand::new(executable);
     cmd.args(args)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .stderr(Stdio::piped());
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
@@ -243,37 +362,72 @@ pub fn spawn_capturing_stderr(
             account.id
         )
     })?;
-    tee_until_exit(child, executable)
+    let mut stderr = io::stderr();
+    collect_output_until_exit(child, executable, mode, &mut stderr)
 }
 
-/// Waits for `child`, forwarding its stderr and keeping the tail of it.
-fn tee_until_exit(mut child: Child, executable: &Path) -> Result<RunOutcome> {
-    let mut stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
-    let tee_handle = thread::spawn(move || -> String {
-        let mut ring = VecDeque::with_capacity(MAX_CAPTURED_STDERR_BYTES.min(16 * 1024));
-        let mut buf = [0u8; STDERR_READ_CHUNK_BYTES];
-        let mut stderr = io::stderr();
-        while let Ok(read_bytes) = stderr_pipe.read(&mut buf) {
-            if read_bytes == 0 {
-                break;
-            }
-            let chunk = &buf[..read_bytes];
-            let _ = stderr.write_all(chunk);
-            let _ = stderr.flush();
-            append_rolling_tail(&mut ring, chunk, MAX_CAPTURED_STDERR_BYTES);
-        }
-        decode_rolling_utf8(ring)
-    });
+/// Waits for `child`, capturing rolling tails of piped stdout (when piped) and stderr, and either
+/// streaming stderr live or replaying it to `sink` after exit when the child fails.
+fn collect_output_until_exit<W: Write + Send>(
+    mut child: Child,
+    executable: &Path,
+    mode: StderrMode,
+    sink: &mut W,
+) -> Result<RunOutcome> {
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
+    let (status, captured_stdout, captured_stderr) = thread::scope(|scope| {
+        let live_sink = matches!(mode, StderrMode::LiveTee).then_some(&mut *sink);
+        let stderr_handle =
+            scope.spawn(move || drain_stream(stderr_pipe, live_sink, MAX_CAPTURED_STDERR_BYTES));
+        let stdout_handle = stdout_pipe.map(|pipe| {
+            scope.spawn(move || drain_stream::<_, io::Sink>(pipe, None, MAX_CAPTURED_STDOUT_BYTES))
+        });
 
-    let status = child
-        .wait()
-        .with_context(|| format!("failed waiting on '{}'", executable.display()))?;
-    let captured_stderr = tee_handle.join().unwrap_or_default();
+        let status = child
+            .wait()
+            .with_context(|| format!("failed waiting on '{}'", executable.display()));
+        let captured_stderr = stderr_handle.join().unwrap_or_default();
+        let captured_stdout =
+            stdout_handle.map_or_default(|handle| handle.join().unwrap_or_default());
+        (status, captured_stdout, captured_stderr)
+    });
+    let status = status?;
+
+    if mode == StderrMode::BufferedOnFailure && !status.success() && !captured_stderr.is_empty() {
+        let _ = sink.write_all(captured_stderr.as_bytes());
+        if !captured_stderr.ends_with('\n') {
+            let _ = sink.write_all(b"\n");
+        }
+        let _ = sink.flush();
+    }
 
     Ok(RunOutcome {
         status,
+        captured_stdout,
         captured_stderr,
     })
+}
+
+fn drain_stream<R: Read, W: Write>(
+    mut pipe: R,
+    mut live_sink: Option<&mut W>,
+    cap: usize,
+) -> String {
+    let mut ring = VecDeque::with_capacity(cap.min(16 * 1024));
+    let mut buf = [0u8; STREAM_READ_CHUNK_BYTES];
+    while let Ok(read_bytes) = pipe.read(&mut buf) {
+        if read_bytes == 0 {
+            break;
+        }
+        let chunk = &buf[..read_bytes];
+        if let Some(out) = live_sink.as_deref_mut() {
+            let _ = out.write_all(chunk);
+            let _ = out.flush();
+        }
+        append_rolling_tail(&mut ring, chunk, cap);
+    }
+    decode_rolling_utf8(ring)
 }
 
 fn append_rolling_tail(ring: &mut VecDeque<u8>, chunk: &[u8], cap: usize) {
@@ -301,6 +455,90 @@ fn decode_rolling_utf8(ring: VecDeque<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toly_providers::IsolationStrategy;
+
+    fn browser_host() -> Vec<(String, String)> {
+        vec![
+            ("TOLY_HOST_HOME".to_owned(), "/home/real".to_owned()),
+            ("TOLY_HOST_PATH".to_owned(), "/usr/bin".to_owned()),
+        ]
+    }
+
+    fn env_of(cmd: &ProcessCommand, key: &str) -> Option<String> {
+        cmd.get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_home_profile_puts_the_browser_shim_first_on_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::FakeHome {
+                shared_links: Vec::new(),
+            },
+        );
+        let shim_dir = tmp.path().join("shared").join("bin");
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(&mut cmd, &profile, false, &shim_dir, browser_host());
+
+        assert!(shim_dir.join(browser::SHIM_NAME).is_file());
+        let path = env_of(&cmd, "PATH").expect("PATH set");
+        assert!(
+            path.starts_with(&format!("{}:", shim_dir.display())),
+            "{path}"
+        );
+        assert!(path.ends_with(":/usr/bin"), "{path}");
+        assert_eq!(
+            env_of(&cmd, "BROWSER"),
+            Some(shim_dir.join(browser::SHIM_NAME).display().to_string())
+        );
+        assert_eq!(
+            env_of(&cmd, "TOLY_HOST_HOME").as_deref(),
+            Some("/home/real")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_keyring_also_gets_the_browser_shim() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar { var_name: "X_HOME" },
+        );
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(
+            &mut cmd,
+            &profile,
+            true,
+            &tmp.path().join("bin"),
+            browser_host(),
+        );
+        assert!(env_of(&cmd, "PATH").is_some());
+    }
+
+    #[test]
+    fn native_profile_without_isolated_keyring_is_left_alone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            tmp.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar { var_name: "X_HOME" },
+        );
+        let mut cmd = ProcessCommand::new("true");
+        apply_browser_shim(
+            &mut cmd,
+            &profile,
+            false,
+            &tmp.path().join("bin"),
+            browser_host(),
+        );
+        assert!(env_of(&cmd, "PATH").is_none());
+        assert!(!tmp.path().join("bin").exists());
+    }
 
     #[test]
     fn rolling_tail_retains_latest_bytes_and_valid_utf8_boundary() {
@@ -310,5 +548,122 @@ mod tests {
         append_rolling_tail(&mut ring, " — 429 rate limit".as_bytes(), CAP);
         let decoded = decode_rolling_utf8(ring);
         assert!(decoded.ends_with("— 429 rate limit"), "{decoded}");
+    }
+
+    #[test]
+    fn stderr_mode_buffers_only_for_interactive_tty_runs() {
+        assert_eq!(
+            StderrMode::from_terminal_and_headless(true, true, false),
+            StderrMode::BufferedOnFailure
+        );
+        assert_eq!(
+            StderrMode::from_terminal_and_headless(true, true, true),
+            StderrMode::LiveTee
+        );
+        assert_eq!(
+            StderrMode::from_terminal_and_headless(false, true, false),
+            StderrMode::LiveTee
+        );
+        assert_eq!(
+            StderrMode::from_terminal_and_headless(true, false, false),
+            StderrMode::LiveTee
+        );
+        assert_eq!(
+            StderrMode::from_terminal_and_headless(false, false, true),
+            StderrMode::LiveTee
+        );
+    }
+
+    #[cfg(unix)]
+    fn spawn_sh(script: &str) -> Child {
+        spawn_sh_with_stdout(script, Stdio::null())
+    }
+
+    fn spawn_sh_with_stdout(script: &str, stdout: Stdio) -> Child {
+        ProcessCommand::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn buffered_mode_suppresses_stderr_on_zero_exit_while_capturing_tail() {
+        let child = spawn_sh("printf '{\"stage\":\"pid_publish\"}\\n' >&2; exit 0");
+        let mut sink = Vec::new();
+        let outcome = collect_output_until_exit(
+            child,
+            Path::new("sh"),
+            StderrMode::BufferedOnFailure,
+            &mut sink,
+        )
+        .expect("collect");
+
+        assert!(outcome.status.success());
+        assert!(sink.is_empty(), "expected no stderr output, got {sink:?}");
+        assert_eq!(outcome.captured_stdout, "");
+        assert_eq!(outcome.captured_stderr, "{\"stage\":\"pid_publish\"}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn buffered_mode_replays_stderr_on_nonzero_exit_with_trailing_newline() {
+        const FAILURE_CODE: i32 = 7;
+        let child = spawn_sh(&format!(
+            "printf 'startup-json\\nError 429: limit' >&2; exit {FAILURE_CODE}"
+        ));
+        let mut sink = Vec::new();
+        let outcome = collect_output_until_exit(
+            child,
+            Path::new("sh"),
+            StderrMode::BufferedOnFailure,
+            &mut sink,
+        )
+        .expect("collect");
+
+        assert_eq!(outcome.status.code(), Some(FAILURE_CODE));
+        assert_eq!(
+            String::from_utf8_lossy(&sink),
+            "startup-json\nError 429: limit\n"
+        );
+        assert_eq!(outcome.captured_stderr, "startup-json\nError 429: limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_tee_forwards_stderr_on_zero_exit_and_captures_tail() {
+        let child = spawn_sh("printf 'live diagnostic\\n' >&2; exit 0");
+        let mut sink = Vec::new();
+        let outcome =
+            collect_output_until_exit(child, Path::new("sh"), StderrMode::LiveTee, &mut sink)
+                .expect("collect");
+
+        assert!(outcome.status.success());
+        assert_eq!(String::from_utf8_lossy(&sink), "live diagnostic\n");
+        assert_eq!(outcome.captured_stderr, "live diagnostic\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stdout_captures_bounded_output_alongside_stderr() {
+        let child = spawn_sh_with_stdout(
+            "printf 'hello stdout\\n'; printf 'hello stderr\\n' >&2; exit 0",
+            Stdio::piped(),
+        );
+        let mut sink = Vec::new();
+        let outcome = collect_output_until_exit(
+            child,
+            Path::new("sh"),
+            StderrMode::BufferedOnFailure,
+            &mut sink,
+        )
+        .expect("collect");
+
+        assert!(outcome.status.success());
+        assert_eq!(outcome.captured_stdout, "hello stdout\n");
+        assert_eq!(outcome.captured_stderr, "hello stderr\n");
     }
 }

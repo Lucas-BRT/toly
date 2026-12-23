@@ -47,6 +47,25 @@ pub struct JsonKeyMerge {
     pub dest_rel: &'static str,
     /// Top-level JSON keys safe to synchronize from host (never credential keys).
     pub keys: &'static [&'static str],
+    /// Dotted paths of objects below `keys` whose missing entries are added too, for
+    /// settings that keep their entries a level deeper (opencode v2: `mcp.servers`).
+    pub containers: &'static [&'static str],
+    /// Keys of `keys` that are the CLI's own state rather than settings (claude's
+    /// `projects`): filled in when missing, never synced back from the host.
+    pub seed_only: &'static [&'static str],
+    /// Whether to create `dest_rel` when missing if at least one key exists in `source_rel`.
+    pub create_if_missing: bool,
+}
+
+/// Selective non-auth TOML key merge from a host config file into an isolated profile file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomlKeyMerge {
+    /// Source TOML file relative to the real host `$HOME`.
+    pub source_rel: &'static str,
+    /// Destination TOML file relative to [`ProfileEnvironment::state_root`].
+    pub dest_rel: &'static str,
+    /// Top-level TOML keys safe to synchronize from host (never credential keys).
+    pub keys: &'static [&'static str],
     /// Whether to create `dest_rel` when missing if at least one key exists in `source_rel`.
     pub create_if_missing: bool,
 }

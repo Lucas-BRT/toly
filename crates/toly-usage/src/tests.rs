@@ -65,9 +65,7 @@ fn parse_agy(output: &str) -> Result<ProbeOutput, UsageError> {
         .with_ymd_and_hms(2026, 12, 1, 0, 0, 0)
         .single()
         .expect("time");
-    quota_source(ProviderKind::Agy)
-        .expect("quota source")
-        .parse_usage_output(&account, output, now)
+    quota_source(ProviderKind::Agy).parse_usage_output(&account, output, now)
 }
 
 fn agy_readings(output: &ProbeOutput) -> Vec<(&str, &str, u8)> {
@@ -210,21 +208,27 @@ fn agy_detects_unauthenticated_profile() {
         ProviderKind::Agy,
         "New Account".parse().expect("label"),
     );
-    let err = AgyUsage
-        .parse_usage_output(
-            &account,
-            "Authentication required. Please visit the URL to log in:",
-            Utc::now(),
-        )
-        .expect_err("unauthenticated output must error");
+    for output in [
+        "Authentication required. Please visit the URL to log in:",
+        "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.",
+    ] {
+        let err = AgyUsage
+            .parse_usage_output(&account, output, Utc::now())
+            .expect_err("unauthenticated output must error");
 
-    assert!(matches!(
-        err,
-        UsageError::AuthenticationRequired {
-            provider: ProviderKind::Agy,
-            ..
-        }
-    ));
+        assert!(matches!(
+            err,
+            UsageError::AuthenticationRequired {
+                provider: ProviderKind::Agy,
+                ..
+            }
+        ));
+    }
+    assert_eq!(
+        AgyUsage.probe_command().expect("probe command").args,
+        ["usage", "--json"]
+    );
+    assert!(AgyUsage.failed_status_may_ask_for_login());
 }
 
 #[test]
@@ -413,7 +417,9 @@ fn read_with(
         home_dir: dir.path().join("home"),
         config_file: dir.path().join("config.toml"),
         state_file: dir.path().join("state.json"),
+        telemetry_file: dir.path().join("telemetry.json"),
         profiles_dir: dir.path().join("profiles"),
+        update_check_file: dir.path().join("update-check.json"),
     };
     fs::create_dir_all(&paths.home_dir).expect("home");
     read_account(&account, &[], &paths, Utc::now(), caller)

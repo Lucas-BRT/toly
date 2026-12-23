@@ -34,11 +34,10 @@ impl Shell for Fish {
     fn name(&self) -> &'static str {
         "fish"
     }
-    fn wrapper(&self, provider: ProviderKind, failover: bool) -> String {
+    fn wrapper(&self, provider: ProviderKind) -> String {
         let cmd = provider.default_binary();
-        let flag = if failover { "" } else { " --no-failover" };
         format!(
-            "function {cmd} --wraps {cmd}\n    if not command -q toly; or test (command toly __has-account {}) = false\n        command {cmd} $argv\n    else\n        command toly run {}{flag} -- $argv\n    end\nend",
+            "function {cmd} --wraps {cmd}\n    if not command -q toly; or test (command toly __has-account {}) = false\n        command {cmd} $argv\n    else\n        command toly run {} -- $argv\n    end\nend",
             provider.as_str(),
             provider.as_str()
         )

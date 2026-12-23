@@ -134,140 +134,110 @@ account failures.
 ## Use the dashboard
 
 ```bash
-toly            # or toly dash
+toly            # at a terminal; there is no separate dash command
 ```
 
 Without a command, `toly` opens the dashboard when standard input
 and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
 lists the accounts, as `toly ls` does.
 
-It opens on the [home](#home). The account table described after
-it is reached from there.
+It opens on **Launch** after setup. Press `1`–`6` to switch to Launch,
+Accounts, Sessions, Usage, Settings, or Doctor. `↑` / `↓` move within a list;
+`←` / `→` move between columns. `Tab` cycles sections where available.
+`Enter` activates the selected action, `Esc` goes back, and `q` or `Ctrl-C`
+quits. At the root, `Esc` keeps you on Launch. Text fields keep typed keys, including
+`q` and digits. `/` opens the searchable Menu; `?` shows contextual help.
 
-### Home
+### Launch
 
-Each enabled account is one armadillo. The first account you connected is the main
-one and always stays; the others show five at a time. Its posture gives the
-state: open is ready, a ball is cooling down or out of quota, peeking needs a
-login, trotting is being probed. Under it are the account's name and, only when
-it needs attention, the state in words.
-
-`h` / `l` or left / right select an armadillo, marked by a bar under it, and the
-page follows. The line below shows its name, provider, state and quota; `<` and
-`>` beside it mean there are more pages.
-
-- **The selection starts on the recommended account** and follows it. There the
-  suggestions are the general ones described below.
-- **On any other account** the lines are about it: run its agent on that account,
-  which never fails over, or log it in; then its details, the run options aimed
-  at it, probe and accounts. `Esc` goes back to the recommendation.
-
-The balloon names one problem at a time: a login, then a failed probe, then quota
-running out, then a newer release. Under the prompt are up to four suggestions.
-The first one runs the recommended agent when an account is ready for it, and
-otherwise offers the fix.
-
-- **The recommended agent** is the project's fallback chain, when `.toly.toml`
-  sets one. Otherwise it is the first of: providers the project pins an account
-  for, providers already run in this directory, and the rest, each in the order
-  you connected the accounts. The account is the one
-  [`toly where`](#run-an-agent) names for that agent.
-- **Running an agent or logging in** gives the whole terminal to the same
-  `toly run <provider>` (or `--chain <name>`) and `toly login <id>` you would
-  type. The dashboard comes back when the command ends. See
-  [Running from the dashboard](#running-from-the-dashboard).
-
-| Key | Action |
-| --- | --- |
-| `j` / `k` or up / down | Choose a line. |
-| `Enter` | Do the chosen line. |
-| `o` | Run options, on the selected account when it is not the recommended one. |
-| `h` / `l` or left / right | Select an account. |
-| `/` | Open the command list. `Tab` completes a command. |
-| Any other letter | Search accounts and actions. |
-| `Tab` | Move to the prompt, to search for text starting with `h`, `j`, `k` or `l`. |
-| `Esc` | Clear the prompt or a message, and go back to the recommended account. |
-| `?` | Show or close the list of keys. |
-| `Ctrl-C` | Quit. `/quit` does too. |
-
-`/setup`, which the dashboard does not have, shows the command line that does the
-same.
+The recommended run is selected on arrival: press `Enter` once to start it.
+Choose an account row to run that account directly, or press `o` for run
+options. Recent sessions can be resumed on their owning account. `a` adds an
+account, `i` imports installed CLIs, and `r` starts a visible quota probe.
+The dashboard also refreshes enabled accounts silently in the background.
 
 ### Accounts
 
-Choose **Accounts**, `/accounts`, or an account found by searching, which opens
-its detail.
+Press `2` to see accounts and quota states. `Enter` opens the selected account,
+`l` logs in, `Space` enables or disables it, `r` probes, `a` adds, `i` imports,
+and `f` opens filters. In account details, `Tab` cycles Quota, Sessions,
+Profile and Stats; arrows move between columns. `Esc` goes back.
 
-The list shows problems first. For each account it has the state, what is left of
-the five hour and weekly quota, when each comes back, and how long ago it was
-checked. A `~` marks an old reading. When a provider has several such windows, the
-one of the whole account is shown, or else the one that limits most. The lines
-under the list describe the selected account, with every quota bucket, active
-cooldown and OpenRouter budget.
+### Sessions
+
+Press `3` to browse recoverable sessions. `Enter` resumes the selected session
+on its owning account, or expands a folder. The list shows each session’s folder. `f` finds sessions,
+`a` toggles folders, `p` filters by provider, `u` by account, and `r` reloads.
+`/` opens the global Menu. Cached results remain available while scans run.
+
+### Usage
+
+Press `4` to inspect token use, cache efficiency and estimated spend. `f` opens
+period and grouping filters. `Enter` opens the selected row's details; `Esc`
+returns to the table.
+
+### Settings
+
+Press `5` (or `/settings`) to open Settings. The left column lists eleven
+categories (`Interface`, `Status line`, `Quota checks`, `Autocompact`,
+`Routing`, `Profiles`, `Tools`, `Privacy`, `Updates`, `Background`,
+`Advanced`); the
+right column shows grouped items with the selected item's description below a
+divider.
+
+- **Profiles → Sync from your home** (on by default): before each run, a
+  profile takes the changes made to your home's settings (MCP servers, hooks,
+  permissions, plugins), removals included, keeping what the profile changed
+  itself. Same as `toly config set config-sync`; see
+  [`toly config sync`](commands.md#config).
+- **Tools** lists the MCP servers in your home's files and the skills in
+  toly's store, with a column for each CLI you have an account for. `←→`
+  picks a CLI and `space` turns the server or skill on or off there, in your
+  home's file and every profile, as [`toly mcp`](commands.md#mcp) and
+  [`toly skill`](commands.md#skill) do. A skill a CLI already has of its own
+  shows `own` and is left alone. `[ Add server… ]` and `[ Add skill… ]` take
+  what you would type after `toly mcp add` or `toly skill add` (for example
+  `mem --secret API_TOKEN=~/tok -- npx -y mem-server`); `[ Sync profiles ]`
+  runs `toly mcp sync --apply`.
+
+- **Autocompact** renders an inline cost-per-turn vs. context-size chart right
+  below the policy controls (marking where compaction saves cost, or reporting
+  how many more clean sessions are needed when fewer than 3 are recorded).
+  `[ Calibrate ]` renders the before → after per-model diff inline with
+  `[ Save ]` / `[ Discard ]`.
+- **Routing** opens the unified Routing screen, showing
+  project (`.toly.toml`) vs. global (`config.toml`) policy `‹ ›` selectors, the
+  live selection queue per provider (`1 claude-host 45% ──▶ 2 claude-alt 0% ✗`),
+  and inline fallback chains (`name: claude ▶ codex [ Edit ]`).
+- **Updates** checks for new `toly` releases, switches release channel
+  (`stable` / `preview`), updates provider CLIs, and notes that uninstall is
+  CLI-only (`toly uninstall`).
+- **Background** manages the `systemd --user` probe timer and shell wrappers /
+  completions (`/setup` opens directly here; `/update` opens `Updates`).
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` or arrows | Select an account. |
-| `Home` / `End` | Select the first or last account. |
-| `Enter` | Open the detail. |
-| `l` | Log in, then come back to this screen. |
-| `Space` | Enable or disable the account. This is saved at once. |
-| `r` | Probe every account, including disabled ones, and show the progress. |
-| `s` | Cycle the sort order: state, configuration, priority, provider. |
-| `f` | Cycle the filter: all, problems, ready. |
-| `p` | Cycle the provider filter. |
-| `a` | [Add an account](#add-an-account). |
-| `i` | [Import installed CLIs](#add-an-account). |
-| `?` | Show or close the list of keys. |
-| `q`, `Esc` | Go back to the home. |
-| `Ctrl-C` | Quit. |
-
-The detail shows the profile directory, what the account
-[shares](safety.md), its quota windows, active cooldowns and the last probe
-error. Its menu runs the agent on that account, as `toly run --account <id>`
-does, logs in again, enables or disables it,
-[edits](#pause-edit-or-remove-an-account) its label and priority, and
-[removes](#removing-an-account) it.
-
-| Key in the detail | Action |
-| --- | --- |
-| `j` / `k` and `Enter` | Choose from the menu. |
-| `e` | Edit the label and priority. |
-| `m` | Switch between quota windows and OpenCode models. |
-| `g` | Cycle the model scope. |
-| `PgUp` / `PgDn` | Page through the quota or model lines. |
-| `Esc` | Go back to the list. |
+| `↑` / `↓` (or `j` / `k`) | Move between categories or settings. |
+| `→` / `l` / `Enter` | Enter the items pane from categories; lock a `‹ value ›` selector or activate a button. |
+| `Space` | Toggle checkboxes (`[x]` / `[ ]`) or lock a selector. |
+| `←` / `→` (while locked) | Cycle options (`Enter` saves, `Esc` restores old value). |
+| `←` / `h` / `Esc` | Return from items to categories, or go back. |
 
 ### Running from the dashboard
 
-`Enter` on a run line starts it with the defaults. `o`, with the focus on the
-list, opens the options first, on the agent of the selected line or on the
-recommended one:
-
-| Line | Choices |
-| --- | --- |
-| Agent | Providers with an enabled account. |
-| Target | Automatic routing, one account, or a fallback chain from `config.toml`. |
-| Model | The default bucket, or another one measured on those accounts. |
-| Policy | The default, shown with where it comes from, or one policy for this run. |
-| Arguments | Passed to the agent, quoted as in a shell. `Ctrl-U` clears the line. |
-| Failover, Quota | The same as leaving out `--no-failover` and adding `--require-quota`. |
-
-Lines that do not apply to the target say why. The screen shows the account that
-would run and the `toly run` command that asks for the same run. **Dry run** shows
-what `--dry-run` prints: the account and why, the skipped accounts, the
-executable, environment and arguments. It fetches, writes and launches nothing,
-so with required quota it uses the last recorded measurement.
+`Enter` on a run line starts it with the defaults. `o` opens Run options,
+where you can choose agent, target, model, policy, arguments and whether to
+probe quota before running. The preview updates as fields change; `w` shows
+why the account was selected and the command. Choose **Run** to launch, or
+`Esc` to return. Arguments are passed to the agent using shell-style quoting.
 
 A short handoff screen names the agent and the account, unless animations are off.
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
 it without closing the dashboard.
 
-When the agent stops at a usage limit and another account can take over, the
-dashboard counts down 3 seconds before starting it again with the same arguments.
-It is a new run of the agent, not a continued conversation. `Esc` stops it;
-`Ctrl-C` does too. Other keys do nothing. Accounts named explicitly and resumed
-conversations never fail over, as on the command line.
+When the agent stops at a usage limit that toly detects, nothing else is
+started: the summary shows the cooldown, and the next run goes to another
+account. See [rate limits](advanced.md#rate-limits).
 
 Every run ends on a summary: how the agent exited and for how long it ran, the
 accounts used, any cooldown, why nothing else was tried, and the quota of the last
@@ -281,10 +251,10 @@ The dashboard does not clear cooldowns; see
 
 The dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the
-[`theme` setting](configuration.md#top-level-keys). It uses 256 colours when the
-terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
-needs no special font. `animations` controls the armadillos, which stay still over
-SSH unless you ask for movement, and `mouse` lets the wheel move the selection.
+[`theme` setting](configuration.md#top-level-keys). It uses truecolor when the
+terminal supports it, and none when `NO_COLOR` is set. With `TERM=dumb`, bare `toly` lists accounts.
+It uses Unicode glyphs. `animations` controls motion, and `mouse` lets the
+wheel move the selection.
 
 During a probe you ask for, each account is refreshed as soon as
 its provider answers, and the dashboard shows how many have finished.
@@ -317,7 +287,7 @@ toly can take that reading from the sessions it launches, which costs no extra
 query. It is off by default:
 
 ```bash
-toly config set statusline-bridge on
+toly config set statusline-enabled on
 ```
 
 With it on, `toly run` passes `--settings` to `claude` with a status line that
@@ -338,7 +308,7 @@ runs toly, for that session only. No file of yours is changed.
   it moved forward: the limit reset since, or more of it is used. The periodic
   probe stays, and is delayed only when the reading covers every limit recorded
   for the account.
-- A reading removes a [detected cooldown](advanced.md#failover-after-a-rate-limit) only
+- A reading removes a [detected cooldown](advanced.md#rate-limits) only
   when it includes every window the cooldown is judged by and at least one of
   them moved forward.
 - Claude Code runs a status line only in trusted folders and in interactive
@@ -370,6 +340,37 @@ plain JSON is left alone.
   bridge has not been tried with a signed-in account yet. Unknown names are
   ignored, and probes keep working.
 
+### Status bar across providers
+
+With `statusline-enabled` on, toly renders the same unified status bar in
+Claude Code, `agy`, Codex (MCP footer), GitHub Copilot CLI (`$COPILOT_HOME/settings.json`
+`statusLine` command), and `OpenCode` (TUI plugin).
+
+- For Copilot CLI, toly edits `settings.json` only inside the account's toly
+  profile, keeps any existing `statusLine` entry (such as `padding` or
+  `refreshInterval`) to run your own command or restore it when disabled, and
+  leaves symlinks or invalid JSON untouched. Because Copilot CLI's status line
+  input does not carry plan quota, the bar shows the account's last probed
+  quota alongside local session telemetry.
+- Every quota style (`percent`, `blocks`, `compact`) labels whether the
+  percentage is `left` or `used` and, with `statusline-reset on`, shows
+  `(resets in ...)`.
+- When a live reading hits a usage limit (0% left / 100% used), toly records a
+  cooldown immediately without interrupting the session and shows
+  `limit reached · resets HH:MM · next run: <id>` in the status bar (omitting
+  `next run` when no other account is eligible).
+- Optional session telemetry (`statusline-telemetry on`) uses plain labels:
+  `cache`, `context`, `turns`, and `cost`.
+- When `autocompact` is `observe` or `adaptive`, all status bar providers show
+  only plain actionable compaction advice (`consider compacting` / `compact advised`)
+  backed by conservative evidence; marginal, insufficient-history, and
+  speculative-payback cases are suppressed by default.
+- Diagnostics (`statusline-compact-diagnostics`), qualified estimated savings
+  (`statusline-compact-savings`), break-even estimates
+  (`statusline-compact-break-even`), token breakdown (`statusline-metric-tokens`),
+  and TTFT latency (`statusline-metric-ttft`) are explicit opt-ins. See
+  [`[statusline]`](configuration.md#statusline).
+
 ## Run an agent
 
 ```bash
@@ -383,8 +384,8 @@ toly where claude                              # the same explanation
 
 `r` and `x` are short aliases of `run`. How an account is chosen is described in
 [routing](advanced.md#how-an-account-is-chosen). When the provider CLI exits with
-an error, `toly run` exits with the same status (unless
-[failover](advanced.md#failover-after-a-rate-limit) starts another account).
+an error, `toly run` exits with the same status. A
+[rate limit](advanced.md#rate-limits) is saved as a cooldown for the next run.
 
 ### Paid usage
 
@@ -412,64 +413,54 @@ provider.
 
 ## First run of the dashboard
 
-When no account is configured, `toly dash` opens a setup of three
-steps: whether the armadillo looks right (answering no uses text instead), the
-import checklist and a summary. `s` skips a step and `esc`
-leaves the setup. Finishing or leaving it is remembered, so it does not open
-again; quitting with `Ctrl-C` is not. It never opens when there is an account.
+On first run, the dashboard scans for installed CLI accounts and offers to
+import them or add one manually. `r` retries discovery, `s` or `Esc` leaves
+setup, and `q` quits. After import, use Accounts (`2`) and `l` to log in to an
+account that needs authentication. No update check runs before setup finishes.
 
 ## Settings in the dashboard
 
-`/settings` on the home opens the global preferences, in four tabs
-(`tab` or the left and right arrows switch). `enter` lists the values of the
-selected one; picking another saves it to `config.toml`.
-
-| Tab | Settings |
-| --- | --- |
-| interface | animations, theme, mouse, whether the armadillo is drawn |
-| quota | automatic refresh, the interval of each provider, the status line bridge |
-| updates | checking for new versions |
-| routing | the default policy |
-
-Theme, animations, mouse and refresh apply at once. The check for new versions
-applies the next time toly starts. Environment variables such as `NO_COLOR` still
-count. The screen also says when accounts still
+Press `5` (or `/settings`) to open [Settings](#settings). Theme, animations,
+mouse, status-line choices, and refresh apply immediately; update checks apply
+on the next start. Environment variables such as `NO_COLOR` still take
+precedence. Settings also warns when older accounts still
 [share as when they were added](safety.md#what-is-shared).
 
 ## Doctor in the dashboard
 
-`/doctor` on the home runs the checks of
-[`toly doctor`](commands.md#doctor) and lists what they find, errors first, then
-warnings. Under the list the selected finding is shown in full, with what can be
-done about it when there is a sure answer. `r` checks again. The screen changes
-nothing.
+Press `6` (or `/doctor`) to run the checks of
+[`toly doctor`](commands.md#doctor) in the background (reusing the cached result
+while refreshing) and list findings, errors first, then warnings. Under the list
+the selected finding is shown in full, with what can be done about it when there
+is a sure answer. `r` checks again. The screen changes nothing.
 
-## Update and uninstall in the dashboard
+## Updates and background setup in the dashboard
 
-`/update` or `/uninstall` on the home opens one screen. It looks
-for a newer release only when you ask, in the background. When there is one,
-"update now" asks first, starting on "Cancel", and installs the release it showed
-the way [`toly update`](commands.md#update) does. If the program was replaced the
-dashboard closes, so start `toly` again.
-
-The dashboard does not uninstall. It lists what `toly uninstall` would remove,
-and what `--purge` would delete besides; to uninstall, run the command. Agent CLIs
-are updated with `toly providers update`.
+Updates, provider CLI updates, background probe timer setup, and shell
+integration all live inside `5 Settings` under **Updates** (`/update`) and
+**Background** (`/setup`). Release checks run in the background only when
+requested; installing a newer `toly` release closes the dashboard once the
+binary is replaced. Uninstalling is CLI-only: run `toly uninstall` in your
+shell.
 
 ## Pause, edit or remove an account
 
 ```bash
 toly disable claude-work        # keep it, but skip it in automatic routing
 toly enable claude-work
-toly edit claude-work --label "Work" --priority 5
+toly rename claude-work work    # rename the account id, keeping its login and state
+toly edit work --label "Work" --priority 5
 ```
 
-`toly run claude-work` still starts a disabled account, because naming it
+`toly run work` still starts a disabled account, because naming it
 overrides routing.
 
-In the dashboard, open an account and press `e` to edit its label
+After a rename, update the old ID in each project's `.toly.toml` if it
+appears in `[preferred_accounts]` or `[autocompact.accounts]`.
+
+In the dashboard, open an account and press `e` to edit its name, label,
 and priority there. `tab` changes field, `enter` saves and `esc` discards. It
-changes the same configuration as `toly edit`.
+changes the same configuration as `toly edit` / `toly rename`.
 
 ### Removing an account
 

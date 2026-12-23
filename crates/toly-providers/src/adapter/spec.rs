@@ -1,7 +1,10 @@
 //! What each provider declares about its files, environment and commands.
 
 use crate::adapter::copilot::{ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR};
-use crate::isolation::{JsonKeyMerge, ProfileEnvironment, SharedLink};
+use crate::adapter::{
+    ENV_DBUS_SESSION_BUS_ADDRESS, ENV_GNOME_KEYRING_CONTROL, ISOLATED_DBUS_ADDRESS,
+};
+use crate::isolation::{JsonKeyMerge, ProfileEnvironment, SharedLink, TomlKeyMerge};
 use toly_core::{AccountConfig, ProviderKind, RelativeLink, Sharing};
 
 /// Declarative specification of one host file eligible for `toly import`.
@@ -62,6 +65,8 @@ pub struct ProviderSpec {
     pub mapped_links: &'static [(&'static str, &'static str)],
     /// Selective non-auth JSON merges applied during profile preparation.
     pub json_merges: &'static [JsonKeyMerge],
+    /// Selective non-auth TOML merges applied during profile preparation.
+    pub toml_merges: &'static [TomlKeyMerge],
     /// Non-JSON config files copied once when missing in `state_root`.
     pub seed_files: &'static [(&'static str, &'static str)],
     /// Ambient host env vars stripped before launching the provider CLI.
@@ -117,26 +122,34 @@ impl ProviderSpec {
         let mirror = match account.sharing {
             Sharing::Legacy => account.mirror_home,
             // Everything but logins is shared, so the login location must be known.
-            Sharing::Allowlist => {
-                !account.isolates_tools()
-                    && (account.provider != ProviderKind::Custom || !account.login_paths.is_empty())
-            }
+            Sharing::Allowlist => !account.isolates_tools(),
         };
-        env.with_mirror(mirror)
+        let env = env
+            .with_mirror(mirror)
             .with_kept_profile_entries(!account.sharing.is_legacy())
             .with_env(private_dirs)
             .with_removed_env(allowlist.removed_env.iter().copied())
             .with_extra_links(links)
             .with_json_merges(self.json_merges.to_vec())
+            .with_toml_merges(self.toml_merges.to_vec())
+            .with_share_between_accounts(account.share_between_accounts)
             .with_seed_files(seed_files)
             .with_seed_toml_keys(allowlist.seed_toml_keys)
             .with_login_paths(
                 allowlist
                     .login_paths
                     .iter()
-                    .map(|path| RelativeLink::declared(path))
-                    .chain(account.login_paths.iter().cloned()),
-            )
+                    .map(|path| RelativeLink::declared(path)),
+            );
+        if account.isolate_keyring {
+            env.with_env([(
+                ENV_DBUS_SESSION_BUS_ADDRESS,
+                ISOLATED_DBUS_ADDRESS.to_owned(),
+            )])
+            .with_removed_env([ENV_GNOME_KEYRING_CONTROL])
+        } else {
+            env
+        }
     }
 }
 
@@ -169,7 +182,12 @@ mod tests {
             let merged = spec
                 .json_merges
                 .iter()
-                .flat_map(|merge| [merge.source_rel, merge.dest_rel]);
+                .flat_map(|merge| [merge.source_rel, merge.dest_rel])
+                .chain(
+                    spec.toml_merges
+                        .iter()
+                        .flat_map(|merge| [merge.source_rel, merge.dest_rel]),
+                );
             for path in pairs
                 .chain(merged)
                 .chain(spec.extra_home_links.iter().copied())

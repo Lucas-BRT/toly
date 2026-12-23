@@ -5,7 +5,7 @@ use crate::notice;
 use crate::run::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
-use crate::run::handover::Carried;
+use crate::run::routing::measured::{MeasuredQuery, MeasuredReadings};
 use crate::run::routing::request::RunRequest;
 use anyhow::Context;
 use anyhow::Result;
@@ -13,6 +13,7 @@ use chrono::Utc;
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use toly_core::{AccountConfig, AccountRouter};
 use toly_providers::AdapterRegistry;
 use toly_providers::process::account_executable;
@@ -31,10 +32,42 @@ impl App {
     ) -> Result<Selection> {
         match self.resolve_run_target(req, project_cfg, cwd, router, &self.config.accounts, state) {
             Ok(selection) => Ok(selection),
-            Err(error) => self
-                .paid_selection(req, project_cfg, &[], state)?
-                .ok_or(error),
+            Err(error) => self.paid_selection(req, project_cfg, state)?.ok_or(error),
         }
+    }
+
+    /// Builds a launch plan using only fresh `readings` produced for `query`.
+    ///
+    /// Intended for checked preflight flows (such as dashboard launches before terminal handoff)
+    /// and invariants verifying identical decisions across layout sizes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if interrupted, if `readings` do not match `query`, or if no measured account
+    /// qualifies.
+    pub(crate) fn plan_measured_run(
+        &mut self,
+        query: &MeasuredQuery,
+        readings: &MeasuredReadings,
+        cancel: &AtomicBool,
+    ) -> Result<RunPlan> {
+        let req = query.request();
+        let project_cfg = query.project_cfg();
+        let cwd = query.cwd();
+        let policy = self.effective_policy(req, project_cfg);
+        let router = AccountRouter::new(policy).require_quota(req.require_quota);
+        let (candidates, isolated_state) = self.validate_measured_state(query, readings, cancel)?;
+        let selection =
+            self.resolve_run_target(req, project_cfg, cwd, router, &candidates, &isolated_state)?;
+        let decision = self.decision_for_selection(
+            req,
+            project_cfg,
+            selection,
+            policy,
+            router,
+            &isolated_state,
+        )?;
+        self.plan_from_decision(req, project_cfg, decision, &isolated_state)
     }
 
     /// What `req` would launch, from the accounts configured and the quota in `state`.
@@ -47,6 +80,16 @@ impl App {
         state: &RuntimeState,
     ) -> Result<RunPlan> {
         let decision = self.routing_decision(req, project_cfg, cwd, state)?;
+        self.plan_from_decision(req, project_cfg, decision, state)
+    }
+
+    fn plan_from_decision(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        decision: RoutingDecision,
+        state: &RuntimeState,
+    ) -> Result<RunPlan> {
         let Selection {
             account, bucket, ..
         } = &decision.selection;
@@ -64,27 +107,10 @@ impl App {
             .arguments_for(account.provider, bucket)?,
             None => req.arguments_for(account.provider, bucket)?,
         };
-        let asks_for_paid_usage = state
-            .status_for(&account.id)
-            .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
-        let mut handovers: Vec<Carried> = Vec::new();
-        if req.failover
-            && let Some(from) = self.written_for(req, project_cfg)?
-        {
-            let planned = decision.selection.account.provider;
-            for target in self.run_targets(req, project_cfg, state)? {
-                if target.provider != planned
-                    && handovers.iter().all(|known| known.to != target.provider)
-                {
-                    handovers.extend(Carried::between(
-                        &self.config,
-                        from,
-                        target.provider,
-                        &req.args,
-                    ));
-                }
-            }
-        }
+        let asks_for_paid_usage = !req.require_quota
+            && state
+                .status_for(&account.id)
+                .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
         Ok(RunPlan {
             decision,
             executable,
@@ -92,7 +118,6 @@ impl App {
             arguments,
             asks_for_paid_usage,
             start,
-            handovers,
         })
     }
 
@@ -107,6 +132,18 @@ impl App {
         let policy = self.effective_policy(req, project_cfg);
         let router = AccountRouter::new(policy).require_quota(req.require_quota);
         let selection = self.planned_target(req, project_cfg, cwd, router, state)?;
+        self.decision_for_selection(req, project_cfg, selection, policy, router, state)
+    }
+
+    fn decision_for_selection(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        selection: Selection,
+        policy: toly_core::SelectionPolicy,
+        router: AccountRouter,
+        state: &RuntimeState,
+    ) -> Result<RoutingDecision> {
         let chain = (selection.reason == SelectionReason::Chain)
             .then(|| Self::chain_name(req, project_cfg).cloned())
             .flatten();

@@ -9,12 +9,17 @@ mod doctor;
 pub(crate) mod import;
 pub(crate) mod login;
 mod ls;
+pub(crate) mod mcp;
 mod migrate;
 mod probe;
 mod providers;
+mod resume;
 mod rm;
 mod run;
 mod setup;
+pub(crate) mod skill;
+mod task;
+mod telemetry;
 pub(crate) mod uninstall;
 pub(crate) mod update;
 pub(crate) mod use_;
@@ -27,51 +32,64 @@ use std::io::Write;
 /// Top-level CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List accounts with remaining quota and cooldowns (default).
-    Ls(ls::Ls),
-    /// Automatic routing and background probing.
-    Auto(auto::Auto),
-    /// Open an interactive live dashboard.
-    #[command(visible_alias = "dashboard")]
+    /// The interactive dashboard. Not a command: `toly` alone opens it at a terminal.
+    #[command(skip)]
     Dash(dash::Dash),
-    /// Register an account and log in.
-    Add(add::Add),
-    /// Edit an account's label or selection priority.
-    Edit(account_ops::Edit),
-    /// Include an account in automatic routing.
-    Enable(account_ops::Enable),
-    /// Pause automatic routing to an account while keeping its profile.
-    Disable(account_ops::Disable),
-    /// Remove an account.
-    Rm(rm::Rm),
-    /// Authenticate an existing account.
-    Login(login::Login),
-    /// Discover installed CLIs and import their credentials.
-    Import(import::Import),
-    /// Pin routing for this project, or the global policy with `--global`.
-    Use(use_::Use),
-    /// Route to the best account and run its CLI.
+    /// Pick an Account and start an Agent.
     #[command(visible_aliases = ["r", "x"])]
     Run(run::Run),
-    /// Show which account would be used right now.
+    /// Pick a saved session and resume an Agent.
+    Resume(resume::Resume),
+    /// List each Account with remaining quota and cooldowns.
+    Ls(ls::Ls),
+    /// Preview which Account would be picked without launching.
     Where(run::Where),
-    /// Refresh quota windows by probing each provider CLI.
+    /// Register an Account and log in.
+    Add(add::Add),
+    /// Discover installed Agent CLIs and import logins.
+    Import(import::Import),
+    /// Authenticate an existing Account.
+    Login(login::Login),
+    /// Change an Account name, label, priority, or shared links.
+    Edit(account_ops::Edit),
+    /// Rename an Account while keeping its profile and login.
+    Rename(account_ops::Rename),
+    /// Include an Account in automatic routing.
+    Enable(account_ops::Enable),
+    /// Pause routing to an Account while keeping its profile.
+    Disable(account_ops::Disable),
+    /// Remove an Account.
+    Rm(rm::Rm),
+    /// Pin project routing or the global Policy (`--global`).
+    Use(use_::Use),
+    /// Probe quota windows across registered Accounts.
     Probe(probe::Probe),
-    /// Validate binaries, profiles and credential permissions.
-    Doctor(doctor::Doctor),
-    /// Print shell code for wrappers and completion (`eval "$(toly activate bash)"`).
-    Activate(activate::Activate),
-    /// Configure background probing or opt in to shell wrappers.
+    /// Unattended runs for scripts (`auto run` / `auto probe`).
+    Auto(auto::Auto),
+    /// Token, cache, and context use per Account.
+    Telemetry(telemetry::Telemetry),
+    /// Run staged Agent tasks from a task file.
+    Task(task::Task),
+    /// Configure background probing or shell wrappers.
     Setup(setup::Setup),
     /// Read or write global settings.
     Config(config::Config),
+    /// Install MCP servers across Agents and Accounts.
+    Mcp(mcp::Mcp),
+    /// Install skills across Agents and Accounts.
+    Skill(skill::Skill),
+    /// Print shell code for wrappers and completion.
+    Activate(activate::Activate),
+    /// Validate binaries, profiles, and credential permissions.
+    Doctor(doctor::Doctor),
+    /// Manage installed Agent CLIs.
+    Providers(providers::Providers),
     /// Update toly itself.
     Update(update::Update),
-    /// Manage installed provider CLIs.
-    Providers(providers::Providers),
     /// Remove toly hooks, timer, and binary.
     Uninstall(uninstall::Uninstall),
     /// Bring over the data of tayassu, the former name of toly.
+    #[command(hide = true)]
     Migrate(migrate::Migrate),
     /// Manage cooldowns by hand.
     #[command(hide = true)]
@@ -79,6 +97,12 @@ pub enum Command {
     /// Internal status line of the Claude Code sessions toly launches.
     #[command(name = crate::integrations::statusline::COMMAND_NAME, hide = true)]
     Statusline(crate::integrations::statusline::Statusline),
+    /// Internal MCP status line server for the Codex CLI sessions toly launches.
+    #[command(name = crate::integrations::statusline::CODEX_COMMAND_NAME, hide = true)]
+    StatuslineCodex(crate::integrations::statusline::CodexStatusline),
+    /// Internal JSON status line payload for the `OpenCode` TUI plugin.
+    #[command(name = crate::integrations::statusline::JSON_COMMAND_NAME, hide = true)]
+    StatuslineJson(crate::integrations::statusline::StatuslineJson),
     /// Internal background release check spawned by the update notifier.
     #[command(name = "__check-update", hide = true)]
     CheckUpdate,
@@ -103,10 +127,12 @@ impl Execute for Command {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
         match self {
             Self::Ls(c) => c.execute(app, out),
+            Self::Telemetry(c) => c.execute(app, out),
             Self::Auto(c) => c.execute(app, out),
             Self::Dash(c) => c.execute(app, out),
             Self::Add(c) => c.execute(app, out),
             Self::Edit(c) => c.execute(app, out),
+            Self::Rename(c) => c.execute(app, out),
             Self::Enable(c) => c.execute(app, out),
             Self::Disable(c) => c.execute(app, out),
             Self::Rm(c) => c.execute(app, out),
@@ -114,21 +140,28 @@ impl Execute for Command {
             Self::Import(c) => c.execute(app, out),
             Self::Use(c) => c.execute(app, out),
             Self::Run(c) => c.execute(app, out),
+            Self::Task(c) => c.execute(app, out),
+            Self::Resume(c) => c.execute(app, out),
             Self::Where(c) => c.execute(app, out),
             Self::Probe(c) => c.execute(app, out),
             Self::Doctor(c) => c.execute(app, out),
             Self::Activate(c) => c.execute(app, out),
             Self::Setup(c) => c.execute(app, out),
             Self::Config(c) => c.execute(app, out),
+            Self::Mcp(c) => c.execute(app, out),
+            Self::Skill(c) => c.execute(app, out),
             Self::Update(c) => c.execute(app, out),
             Self::Providers(c) => c.execute(app, out),
             Self::Uninstall(c) => c.execute(app, out),
             Self::Migrate(c) => c.execute(app, out),
             Self::Cooldown(c) => c.execute(app, out),
             Self::Statusline(c) => c.run(out).map(drop),
-            Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache(
+            Self::StatuslineCodex(c) => c.run(),
+            Self::StatuslineJson(c) => c.run(out),
+            Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache_for(
                 &crate::release::registry::GitHubReleases::new(),
-                &app.paths.state_file,
+                &app.paths.update_check_file,
+                app.config.update_channel,
                 chrono::Utc::now(),
             ),
             Self::HasAccount { provider } => {

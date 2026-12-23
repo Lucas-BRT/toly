@@ -1,0 +1,40 @@
+
+  ▸ Account ID      [claude-work_]                Profile  ───────────────────────────────────────────────────────────
+    Label           [Work]
+    Priority        [50]                          Claude Code
+                                                  Account ID  claude-work
+    Save changes                                  ~/.local/share/toly/profiles/claude/claude-work
+    Cancel
+                                                  A lower priority is preferred first.
+                                                  Sharing isolated login: provider login is separate; other tools
+                                                  shared
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Save  Ctrl-G Save  Esc Cancel                                                           ~/Projects/toly (main)

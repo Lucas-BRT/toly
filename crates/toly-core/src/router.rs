@@ -322,6 +322,75 @@ impl AccountRouter {
             .then(|| requested.clone())
     }
 
+    /// Ranks every account of `provider` for `bucket` at `now`: eligible accounts first in
+    /// exact selection order, followed by unavailable accounts with their reason.
+    #[must_use]
+    pub fn rank_provider<'a>(
+        &self,
+        accounts: &'a [AccountConfig],
+        statuses: &[AccountStatus],
+        provider: ProviderKind,
+        bucket: &ModelBucket,
+        now: DateTime<Utc>,
+    ) -> Vec<(&'a AccountConfig, Option<Unavailability>)> {
+        let mut eligible = Vec::new();
+        let mut unavailable = Vec::new();
+        for account in accounts.iter().filter(|a| a.provider == provider) {
+            let status = statuses.status_for(&account.id);
+            if account.enabled
+                && let Some(resolved) = self.resolve_bucket(provider, status, bucket, now)
+            {
+                eligible.push((account, status, resolved));
+            } else {
+                let reason = self
+                    .unavailability(account, status, bucket, now)
+                    .unwrap_or(Unavailability::Exhausted);
+                unavailable.push((account, Some(reason)));
+            }
+        }
+        match self.policy {
+            SelectionPolicy::Priority => {
+                eligible.sort_by_key(|(account, status, bucket)| {
+                    let active = status.map_or(0, |st| st.sessions.count());
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
+                    (
+                        account.priority,
+                        active,
+                        Reverse(remaining),
+                        account.id.clone(),
+                    )
+                });
+            }
+            SelectionPolicy::MostQuota => {
+                eligible.sort_by_key(|(account, status, bucket)| {
+                    let active = status.map_or(0, |st| st.sessions.count());
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
+                    (
+                        Reverse(remaining),
+                        active,
+                        account.priority,
+                        account.id.clone(),
+                    )
+                });
+            }
+            SelectionPolicy::SoonestReset => {
+                eligible.sort_by_key(|(account, status, bucket)| {
+                    let active = status.map_or(0, |st| st.sessions.count());
+                    let reset_ts = status
+                        .and_then(|st| st.soonest_reset(bucket, now))
+                        .map_or(i64::MAX, |dt| dt.timestamp());
+                    (reset_ts, active, account.priority, account.id.clone())
+                });
+            }
+        }
+        unavailable.sort_by(|(a, _), (b, _)| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
+        eligible
+            .into_iter()
+            .map(|(account, _, _)| (account, None))
+            .chain(unavailable)
+            .collect()
+    }
+
     /// Selects the highest-ranked available account for `provider` and `bucket` at `now`.
     ///
     /// # Errors
@@ -336,55 +405,9 @@ impl AccountRouter {
         bucket: &ModelBucket,
         now: DateTime<Utc>,
     ) -> Result<&'a AccountConfig, CoreError> {
-        let mut candidates: Vec<_> = accounts
-            .iter()
-            .filter(|account| account.enabled && account.provider == provider)
-            .filter_map(|account| {
-                let status = statuses.status_for(&account.id);
-                let resolved = self.resolve_bucket(provider, status, bucket, now)?;
-                Some((account, status, resolved))
-            })
-            .collect();
-
-        match self.policy {
-            SelectionPolicy::Priority => {
-                candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.sessions.count());
-                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
-                    (
-                        account.priority,
-                        active,
-                        Reverse(remaining),
-                        account.id.clone(),
-                    )
-                });
-            }
-            SelectionPolicy::MostQuota => {
-                candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.sessions.count());
-                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
-                    (
-                        Reverse(remaining),
-                        active,
-                        account.priority,
-                        account.id.clone(),
-                    )
-                });
-            }
-            SelectionPolicy::SoonestReset => {
-                candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.sessions.count());
-                    let reset_ts = status
-                        .and_then(|st| st.soonest_reset(bucket, now))
-                        .map_or(i64::MAX, |dt| dt.timestamp());
-                    (reset_ts, active, account.priority, account.id.clone())
-                });
-            }
-        }
-
-        candidates
-            .first()
-            .map(|(account, _, _)| *account)
+        self.rank_provider(accounts, statuses, provider, bucket, now)
+            .into_iter()
+            .find_map(|(account, unavail)| unavail.is_none().then_some(account))
             .ok_or_else(|| CoreError::NoAvailableAccount {
                 provider,
                 bucket: bucket.clone(),

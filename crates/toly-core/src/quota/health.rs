@@ -44,7 +44,7 @@ impl AccountHealth {
         }
     }
 
-    /// Detailed uppercase badge used in the TUI dashboard (`toly dash`).
+    /// Detailed uppercase badge used in the TUI dashboard (`toly`).
     #[must_use]
     pub fn dashboard_badge(self) -> String {
         match self {

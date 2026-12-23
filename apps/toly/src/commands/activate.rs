@@ -15,8 +15,9 @@ pub struct Activate {
     /// Restrict wrappers to specific provider(s) (repeatable). Defaults to all built-in agents.
     #[arg(long = "provider")]
     providers: Vec<ProviderKind>,
-    /// Generate wrappers that disable failover.
-    #[arg(long)]
+    /// Accepted and ignored: toly no longer moves a run to another account. Startup files
+    /// written for older versions may still pass it.
+    #[arg(long, hide = true)]
     no_failover: bool,
 }
 
@@ -27,7 +28,7 @@ impl Execute for Activate {
         } else {
             &self.providers
         };
-        let script = self.shell.shell().activation(providers, !self.no_failover);
+        let script = self.shell.shell().activation(providers);
         write!(out, "{script}").context("failed to write activation script")
     }
 }

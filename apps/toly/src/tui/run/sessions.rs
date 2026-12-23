@@ -40,7 +40,7 @@ impl Interface {
         let request = handoff.request.clone();
         let end = run_session(guard, look, host, handoff)?;
         feed.reload(state);
-        if let Some(account) = end.record.last_account() {
+        if let Some(account) = end.record.account() {
             feed.probe(host, Some(account), state);
         }
         self.status.clear();
@@ -103,14 +103,14 @@ impl Interface {
         };
         match self.screen {
             Screen::Accounts => self.accounts.set_notice(notice),
+            Screen::Sessions => self.sessions.set_notice(notice),
             Screen::Home
             | Screen::Options
-            | Screen::DryRun
             | Screen::Summary
             | Screen::Routing
             | Screen::Settings
             | Screen::Doctor
-            | Screen::Maintenance
+            | Screen::Telemetry
             | Screen::Welcome => {
                 self.home.set_notice(notice);
             }

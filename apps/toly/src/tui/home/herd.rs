@@ -1,263 +1,184 @@
-//! The armadillos on the home: the main one stays, the others turn in pages.
+//! Single still or calmly idling armadillo drawn beside the Launch decision.
 
-use super::model::Member;
-use crate::tui::theme::Theme;
+use super::model::LaunchMascot;
 use crate::tui::view::draws_armadillos;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::Color;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use toly_mascot::{Armadillo, COMPANION_COLUMNS, MAIN_COLUMNS, Mascot, SPRITE_ROWS, SpriteSize};
+use toly_mascot::{Armadillo, MAIN_COLUMNS, Mascot, Posture, QUADRANTS, SPRITE_ROWS, SpriteSize};
 
-/// Companions on one page, beside the main armadillo.
-pub(super) const PAGE_COMPANIONS: usize = 5;
-/// Time a page takes to scroll into place.
-const SCROLL: Duration = Duration::from_millis(320);
-/// Time between two frames of a scroll.
-const SCROLL_FRAME: Duration = Duration::from_millis(16);
-/// Blank columns between neighbors.
-const GAP: u16 = 1;
-/// Columns one companion takes with the gap after it.
-const SLOT_COLUMNS: u16 = COMPANION_COLUMNS + GAP;
-/// Rows of the names and alerts under the sprites.
-const CAPTION_ROWS: u16 = 2;
-/// The bar under the selected armadillo.
-const MARKER: &str = "\u{2580}";
-/// Rows of the sprites, their captions and the selection bar.
-pub(super) const HERD_ROWS: u16 = SPRITE_ROWS + CAPTION_ROWS + 1;
+/// A ready account takes a few steps on arrival, then settles into its idle pose.
+const ARRIVAL: Duration = Duration::from_millis(800);
+/// Minimum headline text budget beside the 60-column `HeroTier::FullScreen` sprite.
+const MIN_FULL_HERO_TEXT_WIDTH: usize = 40;
 
-/// The page `member` is on; `None` for the main armadillo, which is on every page.
-pub(super) const fn page_of(member: usize) -> Option<usize> {
-    match member.checked_sub(1) {
-        Some(companion) => Some(companion / PAGE_COMPANIONS),
-        None => None,
-    }
+/// How far the pixel armadillo is enlarged on Launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeroTier {
+    /// Every sub-pixel is one cell: 34x8.
+    Laptop,
+    /// Every sub-pixel is 2x2 cells: 68x16.
+    FullScreen,
 }
 
-/// How many pages `members` armadillos need.
-pub(super) const fn pages(members: usize) -> usize {
-    let companions = members.saturating_sub(1);
-    if companions == 0 {
-        1
-    } else {
-        companions.div_ceil(PAGE_COMPANIONS)
-    }
+/// Selected mascot tier for the available Launch top band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaunchMascotSize {
+    Hero(HeroTier),
+    Small,
 }
 
-/// Where the companions are scrolled to.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Scroll {
-    page: usize,
-    /// Column the current movement started from, and when.
-    from: u16,
-    started: Option<Duration>,
-}
-
-impl Scroll {
-    pub(super) const fn page(self) -> usize {
-        self.page
-    }
-
-    fn target(page: usize) -> u16 {
-        u16::try_from(page * PAGE_COMPANIONS)
-            .unwrap_or(u16::MAX)
-            .saturating_mul(SLOT_COLUMNS)
-    }
-
-    /// Turns to `page`. A turn during a scroll continues from where it had got to.
-    pub(super) fn turn_to(&mut self, page: usize, now: Duration, animate: bool) {
-        if page == self.page {
-            return;
+impl LaunchMascotSize {
+    pub(super) const fn dimensions(self) -> (u16, u16) {
+        match self {
+            // The pixel armadillo scaled by whole cells: 4x and 2x of the 17x4 sprite.
+            Self::Hero(HeroTier::FullScreen) => (MAIN_COLUMNS * 4, SPRITE_ROWS * 4),
+            Self::Hero(HeroTier::Laptop) => (MAIN_COLUMNS * 2, SPRITE_ROWS * 2),
+            Self::Small => (MAIN_COLUMNS, SPRITE_ROWS),
         }
-        self.from = self.offset(now);
-        self.page = page;
-        self.started = animate.then_some(now);
-    }
-
-    /// The column of the strip shown first at `now`, easing out towards the page.
-    pub(super) fn offset(self, now: Duration) -> u16 {
-        let target = Self::target(self.page);
-        let Some(age) = self.running(now) else {
-            return target;
-        };
-        // What is still to cover shrinks with the cube of the time left. The column is
-        // computed times `whole` and then rounded, halves up.
-        let whole = SCROLL.as_nanos().pow(3);
-        let left = SCROLL.saturating_sub(age).as_nanos().pow(3);
-        let still = u128::from(self.from.abs_diff(target)) * left;
-        let end = u128::from(target) * whole;
-        let scaled = if self.from < target {
-            end - still
-        } else {
-            end + still
-        };
-        // The result lies between two column numbers.
-        u16::try_from((2 * scaled + whole) / (2 * whole)).unwrap_or(target)
-    }
-
-    fn running(self, now: Duration) -> Option<Duration> {
-        self.started
-            .map(|started| now.saturating_sub(started))
-            .filter(|&age| age < SCROLL)
-    }
-
-    /// How long until the next frame of a running scroll.
-    pub(super) fn next_frame(self, now: Duration) -> Option<Duration> {
-        self.running(now).map(|_| SCROLL_FRAME)
     }
 }
 
-/// The armadillos of the accounts, placed for one frame.
-pub(super) struct Herd<'a> {
-    pub(super) members: &'a [Member],
-    pub(super) selected: usize,
-    pub(super) scroll: Scroll,
+/// The single Launch mascot positioned at the right side of the decision block.
+pub(super) struct LaunchSprite {
+    pub(super) state: LaunchMascot,
     pub(super) mascot: Mascot,
     pub(super) now: Duration,
 }
 
-impl Herd<'_> {
-    /// Slot zero is the main armadillo; the rest idle out of step with it.
-    fn armadillo(slot: usize, member: &Member) -> Armadillo {
-        let size = if slot == 0 {
-            SpriteSize::Main
+impl LaunchSprite {
+    fn arriving(&self) -> bool {
+        self.now < ARRIVAL
+            && self.mascot.motion.animates()
+            && self.state.posture == Posture::Open
+            && !self.state.has_alert
+    }
+
+    fn armadillo(&self) -> Armadillo {
+        let posture = if self.arriving() {
+            Posture::Trot
         } else {
-            SpriteSize::Companion
+            self.state.posture
         };
-        // Time counts from when the interface opened, so a roll-in plays on arrival.
-        Armadillo::new(size, member.posture).in_slot(slot)
+        Armadillo::new(SpriteSize::Main, posture)
     }
 
-    fn on_page(&self) -> impl Iterator<Item = (usize, &Member)> {
-        let first = 1 + self.scroll.page() * PAGE_COMPANIONS;
-        self.members
-            .iter()
-            .enumerate()
-            .filter(move |(slot, _)| *slot == 0 || (first..first + PAGE_COMPANIONS).contains(slot))
-    }
-
-    /// How long until the picture changes by itself.
-    pub(super) fn next_change(&self) -> Option<Duration> {
-        let shown: Vec<Armadillo> = self
-            .on_page()
-            .map(|(slot, member)| Self::armadillo(slot, member))
-            .collect();
-        [
-            self.scroll.next_frame(self.now),
-            self.mascot.next_change(&shown, self.now),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
-    /// Columns from the left edge of the main armadillo to the right edge of the page.
-    fn width(&self) -> u16 {
-        let companions = self.members.len().saturating_sub(1).min(PAGE_COMPANIONS);
-        MAIN_COLUMNS + u16::try_from(companions).unwrap_or_default() * SLOT_COLUMNS
-    }
-
-    /// Draws the sprites with the name and state of each account under them.
-    pub(super) fn render(&self, area: Rect, theme: &Theme, buffer: &mut Buffer) {
-        let Some(main) = self.members.first() else {
-            return;
-        };
-        if area.height < HERD_ROWS {
-            return;
+    /// Picks the largest mascot sprite that fits in `area` without crowding `headline_w`
+    /// or `min_text_w`. When `allow_hero` is false (compact narrow view), only the 17×4 sprite is used.
+    pub(super) fn choose_size(
+        &self,
+        area: Rect,
+        gutter: usize,
+        min_text_w: usize,
+        headline_w: usize,
+        allow_hero: bool,
+    ) -> Option<LaunchMascotSize> {
+        if !draws_armadillos(self.mascot) {
+            return None;
         }
-        let left = area.x + area.width.saturating_sub(self.width()) / 2;
-        let main_area = Rect::new(left, area.y, MAIN_COLUMNS, SPRITE_ROWS);
-        let drawn = draws_armadillos(self.mascot);
-        if drawn {
-            self.mascot
-                .widget(&Self::armadillo(0, main), main.coat, self.now)
-                .render(main_area, buffer);
-        }
-        Self::caption(
-            buffer,
-            Rect::new(
-                left,
-                area.y + SPRITE_ROWS,
-                MAIN_COLUMNS,
-                HERD_ROWS - SPRITE_ROWS,
-            ),
-            main,
-            self.selected == 0,
-            theme,
-        );
-
-        let companions = &self.members[1..];
-        let window = Rect::new(
-            left + MAIN_COLUMNS + GAP,
-            area.y,
-            self.width().saturating_sub(MAIN_COLUMNS + GAP),
-            HERD_ROWS,
-        )
-        .intersection(area);
-        if companions.is_empty() || window.is_empty() {
-            return;
-        }
-        // The whole row is drawn off screen, and the window onto it is copied over.
-        let columns = u16::try_from(companions.len())
-            .unwrap_or(u16::MAX)
-            .saturating_mul(SLOT_COLUMNS);
-        let mut strip = Buffer::empty(Rect::new(0, 0, columns, HERD_ROWS));
-        strip.set_style(strip.area, theme.base());
-        for (index, member) in companions.iter().enumerate() {
-            let column = u16::try_from(index)
-                .unwrap_or(u16::MAX)
-                .saturating_mul(SLOT_COLUMNS);
-            let sprite = Rect::new(column, 0, COMPANION_COLUMNS, SPRITE_ROWS);
-            if drawn {
-                self.mascot
-                    .widget(&Self::armadillo(index + 1, member), member.coat, self.now)
-                    .render(sprite, &mut strip);
+        let max_w = usize::from(area.width);
+        if allow_hero {
+            let (full_w, full_h) = LaunchMascotSize::Hero(HeroTier::FullScreen).dimensions();
+            let full_text_w = max_w.saturating_sub(usize::from(full_w) + gutter);
+            if area.height >= full_h
+                && full_text_w >= MIN_FULL_HERO_TEXT_WIDTH.max(min_text_w)
+                && headline_w <= full_text_w
+            {
+                return Some(LaunchMascotSize::Hero(HeroTier::FullScreen));
             }
-            Self::caption(
-                &mut strip,
-                Rect::new(
-                    column,
-                    SPRITE_ROWS,
-                    COMPANION_COLUMNS,
-                    HERD_ROWS - SPRITE_ROWS,
-                ),
-                member,
-                self.selected == index + 1,
-                theme,
-            );
+            let (lap_w, lap_h) = LaunchMascotSize::Hero(HeroTier::Laptop).dimensions();
+            let lap_text_w = max_w.saturating_sub(usize::from(lap_w) + gutter);
+            if area.height >= lap_h && lap_text_w >= min_text_w && headline_w <= lap_text_w {
+                return Some(LaunchMascotSize::Hero(HeroTier::Laptop));
+            }
         }
-        let offset = self.scroll.offset(self.now);
-        for row in 0..window.height {
-            for column in 0..window.width {
-                if let Some(cell) = strip.cell((offset.saturating_add(column), row)) {
-                    buffer[(window.x + column, window.y + row)] = cell.clone();
+        let small_text_w = max_w.saturating_sub(usize::from(MAIN_COLUMNS) + gutter);
+        if area.height >= SPRITE_ROWS && small_text_w >= min_text_w && headline_w <= small_text_w {
+            return Some(LaunchMascotSize::Small);
+        }
+        None
+    }
+
+    /// How long until the mascot changes by itself; `None` when still or text-only.
+    pub(super) fn next_change(&self) -> Option<Duration> {
+        let sprite = self.armadillo();
+        self.mascot.next_change([&sprite], self.now)
+    }
+
+    /// Draws the chosen mascot size inside `area`.
+    pub(super) fn render_sized(&self, size: LaunchMascotSize, area: Rect, buffer: &mut Buffer) {
+        if !draws_armadillos(self.mascot) {
+            return;
+        }
+        let (need_w, need_h) = size.dimensions();
+        if area.width < need_w || area.height < need_h {
+            return;
+        }
+        match size {
+            LaunchMascotSize::Hero(tier) => {
+                let scale = if tier == HeroTier::FullScreen { 2 } else { 1 };
+                let mut scratch = Buffer::empty(Rect::new(0, 0, MAIN_COLUMNS, SPRITE_ROWS));
+                self.mascot
+                    .widget(&self.armadillo(), self.state.coat, self.now)
+                    .render(scratch.area, &mut scratch);
+                enlarge(&scratch, scale, area, buffer);
+            }
+            LaunchMascotSize::Small => {
+                self.mascot
+                    .widget(&self.armadillo(), self.state.coat, self.now)
+                    .render(area, buffer);
+            }
+        }
+    }
+}
+
+/// Paints every quadrant of `source` as a solid `scale`x`scale` block of cells,
+/// so the pixel art stays crisp instead of stretching its quadrant glyphs.
+fn enlarge(source: &Buffer, scale: u16, area: Rect, buffer: &mut Buffer) {
+    for cy in 0..source.area.height {
+        for cx in 0..source.area.width {
+            let cell = &source[(cx, cy)];
+            let glyph = cell.symbol().chars().next().unwrap_or(' ');
+            let bits = QUADRANTS.iter().position(|q| *q == glyph).unwrap_or(0);
+            for quadrant in 0..4u16 {
+                let lit = bits >> quadrant & 1 == 1;
+                let color = if lit { cell.fg } else { cell.bg };
+                if color == Color::Reset && !lit {
+                    continue;
+                }
+                let x0 = (cx * 2 + quadrant % 2) * scale;
+                let y0 = (cy * 2 + quadrant / 2) * scale;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let (x, y) = (area.x + x0 + dx, area.y + y0 + dy);
+                        if x < area.right() && y < area.bottom() {
+                            if color == Color::Reset {
+                                buffer[(x, y)].set_symbol("█");
+                            } else {
+                                buffer[(x, y)].set_symbol(" ").set_bg(color);
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
 
-    /// The account name, what needs attention and, when selected, the bar under them.
-    fn caption(buffer: &mut Buffer, area: Rect, member: &Member, selected: bool, theme: &Theme) {
-        let width = usize::from(area.width);
-        let name = if selected {
-            theme.selected()
-        } else {
-            theme.ink()
-        };
-        let lines: [(&str, Style); 2] = [
-            (member.id.as_str(), name),
-            (member.alert().unwrap_or_default(), theme.warn()),
-        ];
-        for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
-            let shown: String = text.chars().take(width).collect();
-            let pad =
-                u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
-            buffer.set_stringn(area.x + pad, row, shown, width, style);
-        }
-        if selected && area.height > CAPTION_ROWS {
-            let bar = MARKER.repeat(width);
-            buffer.set_stringn(area.x, area.y + CAPTION_ROWS, bar, width, theme.accent());
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlarge_paints_each_quadrant_as_a_solid_block() {
+        let mut source = Buffer::empty(Rect::new(0, 0, 1, 1));
+        source[(0, 0)].set_symbol("▀").set_fg(Color::Red);
+        let mut out = Buffer::empty(Rect::new(0, 0, 4, 4));
+        enlarge(&source, 2, Rect::new(0, 0, 4, 4), &mut out);
+        assert_eq!(out[(3, 1)].bg, Color::Red);
+        assert_eq!(out[(0, 0)].bg, Color::Red);
+        assert_eq!(out[(0, 2)].bg, Color::Reset);
     }
 }

@@ -1,16 +1,27 @@
 //! What the dashboard asks of the application.
 
+#[path = "account_reads.rs"]
+mod account_reads;
+#[path = "settings_jobs.rs"]
+mod settings_jobs;
+
 use crate::app::App;
 use crate::app::Execute;
 use crate::commands::dash::location::{branch_of, from_home, shorten_home};
 use crate::commands::dash::routing::{apply_to_project, delete_chain, routing_view, save_chain};
 use crate::commands::{update, use_};
 use crate::doctor::{CheckItem, DoctorReport};
-use crate::ops::account::NewAccount;
+use crate::ops::account::{AccountPatch, NewAccount};
+use crate::ops::autocompact::{
+    CALIBRATION_SCAN_SESSIONS, CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration,
+    calibrate_all,
+};
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
-use crate::ops::uninstall::UninstallPlan;
-use crate::ops::{account, import, release, uninstall};
+use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
+use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
+use crate::ops::tools::{ToolChange, ToolKind, ToolsView};
+use crate::ops::{account, import, providers, release, setup, tools};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -19,15 +30,16 @@ use crate::run::decision::RunPlan;
 use crate::run::observer::RunObserver;
 use crate::run::routing::RunRequest;
 use crate::run::spawn::AgentExit;
+use crate::tui;
 use crate::tui::RoutingChange;
-use crate::{folder_size, tui};
 use anyhow::Context;
 use anyhow::Result;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
-use toly_core::{AccountConfig, AccountId, AccountLabel, ChainName, Priority, ProviderKind};
-use toly_providers::AdapterRegistry;
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, AutocompactPreset, ChainName, Priority, ProviderKind,
+};
 use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState, SetupProgress};
 
 /// The program behind the interface.
@@ -35,6 +47,7 @@ pub(in crate::commands::dash) struct DashHost<'a> {
     pub(in crate::commands::dash) app: &'a mut App,
     pub(in crate::commands::dash) project: Option<ProjectConfig>,
     pub(in crate::commands::dash) cwd: PathBuf,
+    pub(in crate::commands::dash) calibration_cache: Option<CalibrationBatchReport>,
 }
 
 impl tui::Host for DashHost<'_> {
@@ -54,16 +67,40 @@ impl tui::Host for DashHost<'_> {
     fn edit_account(
         &mut self,
         account: &AccountId,
+        new_id: Option<&AccountId>,
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()> {
-        account::edit(self.app, account, label, priority, &mut io::sink())
+        account::edit(
+            self.app,
+            account,
+            AccountPatch {
+                name: new_id.cloned(),
+                label,
+                priority,
+                share_between_accounts: None,
+            },
+            &mut io::sink(),
+        )
     }
 
     fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {
-        let account = self.app.account(account).ok()?;
-        let (bytes, partial) = folder_size::measure(&self.profile_dir(account));
-        Some(tui::FolderSize { bytes, partial })
+        self.profile_size_job(account)()
+    }
+
+    fn profile_size_job(
+        &self,
+        account: &AccountId,
+    ) -> Box<dyn FnOnce() -> Option<tui::FolderSize> + Send> {
+        let Some(dir) = self
+            .app
+            .account(account)
+            .ok()
+            .map(|found| self.profile_dir(found))
+        else {
+            return Box::new(|| None);
+        };
+        Box::new(move || Some(account_reads::measure_profile(&dir)))
     }
 
     fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()> {
@@ -71,20 +108,22 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> tui::AddPreview {
+        self.add_preview_job(provider, id)()
+    }
+
+    fn add_preview_job(
+        &self,
+        provider: ProviderKind,
+        id: Option<&AccountId>,
+    ) -> Box<dyn FnOnce() -> tui::AddPreview + Send> {
         let default_id = self.app.config.next_free_id(provider);
-        let id = id.unwrap_or(&default_id).clone();
-        // An existing name is refused when added, so nothing of it is at stake.
-        let saved_login = self.app.config.find_account(&id).is_none() && {
-            let adapter = AdapterRegistry.adapter_for(provider);
-            let account = AccountConfig::new(id, provider, AccountLabel::default());
-            let profile = adapter.build_environment(&account, &self.app.paths.profiles_dir);
-            // A profile that cannot be inspected is refused when added.
-            adapter.holds_login(&profile).unwrap_or(false)
-        };
-        tui::AddPreview {
-            default_id,
-            saved_login,
-        }
+        let inspected_id = id.unwrap_or(&default_id);
+        let already_registered = self.app.config.find_account(inspected_id).is_some();
+        let id = id.cloned();
+        let profiles_dir = self.app.paths.profiles_dir.clone();
+        Box::new(move || {
+            account_reads::add_preview(provider, default_id, id, already_registered, &profiles_dir)
+        })
     }
 
     fn add_account(&mut self, new: NewAccount) -> Result<AccountId> {
@@ -92,7 +131,13 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn import_candidates(&self) -> Vec<ImportCandidate> {
-        import::candidates(self.app)
+        self.import_candidates_job()()
+    }
+
+    fn import_candidates_job(&self) -> Box<dyn FnOnce() -> Vec<ImportCandidate> + Send> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Box::new(move || account_reads::import_candidates(&config, &paths))
     }
 
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
@@ -106,7 +151,8 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn release_check_job(&self) -> tui::ReleaseCheckJob {
-        Box::new(|| release::check_latest(&GitHubReleases::new()))
+        let channel = self.app.config.update_channel;
+        Box::new(move || release::check_latest_for(&GitHubReleases::new(), channel))
     }
 
     fn update(&mut self, tag: &str) -> tui::UpdateOutcome {
@@ -121,29 +167,211 @@ impl tui::Host for DashHost<'_> {
         }
     }
 
-    fn uninstall_plan(&self) -> Result<UninstallPlan> {
-        let mut plan = uninstall::plan(self.app)?;
-        for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
+    fn cached_preferences(&self) -> Option<tui::Preferences> {
+        Some(settings_jobs::cached_preferences(
+            &self.app.config,
+            self.calibration_cache.as_ref(),
+        ))
+    }
+
+    fn preferences_job(
+        &self,
+    ) -> Option<
+        Box<dyn FnOnce() -> Result<(tui::Preferences, Option<CalibrationBatchReport>)> + Send>,
+    > {
+        let paths = self.app.paths.clone();
+        let existing_cache = self.calibration_cache.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_preferences(&paths, existing_cache)
+        }))
+    }
+
+    fn prefer_job(
+        &self,
+        change: &tui::PreferenceChange,
+    ) -> Option<Box<dyn FnOnce() -> Result<(tui::UiOptions, Option<AppConfig>)> + Send>> {
+        let paths = self.app.paths.clone();
+        let change = change.clone();
+        Some(Box::new(move || {
+            settings_jobs::save_preference(&paths, &change)
+        }))
+    }
+
+    fn calibrate_job(
+        &self,
+        preset: AutocompactPreset,
+    ) -> Option<
+        Box<
+            dyn FnOnce() -> Result<(
+                    CalibrationApplyOutcome,
+                    Option<CalibrationBatchReport>,
+                    Option<AppConfig>,
+                )> + Send,
+        >,
+    > {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::calibrate_and_save(&config, &paths, preset)
+        }))
+    }
+
+    fn merge_saved_config(
+        &mut self,
+        config: AppConfig,
+        calibration: Option<CalibrationBatchReport>,
+    ) {
+        self.app.config = config;
+        if let Some(report) = calibration {
+            self.calibration_cache = Some(report);
+        }
+    }
+
+    fn merge_calibration_cache(&mut self, report: CalibrationBatchReport) {
+        self.calibration_cache = Some(report);
+    }
+
+    fn provider_targets_job(
+        &self,
+    ) -> Option<Box<dyn FnOnce() -> Vec<ProviderUpdateTarget> + Send>> {
+        let home = self.app.paths.home_dir.clone();
+        let accounts = self.app.config.accounts.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_provider_targets(&home, &accounts)
+        }))
+    }
+
+    fn setup_status_job(&self) -> Option<Box<dyn FnOnce() -> Result<SetupStatus> + Send>> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::scan_setup_status(config, paths)
+        }))
+    }
+
+    fn setup_apply_job(
+        &self,
+        operation: SetupOperation,
+    ) -> Option<Box<dyn FnOnce() -> Result<SetupOutcome> + Send>> {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Some(Box::new(move || {
+            settings_jobs::run_setup_operation(config, paths, operation)
+        }))
+    }
+
+    fn tools_job(&self) -> Option<Box<dyn FnOnce() -> Result<ToolsView> + Send>> {
+        let paths = self.app.paths.clone();
+        let config = self.app.config.clone();
+        Some(Box::new(move || settings_jobs::scan_tools(&paths, &config)))
+    }
+
+    fn tool_change_job(
+        &self,
+        change: &ToolChange,
+    ) -> Option<Box<dyn FnOnce() -> Result<String> + Send>> {
+        let paths = self.app.paths.clone();
+        let config = self.app.config.clone();
+        let change = change.clone();
+        Some(Box::new(move || {
+            settings_jobs::apply_tool_change(paths, config, &change)
+        }))
+    }
+
+    fn provider_update_targets(&self) -> Vec<ProviderUpdateTarget> {
+        providers::discover_update_targets(self.app, None)
+    }
+
+    fn update_providers(
+        &mut self,
+        provider: Option<ProviderKind>,
+    ) -> Result<ProviderUpdateSummary> {
+        providers::update_providers(self.app, provider, false, &mut io::stdout())
+    }
+
+    fn setup_status(&self) -> Result<SetupStatus> {
+        let mut status = SetupStatus::inspect(self.app)?;
+        for item in status
+            .shell_installed
+            .iter_mut()
+            .chain(&mut status.completion_installed)
+        {
             *item = shorten_home(item, &self.app.paths.home_dir);
         }
-        Ok(plan)
+        Ok(status)
+    }
+
+    fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
+        setup::apply_setup(self.app, operation)
+    }
+
+    fn tools(&self) -> Result<ToolsView> {
+        tools::read(self.app)
+    }
+
+    fn change_tool(&mut self, change: &ToolChange) -> Result<String> {
+        let ToolChange::Add { kind, words } = change else {
+            return tools::apply(self.app, change);
+        };
+        let words = tools::add_words(*kind, words)?;
+        let mut out = Vec::new();
+        match kind {
+            ToolKind::Server => crate::commands::mcp::run_words(self.app, &words, &mut out)?,
+            ToolKind::Skill => crate::commands::skill::run_words(self.app, &words, &mut out)?,
+        }
+        Ok(tools::summary(&String::from_utf8_lossy(&out)))
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
-        self.app.config =
-            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        let mut findings =
-            DoctorReport::run(&self.app.config.accounts, &self.app.paths).into_items();
+        let (config, report) = DoctorReport::run_diagnostic(&self.app.paths);
+        if let Some(config) = config {
+            self.app.config = config;
+        }
+        let mut findings = report.into_items();
         for finding in &mut findings {
             finding.message = shorten_home(&finding.message, &self.app.paths.home_dir);
         }
         Ok(findings)
     }
 
+    fn doctor_job(&mut self) -> tui::DoctorJob {
+        let paths = self.app.paths.clone();
+        Box::new(move || {
+            let (_config, report) = DoctorReport::run_diagnostic(&paths);
+            let mut findings = report.into_items();
+            for finding in &mut findings {
+                finding.message = shorten_home(&finding.message, &paths.home_dir);
+            }
+            Ok(findings)
+        })
+    }
+
     fn preferences(&mut self) -> Result<tui::Preferences> {
         self.app.config =
             AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        Ok(tui::Preferences::of(&self.app.config))
+        let observed = toly_store::TelemetryStore::load(&self.app.paths.telemetry_file)
+            .map_or_default(|store| store.models);
+        let preset = self.app.config.autocompact.preset;
+        if self
+            .calibration_cache
+            .as_ref()
+            .is_none_or(|cached| cached.preset != preset)
+        {
+            self.calibration_cache = Some(calibrate_all(
+                &self.app.config,
+                &self.app.paths,
+                preset,
+                None,
+                CALIBRATION_SCAN_SESSIONS,
+            ));
+        }
+        let reports = self
+            .calibration_cache
+            .as_ref()
+            .map_or_default(|cached| cached.models.clone());
+        Ok(tui::Preferences::of(&self.app.config)
+            .with_observed_models(observed)
+            .with_calibration_reports(reports))
     }
 
     fn set_preference(&mut self, change: tui::PreferenceChange) -> Result<tui::UiOptions> {
@@ -151,6 +379,23 @@ impl tui::Host for DashHost<'_> {
         Ok(tui::UiOptions::resolve(&self.app.config, |name| {
             env::var_os(name)
         }))
+    }
+
+    fn calibrate_autocompact(
+        &mut self,
+        preset: AutocompactPreset,
+    ) -> Result<CalibrationApplyOutcome> {
+        let report = calibrate_all(
+            &self.app.config,
+            &self.app.paths,
+            preset,
+            None,
+            CALIBRATION_SCAN_SESSIONS,
+        );
+        let (updated_config, outcome) = apply_calibration(&self.app.paths, &report)?;
+        self.app.config = updated_config;
+        self.calibration_cache = Some(report);
+        Ok(outcome)
     }
 
     fn routing(&mut self, state: &RuntimeState) -> Result<tui::RoutingView> {
@@ -174,6 +419,7 @@ impl tui::Host for DashHost<'_> {
                 project_policy: None,
                 project_chain: None,
                 preferences: Vec::new(),
+                queues: Vec::new(),
                 global_policy: self.app.config.default_policy,
                 chains: Vec::new(),
                 known_targets: Vec::new(),
@@ -215,6 +461,60 @@ impl tui::Host for DashHost<'_> {
             .plan_run(request, self.project.as_ref(), &self.cwd, state)
     }
 
+    fn measured_job(
+        &self,
+        request: &RunRequest,
+        state: &RuntimeState,
+    ) -> Option<
+        Box<
+            dyn FnOnce(
+                    std::sync::Arc<std::sync::atomic::AtomicBool>,
+                    Box<dyn Fn(AccountId) + Send>,
+                ) -> std::result::Result<
+                    (
+                        crate::run::routing::measured::MeasuredQuery,
+                        crate::run::routing::measured::MeasuredReadings,
+                        RunPlan,
+                    ),
+                    String,
+                > + Send,
+        >,
+    > {
+        let mut app = App {
+            paths: self.app.paths.clone(),
+            config: self.app.config.clone(),
+            state: state.clone(),
+        };
+        let request = request.clone();
+        let project = self.project.clone();
+        let cwd = self.cwd.clone();
+        Some(Box::new(move |cancel, progress| {
+            let query = app
+                .prepare_measured_query(&request, project.as_ref(), &cwd)
+                .map_err(|e| format!("{e:#}"))?;
+            let readings = query
+                .measure_with_progress(&mut app.state, &cancel, &mut |id| progress(id))
+                .map_err(|e| format!("{e:#}"))?;
+            let plan = app
+                .plan_measured_run(&query, &readings, &cancel)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((query, readings, plan))
+        }))
+    }
+
+    fn run_measured(
+        &mut self,
+        request: &RunRequest,
+        observer: &mut dyn RunObserver,
+        query: crate::run::routing::measured::MeasuredQuery,
+        readings: crate::run::routing::measured::MeasuredReadings,
+    ) -> Result<AgentExit> {
+        self.reload_state()?;
+        self.reload_config()?;
+        self.app
+            .run_agent_measured(request, observer, &mut io::stdout(), query, readings)
+    }
+
     fn run_agent(
         &mut self,
         request: &RunRequest,
@@ -222,6 +522,7 @@ impl tui::Host for DashHost<'_> {
     ) -> Result<AgentExit> {
         // The interface may have probed since the state was loaded.
         self.reload_state()?;
+        self.reload_config()?;
         self.app.run_agent(request, observer, &mut io::stdout())
     }
 
@@ -249,14 +550,56 @@ impl tui::Host for DashHost<'_> {
     fn profile_of(&self, account: &AccountConfig) -> String {
         from_home(self.app, &self.profile_dir(account))
     }
+
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn sessions_job(
+        &self,
+        state: &RuntimeState,
+        filter: &crate::ops::sessions::SessionFilter,
+    ) -> tui::SessionsJob {
+        let config = self.app.config.clone();
+        let state = state.clone();
+        let paths = self.app.paths.clone();
+        let filter = filter.clone();
+        Box::new(move || {
+            crate::ops::sessions::list_sessions(
+                &config,
+                &state,
+                &paths,
+                &filter,
+                &crate::run::session::Console,
+            )
+        })
+    }
+
+    fn telemetry_job(&self) -> tui::TelemetryJob {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Box::new(move || {
+            let summaries = crate::ops::telemetry::collect_telemetry_for(
+                &config,
+                &paths,
+                None,
+                crate::ops::telemetry::default_max_sessions(),
+            );
+            let store = toly_store::TelemetryStore::load(&paths.telemetry_file).unwrap_or_default();
+            (summaries, store)
+        })
+    }
 }
 
 impl DashHost<'_> {
+    fn reload_config(&mut self) -> Result<()> {
+        self.app.config = AppConfig::load(&self.app.paths.config_file)
+            .with_context(|| format!("failed to load {}", self.app.paths.config_file.display()))?;
+        Ok(())
+    }
+
     fn profile_dir(&self, account: &AccountConfig) -> PathBuf {
-        AdapterRegistry
-            .adapter_for(account.provider)
-            .build_environment(account, &self.app.paths.profiles_dir)
-            .profile_dir
+        account::profile_dir_for(account, &self.app.paths.profiles_dir)
     }
 
     fn reload_state(&mut self) -> Result<()> {
@@ -277,9 +620,9 @@ pub(in crate::commands::dash) fn project_line(
     parts.extend(branch_of(cwd));
     parts.push(match project {
         Some(_) => format!("policy {}", default_policy(app, project)),
-        None => format!("policy {}, no .toly.toml", app.config.default_policy),
+        None => format!("policy {} · no .toly.toml", app.config.default_policy),
     });
-    parts.join(", ")
+    parts.join(" · ")
 }
 
 /// The policy a run in the project uses when it names none, and where it comes from.

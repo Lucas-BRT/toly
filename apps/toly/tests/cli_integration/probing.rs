@@ -157,7 +157,7 @@ fn live_probe_updates_buckets_and_routes_per_model_cooldown() {
     let gemini_default = env.run_ok(&["run", "agy", "--model", "gemini", "--dry-run"]);
     assert!(gemini_default.contains("account: agy-pro"));
 
-    // Claude bucket is at 0% on agy-student, so router must fail over to agy-pro.
+    // Claude bucket is at 0% on agy-student, so the router picks agy-pro.
     let claude_run = env.run_ok(&["run", "agy", "--model", "claude", "--dry-run"]);
     assert!(claude_run.contains("account: agy-pro"));
 }
@@ -225,7 +225,7 @@ fn the_status_line_bridge_keeps_the_users_line_and_records_what_moved_forward() 
     env.run_ok(&["run", "claude", "--", "hello"]);
     assert_eq!(launched(), "hello\n", "off by default");
 
-    env.run_ok(&["config", "set", "statusline-bridge", "on"]);
+    env.run_ok(&["config", "set", "statusline-enabled", "on"]);
     env.run_ok(&["run", "claude", "--", "hello"]);
     let arguments = launched();
     let lines: Vec<_> = arguments.lines().collect();
@@ -241,6 +241,7 @@ fn the_status_line_bridge_keeps_the_users_line_and_records_what_moved_forward() 
     let status_line = || {
         let mut shell = env.command_for("/bin/sh");
         let mut child = shell
+            .env("NO_COLOR", "1")
             .args(["-c", command])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -292,13 +293,14 @@ printf '%s' '{"email":"someone@example.com","quota":{"gemini-5h":{"remaining_fra
         let output = env
             .command()
             .env("GH_TOKEN", "unused")
+            .env("NO_COLOR", "1")
             .args(["run", "agy"])
             .output()
             .expect("spawn toly");
         assert!(output.status.success(), "{output:?}");
     };
 
-    env.run_ok(&["config", "set", "statusline-bridge", "on"]);
+    env.run_ok(&["config", "set", "statusline-enabled", "on"]);
     launch();
 
     let during = json(&read("during.json"));
@@ -309,7 +311,7 @@ printf '%s' '{"email":"someone@example.com","quota":{"gemini-5h":{"remaining_fra
     assert!(saved.contains("gemini") && saved.contains("62"), "{saved}");
     assert!(!read("state/toly/state.json").contains("someone@"));
 
-    env.run_ok(&["config", "set", "statusline-bridge", "off"]);
+    env.run_ok(&["config", "set", "statusline-enabled", "off"]);
     std::fs::write(&agent, "#!/bin/sh\n").expect("quiet agent");
     launch();
 

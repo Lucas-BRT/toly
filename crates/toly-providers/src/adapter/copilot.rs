@@ -1,6 +1,7 @@
 //! Copilot CLI.
 
 mod dialect;
+mod session;
 
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
@@ -59,9 +60,12 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
         source_rel: ".copilot/mcp-config.json",
         dest_rel: "mcp-config.json",
         keys: &["mcpServers"],
+        containers: &[],
+        seed_only: &[],
         create_if_missing: true,
     }],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: COPILOT_STRIPPED_ENV_VARS,
     auth_paths: COPILOT_AUTH_PATHS,
     login_args: &["login"],
@@ -98,12 +102,25 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
 pub struct CopilotAdapter;
 
 impl Provider for CopilotAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {
         COPILOT_SPEC.kind
+    }
+
+    fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
+        Some(self)
+    }
+}
+
+impl crate::provider::SessionCatalog for CopilotAdapter {
+    fn list_sessions(
+        &self,
+        query: &crate::provider::SessionQuery<'_>,
+    ) -> Result<Vec<crate::provider::ProviderSession>, crate::ProviderError> {
+        Ok(session::list_sessions(query))
     }
 }
 

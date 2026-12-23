@@ -1,17 +1,18 @@
-//! Launching the agent, and going on to another account after a rate limit.
+//! Launching the agent on the account routing chose.
 
 use crate::app::App;
 use crate::integrations::statusline;
 use crate::ops::login::sign_in;
-use crate::run::decision::{Selection, SelectionReason};
+use crate::render::OutputMode;
+use crate::run::decision::{Selection, write_native_preview};
 use crate::run::handover::Carried;
-use crate::run::observer::{NoFailover, RunObserver};
-use crate::run::routing::handover::confirm_move;
+use crate::run::observer::RunObserver;
+use crate::run::routing::handover::confirm_handover;
 use crate::run::routing::request::RunRequest;
 use crate::run::session::{
-    Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
+    ActiveSessions, Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
 };
-use crate::run::spawn::{AgentExit, spawn_capturing_stderr};
+use crate::run::spawn::{AgentExit, RunOutcome, spawn_capturing_output, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::io::{self, IsTerminal, Write};
@@ -21,141 +22,149 @@ use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, ModelBucket,
     ProviderKind,
 };
+use toly_providers::config_sync::SyncAction;
 use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, FailedRun, LaunchRules, model_asked_for};
-use toly_store::ProjectConfig;
+use toly_store::{ProjectConfig, RuntimeState};
 use tracing::{debug, info, warn};
 
-/// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
-const MAX_FAILOVER_ATTEMPTS: usize = 2;
-
-/// What stays the same through the attempts of one run.
-struct Run<'a> {
-    request: &'a RunRequest,
-    project: Option<&'a ProjectConfig>,
-    cwd: PathBuf,
-    router: AccountRouter,
+/// Full result of one single-account launch attempt, for callers such as `toly task` that
+/// decide retries, handoffs or stage failure without exiting the process.
+#[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+pub(crate) struct AttemptOutcome {
+    pub(crate) account: AccountId,
+    pub(crate) exit: AgentExit,
+    pub(crate) run: RunOutcome,
+    pub(crate) cooldown: Option<CooldownEntry>,
 }
 
-/// Which attempt of a run an account gets, counting from one.
-#[derive(Debug, Clone, Copy)]
-struct Attempt {
-    number: usize,
-    of: usize,
-}
-
-impl Attempt {
-    /// Whether an earlier account stopped at a rate limit.
-    const fn is_failover(self) -> bool {
-        self.number > 1
-    }
-
-    const fn is_last(self) -> bool {
-        self.number >= self.of
-    }
-}
-
-/// An agent that stopped at a rate limit and left the run to another account.
-struct Limited {
-    account: AccountId,
-    exit: AgentExit,
-}
-
-/// What an attempt did with the run.
-enum Outcome {
-    Ended(AgentExit),
-    MovesOn(Limited),
-}
-
-/// The account of the next attempt, if there is one.
-enum Next {
-    Account(Selection),
-    /// No other account can take over; the run ends as the last agent did.
-    NoOne(AgentExit),
-}
-
-/// Why a run stopped by a rate limit stays on its account, if it does.
-fn failover_obstacle(
-    reason: SelectionReason,
-    request: &RunRequest,
-    attempt: Attempt,
-) -> Option<NoFailover> {
-    match reason {
-        SelectionReason::Forced => Some(NoFailover::ForcedAccount),
-        SelectionReason::Resume => Some(NoFailover::ResumedConversation),
-        _ if !request.failover => Some(NoFailover::TurnedOff),
-        _ if attempt.is_last() => Some(NoFailover::NoAttemptLeft),
-        _ => None,
-    }
-}
-
-/// The running toly binary, which status lines call back.
 fn toly_executable() -> Result<PathBuf> {
-    env::current_exe().context("cannot find the toly executable")
+    let path = env::current_exe().context("cannot find the toly executable")?;
+    statusline_executable(path)
+}
+
+fn statusline_executable(path: PathBuf) -> Result<PathBuf> {
+    if path.is_file() {
+        return Ok(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        /// Suffix reported by procfs after the running executable is replaced.
+        const DELETED_SUFFIX: &str = " (deleted)";
+        if let Some(name) = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| name.strip_suffix(DELETED_SUFFIX))
+            && !name.is_empty()
+        {
+            let replacement = path.with_file_name(name);
+            if replacement.is_file() {
+                return Ok(replacement);
+            }
+        }
+    }
+    bail!("status line executable is unavailable: {}", path.display())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn statusline_resolves_a_replaced_executable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reported = dir.path().join("toly (deleted)");
+    let replacement = dir.path().join("toly");
+    assert!(statusline_executable(reported.clone()).is_err());
+    std::fs::write(&replacement, []).expect("replacement");
+    assert_eq!(
+        statusline_executable(reported.clone()).unwrap(),
+        replacement
+    );
+    std::fs::write(&reported, []).expect("literal filename");
+    assert_eq!(statusline_executable(reported.clone()).unwrap(), reported);
 }
 
 impl App {
-    /// Routes `req` and runs the agent, failing over on a rate limit when allowed.
+    /// Routes `req` and runs the agent once. A rate limit it stops at is saved as a
+    /// cooldown, so the next run is routed elsewhere.
     ///
-    /// Returns the status of the last agent that ran without ending this process, so that
-    /// a host that outlives the agent can report it.
+    /// Returns the status of the agent without ending this process, so that a host that
+    /// outlives the agent can report it.
     pub(crate) fn run_agent(
         &mut self,
         req: &RunRequest,
         observer: &mut dyn RunObserver,
+        out: &mut dyn Write,
+    ) -> Result<AgentExit> {
+        self.run_agent_with_readings(req, observer, out, None)
+    }
+
+    /// Runs with readings owned by this request, without probing a second time.
+    pub(crate) fn run_agent_measured(
+        &mut self,
+        req: &RunRequest,
+        observer: &mut dyn RunObserver,
+        out: &mut dyn Write,
+        query: super::measured::MeasuredQuery,
+        readings: super::measured::MeasuredReadings,
+    ) -> Result<AgentExit> {
+        anyhow::ensure!(req.require_quota, "measured launch requires quota");
+        self.run_agent_with_readings(req, observer, out, Some((query, readings)))
+    }
+
+    fn run_agent_with_readings(
+        &mut self,
+        req: &RunRequest,
+        observer: &mut dyn RunObserver,
         mut out: &mut dyn Write,
+        measured: Option<(
+            super::measured::MeasuredQuery,
+            super::measured::MeasuredReadings,
+        )>,
     ) -> Result<AgentExit> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .toly.toml")?
             .map(|(_, cfg)| cfg);
+        let project = project_cfg.as_ref();
 
-        if let Some(exit) = self.run_with_host_configuration(req, &mut *out)? {
+        if measured.is_none()
+            && let Some(exit) = self.run_with_host_configuration(req, observer, &mut *out)?
+        {
             return Ok(exit);
         }
         if req.dry_run {
-            self.plan_run(req, project_cfg.as_ref(), &cwd, &self.state)?
-                .write_to(&mut out, req)?;
+            let mode = OutputMode::detect_stdout();
+            self.plan_run(req, project, &cwd, &self.state)?
+                .write_for_mode(&mut out, req, &self.state.statuses, mode)?;
             return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
 
-        let run = Run {
-            request: req,
-            project: project_cfg.as_ref(),
-            router: AccountRouter::new(self.effective_policy(req, project_cfg.as_ref()))
-                .require_quota(req.require_quota),
-            cwd,
-        };
-        let attempts = if req.failover {
-            MAX_FAILOVER_ATTEMPTS
+        let router = AccountRouter::new(self.effective_policy(req, project))
+            .require_quota(req.require_quota);
+        let selection = if let Some((query, readings)) = measured {
+            anyhow::ensure!(
+                query.request() == req && query.cwd() == cwd && query.project_cfg() == project,
+                "measured launch no longer matches the current request or project"
+            );
+            query.consume()?;
+            self.select_from_measured(
+                &query,
+                &readings,
+                router,
+                &std::sync::atomic::AtomicBool::new(false),
+            )?
         } else {
-            1
+            self.choose_account(req, project, &cwd, router)?
         };
-        let mut limited = Vec::new();
-        for number in 1..=attempts {
-            let selection = match self.next_account(&run, &limited, observer)? {
-                Next::Account(selection) => selection,
-                Next::NoOne(exit) => return Ok(exit),
-            };
-            let handover = self.handover(req, run.project, &selection)?;
-            let last = limited.last().map(|(_, exit)| *exit);
-            if let Some(exit) =
-                self.ask_before_launch(observer, &selection, handover.as_ref(), last)?
-            {
-                return Ok(exit);
-            }
-            let attempt = Attempt {
-                number,
-                of: attempts,
-            };
-            match self.try_account(&run, attempt, selection, handover, observer)? {
-                Outcome::Ended(exit) => return Ok(exit),
-                Outcome::MovesOn(stopped) => limited.push((stopped.account, stopped.exit)),
-            }
+        observer.validate_selection(&selection)?;
+        let handover = self.handover(req, project, &selection)?;
+        self.ask_before_launch(observer, &selection, handover.as_ref(), req.require_quota)?;
+        observer.launching(&selection);
+        let result = self.launch_attempt(&cwd, req, project, selection, handover, false)?;
+        if let Some(cooldown) = &result.cooldown {
+            observer.rate_limited(&result.account, cooldown);
         }
-        // The last attempt never moves on, so the run has ended above.
-        Ok(AgentExit::SUCCESS)
+        Ok(result.exit)
     }
 
     /// Runs the CLI on the configuration the user already has, outside any profile,
@@ -164,6 +173,7 @@ impl App {
     fn run_with_host_configuration(
         &self,
         req: &RunRequest,
+        observer: &mut dyn RunObserver,
         out: &mut dyn Write,
     ) -> Result<Option<AgentExit>> {
         let Some(provider) = req.provider else {
@@ -187,6 +197,7 @@ impl App {
         if needs_routing {
             return Ok(None);
         }
+        observer.validate_host_configuration()?;
         let executable = toly_providers::HostDiscovery
             .resolve_executable(
                 provider.default_binary(),
@@ -195,8 +206,14 @@ impl App {
             )
             .with_context(|| format!("{name} executable not found"))?;
         if req.dry_run {
-            writeln!(out, "selection: native {name} configuration")?;
-            writeln!(out, "executable: {}", executable.display())?;
+            write_native_preview(
+                out,
+                provider,
+                name,
+                &executable,
+                req,
+                OutputMode::detect_stdout(),
+            )?;
             return Ok(Some(AgentExit::SUCCESS));
         }
         let status = process::Command::new(executable)
@@ -206,52 +223,38 @@ impl App {
         Ok(Some(status.into()))
     }
 
-    /// Chooses the account of the next attempt, after those in `limited`. When quota
-    /// runs out everywhere, an account that goes on at a cost is still a choice.
-    fn next_account(
+    /// Chooses the account to launch. When quota runs out everywhere, an account that
+    /// goes on at a cost is still a choice.
+    fn choose_account(
         &mut self,
-        run: &Run<'_>,
-        limited: &[(AccountId, AgentExit)],
-        observer: &mut dyn RunObserver,
-    ) -> Result<Next> {
-        let selected =
-            self.select_for_attempt(run.request, run.project, &run.cwd, run.router, limited);
+        req: &RunRequest,
+        project: Option<&ProjectConfig>,
+        cwd: &Path,
+        router: AccountRouter,
+    ) -> Result<Selection> {
+        let selected = self.select_account(req, project, cwd, router);
         // `Ctrl-C` can arrive while every probe still succeeds: never launch after it.
-        if run.request.require_quota && INTERRUPTS.pending() {
+        if req.require_quota && INTERRUPTS.pending() {
             let _ = writeln!(io::stderr(), "toly: interrupted; no agent was launched");
             bail!("interrupted before launch");
         }
-        let error = match selected {
-            Ok(selection) => return Ok(Next::Account(selection)),
-            Err(error) => error,
-        };
-        if let Some(paid) = self.paid_selection(run.request, run.project, limited, &self.state)? {
-            return Ok(Next::Account(paid));
+        match selected {
+            Ok(selection) => Ok(selection),
+            Err(error) => self.paid_selection(req, project, &self.state)?.ok_or(error),
         }
-        let Some((_, exit)) = limited.last() else {
-            return Err(error);
-        };
-        let _ = writeln!(io::stderr(), "toly: no fallback account: {error:#}");
-        observer.no_failover(NoFailover::NoAccount(format!("{error:#}")));
-        Ok(Next::NoOne(*exit))
     }
 
-    /// Asks what has to be accepted before `selection` is launched: moving to it, the
-    /// arguments it would not get and paid usage. Nothing of the account is touched yet.
-    ///
-    /// Returns `None` to go on. A no ends the run with `last`, the status of the agent
-    /// that ran before, and is an error if none did.
+    /// Asks what has to be accepted before `selection` is launched: the arguments it
+    /// would not get and paid usage. Nothing of the account is touched yet; a no is an
+    /// error.
     fn ask_before_launch(
         &self,
         observer: &mut dyn RunObserver,
         selection: &Selection,
         handover: Option<&Carried>,
-        last: Option<AgentExit>,
-    ) -> Result<Option<AgentExit>> {
-        if !confirm_move(observer, handover, selection, last.is_some())? {
-            if last.is_some() {
-                return Ok(last);
-            }
+        require_quota: bool,
+    ) -> Result<()> {
+        if !confirm_handover(observer, handover, selection)? {
             bail!(
                 "'{}' was not launched: not every argument can be carried over to {}, and \
                  that was not accepted (toly asks only in a terminal)",
@@ -259,11 +262,14 @@ impl App {
                 selection.account.provider
             );
         }
-        if let Some(question) = self.paid_question(selection)
-            && !observer.confirm_paid_usage(&question)?
-        {
-            if last.is_some() {
-                return Ok(last);
+        if let Some(question) = self.paid_question(selection) {
+            anyhow::ensure!(
+                !require_quota,
+                "'{}' was not launched: measured quota is no longer available",
+                question.account
+            );
+            if observer.confirm_paid_usage(&question)? {
+                return Ok(());
             }
             bail!(
                 "'{}' was not launched: its plan limit is used up and paid usage was not \
@@ -271,24 +277,25 @@ impl App {
                 question.account
             );
         }
-        Ok(None)
+        Ok(())
     }
 
-    /// Launches the agent of `selection`, records a rate limit it stopped at and says
-    /// whether the run goes on. The session is held until this returns.
-    fn try_account(
+    /// Executes a single account launch, recording any detected rate limit without ending
+    /// the process.
+    #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+    pub(crate) fn launch_attempt(
         &mut self,
-        run: &Run<'_>,
-        attempt: Attempt,
+        cwd: &Path,
+        request: &RunRequest,
+        project: Option<&ProjectConfig>,
         selection: Selection,
         handover: Option<Carried>,
-        observer: &mut dyn RunObserver,
-    ) -> Result<Outcome> {
-        observer.launching(&selection);
+        capture_stdout: bool,
+    ) -> Result<AttemptOutcome> {
         let Selection {
             account,
             bucket,
-            reason,
+            reason: _,
         } = selection;
 
         // Recorded before the profile is touched, so `rm` cannot delete it from under us.
@@ -296,64 +303,102 @@ impl App {
 
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let env_profile = self.prepare_profile_for_run(&account)?;
-        if attempt.is_failover() {
-            let _ = writeln!(io::stderr(), "toly: failing over to '{}'", account.id);
-        }
 
         let provider = account.provider;
         let id_for_cwd = account.id.clone();
         self.update_state(|state| {
-            state.record_cwd_account(&run.cwd, provider, id_for_cwd);
+            state.record_cwd_account(cwd, provider, id_for_cwd);
         })?;
 
         let executable = account_executable(&account, &self.paths.home_dir);
         info!(account = %account.id, executable = %executable.display(), "launching agent CLI");
-        let arguments = Self::launch_arguments(run.request, handover, provider, &bucket)?;
+        let arguments = Self::launch_arguments(request, handover, provider, &bucket)?;
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
+        let resumed_session = crate::run::autocompact::evaluate_before_resume(
+            &self.config,
+            project,
+            &account,
+            request.autocompact,
+            &env_profile,
+            request.resume.as_ref(),
+            Some(&self.paths.telemetry_file),
+        );
         let ran_model = model_asked_for(provider, &arguments);
-        let arguments = self.with_status_line(&account, &run.cwd, arguments);
-        let started_at = Utc::now();
-        let outcome =
-            spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?;
-
-        let exit = AgentExit::from(outcome.status);
-        // A clean exit never signals a limit; stderr noise must not cool the account down.
-        if outcome.status.success() {
-            return Ok(Outcome::Ended(exit));
-        }
-        let Some(cooldown) =
-            adapter.detect_rate_limit(&account, &bucket, &outcome.captured_stderr, Utc::now())
-        else {
-            return Ok(Outcome::Ended(exit));
-        };
-        // Arguments that name no model leave the choice to the CLI, which may record it.
-        let ran_model = ran_model.or_else(|| {
-            adapter.launch_rules()?.failed_model(&FailedRun {
-                executable: &executable,
+        let mut extra_compact = crate::run::autocompact::adaptive_autocompact_args(
+            &self.config,
+            project,
+            &account,
+            request.autocompact,
+            ran_model.as_ref().map(ModelBucket::as_str),
+            adapter.as_ref(),
+            &arguments,
+            Some(&self.paths.telemetry_file),
+            &crate::run::autocompact::NativeCompactionLaunch {
                 profile: &env_profile,
-                directory: &run.cwd,
-                started_at,
-                caller: &Console,
-            })
-        });
-        let cooldown = CooldownEntry {
-            ran_model,
-            ..cooldown
+                cwd,
+                executable: &executable,
+                resume: request.resume.as_ref(),
+                resumed_session: resumed_session.as_ref(),
+            },
+        );
+        let arguments = if extra_compact.is_empty() {
+            arguments
+        } else {
+            extra_compact.extend(arguments);
+            extra_compact
         };
-        self.record_rate_limit(&account.id, cooldown.clone())?;
-        observer.rate_limited(&account.id, &cooldown);
+        let arguments = self.with_status_line(&account, cwd, arguments);
+        let started_at = Utc::now();
+        let run = if capture_stdout {
+            spawn_capturing_output(&account, &executable, &env_profile, &self.paths, &arguments)?
+        } else {
+            spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?
+        };
 
-        Ok(match failover_obstacle(reason, run.request, attempt) {
-            Some(obstacle) => {
-                observer.no_failover(obstacle);
-                Outcome::Ended(exit)
-            }
-            None => Outcome::MovesOn(Limited {
-                account: account.id,
-                exit,
-            }),
+        crate::run::autocompact::record_native_compactions_after_exit(
+            &self.config,
+            project,
+            &account,
+            request.autocompact,
+            &env_profile,
+            started_at,
+            &self.paths.telemetry_file,
+        );
+        let exit = AgentExit::from(run.status);
+        // A clean exit never signals a limit; stderr noise must not cool the account down.
+        let cooldown = if run.status.success() {
+            None
+        } else {
+            adapter
+                .detect_rate_limit(&account, &bucket, &run.captured_stderr, Utc::now())
+                .map(|detected| {
+                    // Arguments that name no model leave the choice to the CLI, which may record it.
+                    let ran_model = ran_model.or_else(|| {
+                        adapter.launch_rules()?.failed_model(&FailedRun {
+                            executable: &executable,
+                            profile: &env_profile,
+                            directory: cwd,
+                            started_at,
+                            caller: &Console,
+                        })
+                    });
+                    CooldownEntry {
+                        ran_model,
+                        ..detected
+                    }
+                })
+        };
+        if let Some(entry) = cooldown.as_ref() {
+            self.record_rate_limit(&account.id, entry.clone())?;
+        }
+
+        Ok(AttemptOutcome {
+            account: account.id,
+            exit,
+            run,
+            cooldown,
         })
     }
 
@@ -388,18 +433,27 @@ impl App {
         cwd: &Path,
         arguments: Vec<String>,
     ) -> Vec<String> {
+        let enabled = self
+            .config
+            .effective_statusline()
+            .enabled_for(account.provider);
         let added = match account.provider {
-            ProviderKind::Claude if self.config.statusline_bridge => toly_executable()
-                .and_then(|toly| {
-                    let added =
-                        statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments)?;
-                    if added.is_none() {
-                        debug!(account = %account.id, "own --settings given; status line left alone");
-                    }
-                    Ok(added)
-                }),
-            ProviderKind::Agy => self.set_agy_status_line(account).map(|()| None),
-            _ => return arguments,
+            ProviderKind::Claude if enabled => toly_executable().and_then(|toly| {
+                let added = statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments)?;
+                if added.is_none() {
+                    debug!(account = %account.id, "own --settings given; status line left alone");
+                }
+                Ok(added)
+            }),
+            ProviderKind::Agy => self.set_agy_status_line(account, enabled).map(|()| None),
+            ProviderKind::Codex => self.set_codex_status_line(account, enabled).map(|()| None),
+            ProviderKind::Copilot => self
+                .set_copilot_status_line(account, enabled)
+                .map(|()| None),
+            ProviderKind::Opencode => self
+                .set_opencode_status_line(account, enabled)
+                .map(|()| None),
+            ProviderKind::Claude => return arguments,
         };
         match added {
             Ok(Some(added)) => added,
@@ -413,15 +467,66 @@ impl App {
 
     /// `agy` only takes a status line from its settings, so the profile gets the
     /// bridge while the user wants it and its own entry back afterwards.
-    fn set_agy_status_line(&self, account: &AccountConfig) -> Result<()> {
+    fn set_agy_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
         let line = statusline::agy_profile_line(&self.paths, account);
-        if !self.config.statusline_bridge {
+        if !enabled {
             line.restore()?;
         } else if !line.install(&statusline::bridge_command(
             &toly_executable()?,
             &account.id,
         )?)? {
             debug!(account = %account.id, "agy settings left alone");
+        }
+        Ok(())
+    }
+
+    /// Codex reads its status line MCP provider from `config.toml`, so the profile gets
+    /// `toly_statusline` while the bridge is enabled and its previous choice back afterwards.
+    fn set_codex_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
+        let line = statusline::codex_profile_line(&self.paths, account);
+        if enabled {
+            let toly = toly_executable()?;
+            let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
+            if !line.install(toly, &[statusline::CODEX_COMMAND_NAME, account.id.as_str()])? {
+                debug!(account = %account.id, "codex settings left alone");
+            }
+        } else {
+            line.restore()?;
+        }
+        Ok(())
+    }
+
+    /// Copilot reads its custom status line from `$COPILOT_HOME/settings.json`, so the
+    /// profile gets the bridge while enabled and its previous entry back afterwards.
+    fn set_copilot_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
+        let line = statusline::copilot_profile_line(&self.paths, account);
+        if !enabled {
+            line.restore()?;
+        } else if !line.install(&statusline::bridge_command(
+            &toly_executable()?,
+            &account.id,
+        )?)? {
+            debug!(account = %account.id, "copilot settings left alone");
+        }
+        Ok(())
+    }
+
+    /// `OpenCode` loads TUI plugins from `.config/opencode/cli.json`, so the profile gets
+    /// `toly`'s hybrid plugin while enabled and restores `cli.json` when disabled.
+    fn set_opencode_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
+        let line = statusline::opencode_profile_line(&self.paths, account);
+        if enabled {
+            let toly = toly_executable()?;
+            if !line.install(
+                &toly,
+                &account.id,
+                &self.paths.config_file,
+                &self.paths.state_file,
+            )? {
+                debug!(account = %account.id, "opencode cli.json left alone");
+            }
+        } else {
+            line.restore()?;
         }
         Ok(())
     }
@@ -438,12 +543,59 @@ impl App {
         if needs_auth && interactive {
             self.redirect_to_login(account, "account requires authentication")?;
         }
-        Ok(prepare_profile(
+        let env = prepare_profile(
             account,
             &self.paths.profiles_dir,
             &self.paths.home_dir,
             &Console,
-        )?)
+        )?;
+        if self.config.config_sync {
+            self.sync_settings(account, &env);
+        }
+        Ok(env)
+    }
+
+    /// Brings the profile's settings in line with the real home, keeping what the profile
+    /// changed itself. Left for later while another session of the account runs, since its CLI
+    /// may write the same file. Never blocks the launch.
+    fn sync_settings(&self, account: &AccountConfig, env: &toly_providers::ProfileEnvironment) {
+        let others = RuntimeState::update_locked(&self.paths.state_file, |state| {
+            state
+                .statuses
+                .iter_mut()
+                .find(|status| status.account_id == account.id)
+                .and_then(ActiveSessions::prune)
+        })
+        .map(|(_, active)| active.is_some_and(|active| active.others_than_this_process()));
+        if !matches!(others, Ok(false)) {
+            debug!(account = %account.id, "settings sync left for later: another session may be running");
+            return;
+        }
+        match toly_providers::config_sync::sync_profile(env, &self.paths.home_dir, true) {
+            Ok(changes) => {
+                for change in changes.iter().filter(|change| change.action.writes()) {
+                    let verb = match change.action {
+                        SyncAction::Add => "added",
+                        SyncAction::Remove => "removed",
+                        _ => "updated",
+                    };
+                    let _ = writeln!(
+                        io::stderr(),
+                        "toly: {verb} '{}' in '{}' from '{}'",
+                        change.path,
+                        account.id,
+                        change.host_file.display()
+                    );
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "toly: settings of '{}' not synced: {error}",
+                    account.id
+                );
+            }
+        }
     }
 
     fn redirect_to_login(&mut self, account: &AccountConfig, reason: &str) -> Result<()> {

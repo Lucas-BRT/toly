@@ -7,19 +7,14 @@ pub(super) mod view;
 
 use crate::run::agents::AgentTarget;
 use crate::run::routing::RunRequest;
+use crate::tui::view::{SELECTION_POLICIES, TextInput, TextKeyOutcome, cycled, is_ctrl_c, stepped};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use toly_core::{
     AccountConfig, AccountId, AccountStatus, ChainName, ModelBucket, ProviderKind, SelectionPolicy,
+    StatusLookup,
 };
-
-/// The policies a run may ask for, besides leaving the choice to the configuration.
-const POLICIES: [SelectionPolicy; 3] = [
-    SelectionPolicy::Priority,
-    SelectionPolicy::MostQuota,
-    SelectionPolicy::SoonestReset,
-];
 
 /// What there is to choose from.
 #[derive(Debug, Clone, Copy)]
@@ -104,91 +99,59 @@ pub(super) enum Field {
     Model,
     Policy,
     Arguments,
-    Failover,
     RequireQuota,
     Launch,
-    DryRun,
-    Cancel,
 }
 
 impl Field {
-    const ORDER: [Self; 10] = [
+    const ORDER: [Self; 7] = [
         Self::Agent,
         Self::Target,
         Self::Model,
         Self::Policy,
         Self::Arguments,
-        Self::Failover,
         Self::RequireQuota,
         Self::Launch,
-        Self::DryRun,
-        Self::Cancel,
     ];
 
     fn neighbour(self, forward: bool) -> Self {
-        let count = Self::ORDER.len();
         let at = Self::ORDER.iter().position(|&f| f == self).unwrap_or(0);
-        Self::ORDER[(at + if forward { 1 } else { count - 1 }) % count]
+        Self::ORDER[stepped(at, Self::ORDER.len(), forward)]
     }
 
     const fn is_button(self) -> bool {
-        matches!(self, Self::Launch | Self::DryRun | Self::Cancel)
+        matches!(self, Self::Launch)
+    }
+
+    const fn is_selector(self) -> bool {
+        matches!(
+            self,
+            Self::Agent | Self::Target | Self::Model | Self::Policy
+        )
+    }
+
+    const fn is_toggle(self) -> bool {
+        matches!(self, Self::RequireQuota)
     }
 }
 
+/// Snapshot of selector values taken when a selector field is locked for editing.
+#[derive(Debug, Clone)]
+struct LockedOptions {
+    agent: ProviderKind,
+    target: Target,
+    model: Option<ModelBucket>,
+    policy: Option<SelectionPolicy>,
+}
+
 /// What a key on the options asks the event loop to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum OptionsEffect {
     None,
     Back,
     Quit,
     Launch,
-    DryRun,
-}
-
-/// What the dry run screen remembers.
-#[derive(Debug, Clone, Default)]
-pub(super) struct DryRunState {
-    /// Name and value of each row, from the plan at the time the screen opened.
-    pub(super) rows: Vec<(String, String)>,
-    pub(super) scroll: usize,
-    /// "Back" is selected instead of "Launch".
-    pub(super) back: bool,
-}
-
-impl DryRunState {
-    pub(super) fn new(rows: Vec<(String, String)>) -> Self {
-        Self {
-            rows,
-            ..Self::default()
-        }
-    }
-
-    /// Handles one key. "Back" and `esc` return to the options.
-    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> OptionsEffect {
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                OptionsEffect::Quit
-            } else {
-                OptionsEffect::None
-            };
-        }
-        let last = self.rows.len().saturating_sub(view::DRY_RUN_ROWS);
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => self.scroll = (self.scroll + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Tab
-            | KeyCode::BackTab
-            | KeyCode::Char('h' | 'l') => self.back = !self.back,
-            KeyCode::Esc | KeyCode::Char('q') => return OptionsEffect::Back,
-            KeyCode::Enter if self.back => return OptionsEffect::Back,
-            KeyCode::Enter => return OptionsEffect::Launch,
-            _ => {}
-        }
-        OptionsEffect::None
-    }
+    Login(AccountId),
 }
 
 /// The choices of one run.
@@ -199,22 +162,14 @@ pub(super) struct OptionsState {
     model: Option<ModelBucket>,
     /// `None` leaves the policy to the project or the global configuration.
     policy: Option<SelectionPolicy>,
-    arguments: String,
-    failover: bool,
+    arguments: TextInput,
     require_quota: bool,
     focus: Field,
+    locked: Option<LockedOptions>,
+    help: bool,
+    show_why: bool,
     /// Why the last choice could not be carried out.
     notice: Option<String>,
-}
-
-/// The element `step` places from `current`, going around.
-fn cycled<T: Clone + PartialEq>(choices: &[T], current: &T, forward: bool) -> T {
-    let count = choices.len();
-    let next = match choices.iter().position(|choice| choice == current) {
-        Some(at) => (at + if forward { 1 } else { count - 1 }) % count,
-        None => 0,
-    };
-    choices.get(next).unwrap_or(current).clone()
 }
 
 impl OptionsState {
@@ -234,12 +189,83 @@ impl OptionsState {
             target,
             model: None,
             policy: None,
-            arguments: String::new(),
-            failover: true,
+            arguments: TextInput::default(),
             require_quota: false,
             focus: Field::default(),
+            locked: None,
+            help: false,
+            show_why: false,
             notice: None,
         })
+    }
+
+    /// Whether `field` is currently locked for inline cycling.
+    pub(super) fn is_locked(&self, field: Field) -> bool {
+        self.locked.is_some() && self.focus == field
+    }
+
+    /// Labels and active index for the currently locked selector field, if any.
+    pub(super) fn locked_options(&self, data: OptionsData<'_>) -> Option<(Vec<String>, usize)> {
+        self.locked.as_ref()?;
+        match self.focus {
+            Field::Agent => {
+                let agents = data.agents();
+                let cur = agents.iter().position(|a| *a == self.agent).unwrap_or(0);
+                Some((agents.into_iter().map(|a| a.to_string()).collect(), cur))
+            }
+            Field::Target => {
+                let targets = data.targets(self.agent);
+                let cur = targets.iter().position(|t| *t == self.target).unwrap_or(0);
+                let labels = targets
+                    .into_iter()
+                    .map(|t| match t {
+                        Target::Automatic => "automatic".to_owned(),
+                        Target::Account(id) => id.to_string(),
+                        Target::Chain(name) => format!("chain:{name}"),
+                    })
+                    .collect();
+                Some((labels, cur))
+            }
+            Field::Model => {
+                let models = data.models(self.agent, &self.target);
+                let cur = models.iter().position(|m| *m == self.model).unwrap_or(0);
+                let labels = models
+                    .into_iter()
+                    .map(|m| m.map_or_else(|| "default".to_owned(), |b| b.to_string()))
+                    .collect();
+                Some((labels, cur))
+            }
+            Field::Policy => {
+                let policies: Vec<_> = std::iter::once(None)
+                    .chain(SELECTION_POLICIES.map(Some))
+                    .collect();
+                let cur = policies.iter().position(|p| *p == self.policy).unwrap_or(0);
+                let labels = policies
+                    .into_iter()
+                    .map(|p| p.map_or_else(|| "default".to_owned(), |v| v.as_str().to_owned()))
+                    .collect();
+                Some((labels, cur))
+            }
+            _ => None,
+        }
+    }
+
+    /// Account to offer quick login for when an account under the current target needs login.
+    pub(super) fn login_fix_account(&self, data: OptionsData<'_>) -> Option<AccountId> {
+        let needs_login = |id: &AccountId| {
+            data.statuses
+                .status_for(id)
+                .is_some_and(AccountStatus::needs_login)
+        };
+        match &self.target {
+            Target::Account(id) => needs_login(id).then(|| id.clone()),
+            Target::Automatic => data
+                .accounts
+                .iter()
+                .find(|a| a.enabled && a.provider == self.agent && needs_login(&a.id))
+                .map(|a| a.id.clone()),
+            Target::Chain(_) => None,
+        }
     }
 
     /// Aims the run at `account`.
@@ -251,21 +277,81 @@ impl OptionsState {
         self.notice = Some(notice.into());
     }
 
+    pub(in crate::tui) const fn captures_digits(&self) -> bool {
+        self.help || self.locked.is_some() || matches!(self.focus, Field::Arguments)
+    }
+
+    /// The raw argument string being edited.
+    #[cfg(test)]
+    pub(super) fn arguments(&self) -> &str {
+        self.arguments.as_str()
+    }
+
+    /// Context-sensitive footer key hints for the currently focused field.
+    pub(super) fn footer_keys(&self) -> Vec<(&'static str, &'static str)> {
+        if self.locked.is_some() {
+            return vec![("←→", "cycle"), ("enter", "save"), ("esc", "cancel")];
+        }
+        if self.focus.is_button() {
+            let enter = match self.focus {
+                Field::Launch => "launch",
+                _ => "confirm",
+            };
+            return vec![
+                ("←→", "button"),
+                ("enter", enter),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        if self.not_applicable(self.focus).is_some() {
+            return vec![
+                ("↑↓", "move"),
+                ("enter", "next"),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        if self.focus == Field::Arguments {
+            return vec![
+                ("type", "edit"),
+                ("←→", "cursor"),
+                ("ctrl+u", "clear"),
+                ("enter", "next"),
+                ("esc", "back"),
+            ];
+        }
+        if self.focus.is_toggle() {
+            return vec![
+                ("↑↓", "move"),
+                ("space/enter", "toggle"),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        vec![
+            ("↑↓", "move"),
+            ("enter", "edit"),
+            ("ctrl+g", "launch"),
+            ("?", "help"),
+            ("esc", "back"),
+        ]
+    }
+
     /// Why `field` cannot be changed for the chosen target.
     pub(super) fn not_applicable(&self, field: Field) -> Option<&'static str> {
         match (&self.target, field) {
             (Target::Account(_), Field::Policy) => Some("a named account is not ranked"),
-            (Target::Account(_), Field::Failover) => Some("a named account never fails over"),
             (Target::Account(_), Field::RequireQuota) => Some("not available for a named account"),
             (Target::Chain(_), Field::Agent) => Some("the chain names its agents"),
-            (Target::Chain(_), Field::Model) => Some("the chain names its models"),
+            (Target::Chain(_), Field::Model) => Some("the chain names its model quota groups"),
             _ => None,
         }
     }
 
     /// The arguments for the agent, split as a shell would.
     fn split_arguments(&self) -> Result<Vec<String>, String> {
-        shlex::split(&self.arguments)
+        shlex::split(self.arguments.as_str())
             .ok_or_else(|| "Arguments: a quote or escape is not closed.".to_owned())
     }
 
@@ -288,9 +374,10 @@ impl OptionsState {
             chain,
             model: self.model.clone().filter(|_| applies(Field::Model)),
             policy: self.policy.filter(|_| applies(Field::Policy)),
+            autocompact: None,
             dry_run: false,
             require_quota: self.require_quota && applies(Field::RequireQuota),
-            failover: self.failover && applies(Field::Failover),
+            resume: None,
             args,
         })
     }
@@ -322,35 +409,92 @@ impl OptionsState {
                 self.model = cycled(&models, &self.model, forward);
             }
             Field::Policy => {
-                let policies: Vec<_> = std::iter::once(None).chain(POLICIES.map(Some)).collect();
+                let policies: Vec<_> = std::iter::once(None)
+                    .chain(SELECTION_POLICIES.map(Some))
+                    .collect();
                 self.policy = cycled(&policies, &self.policy, forward);
             }
-            Field::Failover => self.failover = !self.failover,
             Field::RequireQuota => self.require_quota = !self.require_quota,
-            Field::Launch | Field::DryRun | Field::Cancel => {
-                self.focus = self.focus.neighbour(forward);
-            }
+            Field::Launch => self.focus = Field::Launch,
             Field::Arguments => {}
         }
     }
 
-    /// Handles one key. `q` goes back and `j k h l` move, except while typing arguments.
+    fn handle_locked_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        saved: LockedOptions,
+        data: OptionsData<'_>,
+    ) {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        match code {
+            KeyCode::Left | KeyCode::Char('h' | 'k') | KeyCode::Up => self.change(false, data),
+            KeyCode::Right | KeyCode::Char('l' | 'j') | KeyCode::Down => self.change(true, data),
+            KeyCode::Enter => self.locked = None,
+            KeyCode::Esc => {
+                self.agent = saved.agent;
+                self.target = saved.target;
+                self.model = saved.model;
+                self.policy = saved.policy;
+                self.locked = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles one key. `q`, `?`, and `j k h l` act as shortcuts except while typing arguments.
     pub(super) fn handle_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
         data: OptionsData<'_>,
     ) -> OptionsEffect {
+        if is_ctrl_c(code, modifiers) {
+            return OptionsEffect::Quit;
+        }
+        if self.help {
+            if matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc) {
+                self.help = false;
+            }
+            return OptionsEffect::None;
+        }
+        if !matches!(self.focus, Field::Arguments) && code == KeyCode::Char('w') {
+            self.show_why = !self.show_why;
+            return OptionsEffect::None;
+        }
+        if let Some(saved) = self.locked.clone() {
+            self.handle_locked_key(code, modifiers, saved, data);
+            return OptionsEffect::None;
+        }
         let typing = self.focus == Field::Arguments;
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return match code {
-                KeyCode::Char('c') => OptionsEffect::Quit,
-                KeyCode::Char('u') if typing => {
-                    self.arguments.clear();
-                    OptionsEffect::None
-                }
-                _ => OptionsEffect::None,
-            };
+        if typing {
+            if self.arguments.handle_key(code, modifiers) != TextKeyOutcome::Ignored {
+                self.notice = None;
+                return OptionsEffect::None;
+            }
+            if modifiers.contains(KeyModifiers::CONTROL) {
+                return OptionsEffect::None;
+            }
+        } else if modifiers.contains(KeyModifiers::CONTROL) {
+            if code == KeyCode::Char('g') {
+                return OptionsEffect::Launch;
+            }
+            return OptionsEffect::None;
+        }
+        if !typing && code == KeyCode::Char('?') {
+            self.help = true;
+            return OptionsEffect::None;
+        }
+        if !typing
+            && self.locked.is_none()
+            && (code == KeyCode::Char('L')
+                || (code == KeyCode::Char('l') && !matches!(self.focus, Field::Launch)))
+            && let Some(id) = self.login_fix_account(data)
+        {
+            return OptionsEffect::Login(id);
         }
         let code = match code {
             KeyCode::Char('j') if !typing => KeyCode::Down,
@@ -365,19 +509,24 @@ impl OptionsState {
             KeyCode::Esc => return OptionsEffect::Back,
             KeyCode::Down | KeyCode::Tab => self.focus = self.focus.neighbour(true),
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.neighbour(false),
-            KeyCode::Left if !typing => self.change(false, data),
-            KeyCode::Right if !typing => self.change(true, data),
-            KeyCode::Char(' ') if !typing && !self.focus.is_button() => self.change(true, data),
-            KeyCode::Backspace if typing => {
-                self.arguments.pop();
+            KeyCode::Char(' ') if !typing && !self.focus.is_button() => {
+                if self.focus.is_toggle() && self.not_applicable(self.focus).is_none() {
+                    self.require_quota = !self.require_quota;
+                }
             }
-            KeyCode::Char(letter) if typing => self.arguments.push(letter),
             KeyCode::Enter => match self.focus {
                 Field::Launch => return OptionsEffect::Launch,
-                Field::DryRun => return OptionsEffect::DryRun,
-                Field::Cancel => return OptionsEffect::Back,
-                // A toggle flips; any other line confirms what it shows and moves on.
-                Field::Failover | Field::RequireQuota => self.change(true, data),
+                field if field.is_toggle() && self.not_applicable(field).is_none() => {
+                    self.require_quota = !self.require_quota;
+                }
+                field if field.is_selector() && self.not_applicable(field).is_none() => {
+                    self.locked = Some(LockedOptions {
+                        agent: self.agent,
+                        target: self.target.clone(),
+                        model: self.model.clone(),
+                        policy: self.policy,
+                    });
+                }
                 _ => self.focus = self.focus.neighbour(true),
             },
             _ => {}
@@ -406,14 +555,9 @@ pub(super) fn shell_command(request: &RunRequest) -> String {
             words.extend([option.to_owned(), value]);
         }
     }
-    // A named account takes neither option.
-    if request.account.is_none() {
-        if !request.failover {
-            words.push("--no-failover".to_owned());
-        }
-        if request.require_quota {
-            words.push("--require-quota".to_owned());
-        }
+    // A named account does not take it.
+    if request.account.is_none() && request.require_quota {
+        words.push("--require-quota".to_owned());
     }
     if !request.args.is_empty() {
         words.push("--".to_owned());

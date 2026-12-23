@@ -1,0 +1,40 @@
+
+    Copies credentials into isolated toly         Discovered logins  ─────────────────────────────────────────────────
+    profiles. Original CLI logins stay            Provider       Destination      Result
+    untouched.                                    Claude Code    claude-host      Login found
+                                                  Codex          codex-host       Replaces saved login
+  ▸ Import selected (1)                           Copilot        copilot-host     Already imported
+                                                  Antigravity    agy-host         No local login
+    ● Claude Code   claude-host
+    ○ Codex         codex-host                    Selected for import  ───────────────────────────────────────────────
+      Copilot       copilot-host                  Credentials will be copied into: claude-host.
+      Already imported                            Unchecked for safety (replaces saved login): codex-host. Mark
+    ○ Antigravity   agy-host                      explicitly to overwrite.
+
+    Add account manually
+    Cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter Import  Ctrl-G Import  Space Mark  Esc Cancel                                           ~/Projects/toly (main)

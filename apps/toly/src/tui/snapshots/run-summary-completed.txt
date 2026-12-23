@@ -1,0 +1,24 @@
+
+
+  ●  Run completed
+
+  Claude Code on claude-home    Exit 0   42m 10s
+
+
+  ▸ Back to Launch
+
+    Run Claude Code again on claude-home
+    View account (claude-home)
+
+  Quota windows  ─────────────────────────────────────────────────────────────
+
+  Window                               Left                      Reset (local)
+  5h                                   ━━━━━━───────── 41%             Unknown
+  Checked just now
+
+
+
+
+
+
+  Enter Back to Launch  Esc Back  / Menu  ? Help        ~/Projects/toly (main)

@@ -1,24 +1,24 @@
-╭ Accounts ──────────────────────────────────────────────────────── 2 accounts ╮
-│ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
-│ sort: state   filter: all   provider: all                                    │
-│                               5H                WEEK                         │
-│   ACCOU╭ Keys ──────────────────────────────────────────────────────╮CKED    │
-│ > codex│ j k, arrows      select an account                         │        │
-│   claud│ Home End         first or last account                     │        │
-│        │ enter            details                                   │        │
-│        │ l                log in, leaving toly                      │        │
-│        │ space            enable or disable                         │        │
-│        │ r                probe every account                       │        │
-│        │ s                change the sort order                     │        │
-│        │ f                filter by state                           │        │
-│        │ p                filter by provider                        │        │
-│ codex-h│ a                add an account                            │        │
-│ default│ i                import installed CLIs                     │        │
-│        │ ? or esc         close this help                           │        │
-│        │ q or esc         back to the home                          │        │
-│        │ ctrl+c           quit                                      │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
-│                                                                              │
-│──────────────────────────────────────────────────────────────────────────────│
-│ enter details  l login  r probe  space on/off  s/f/p view  ? help  esc home  │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+    Here
+    Enter          Open account details
+    f              Filters and sort
+    a              Add account
+    i              Import installed CLIs
+    l              Log in to selected account
+    r              Probe all accounts
+    Space          Enable or disable selected account
+    s / p          Cycle sort order / provider filter
+
+    Everywhere
+    Up / Down      Move selection or scroll
+    PgUp / PgDn    Scroll page
+    /              Open Menu and search
+    1-6            Jump to Launch, Accounts, Sessions, Usage, Settings, Doctor
+    Esc            Go back one level
+    ?              Close this help
+    q / Ctrl+C     Quit
+
+
+
+
+  Up/Down Scroll  Esc Close  ? Close  q Close           ~/Projects/toly (main)

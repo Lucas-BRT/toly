@@ -69,7 +69,7 @@ fn dry_run_explains_routing_without_writes_and_reports_next_release() {
     assert!(!blocked.status.success());
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("next known availability:"));
 
-    let incompatible = env.run_cli(&["run", "--account", "work", "--no-failover"]);
+    let incompatible = env.run_cli(&["run", "--account", "work", "--require-quota"]);
     assert!(!incompatible.status.success());
     assert!(String::from_utf8_lossy(&incompatible.stderr).contains("cannot be used with"));
 }
@@ -183,4 +183,153 @@ fn routing_failure_lists_every_reason_and_the_next_release() {
         "chosen (claude:default): disabled; spare (claude:default): disabled; off (claude:default): disabled; signed-out (claude:default): login required (toly login signed-out); cooling (claude:default): blocked until {FAR_RESET}; spent (claude:default): quota exhausted; reset time unknown; next known availability: {FAR_RESET}; inspect with `toly ls claude` and `toly doctor`"
     );
     assert!(stderr.contains(&expected), "{stderr}");
+}
+
+#[cfg(unix)]
+fn run_dry_pty(
+    env: &TestEnv,
+    args: &[&str],
+    cols: u16,
+    rows: u16,
+    extra_path: Option<&str>,
+) -> Option<(i32, String)> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let pair = match native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }) {
+        Ok(pair) => pair,
+        Err(err) if err.to_string().contains("Permission denied") => return None,
+        Err(err) => panic!("openpty failed: {err}"),
+    };
+
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_toly"));
+    for arg in args {
+        cmd.arg(arg);
+    }
+    cmd.cwd(env.dir.path());
+    cmd.env("PATH", extra_path.unwrap_or("/usr/bin:/bin"));
+    cmd.env("HOME", env.dir.path().join("home"));
+    cmd.env("XDG_CONFIG_HOME", env.dir.path().join("config"));
+    cmd.env("XDG_STATE_HOME", env.dir.path().join("state"));
+    cmd.env("XDG_DATA_HOME", env.dir.path().join("data"));
+    cmd.env("TOLY_NO_UPDATE_CHECK", "1");
+    cmd.env("NO_COLOR", "1");
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("LANG", "C.UTF-8");
+    for var in [
+        "TOLY_HOST_HOME",
+        "TOLY_HOST_CONFIG_FILE",
+        "TOLY_HOST_STATE_FILE",
+        "TOLY_HOST_TELEMETRY_FILE",
+        "TOLY_HOST_PROFILES_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let mut child = pair.slave.spawn_command(cmd).expect("spawn toly");
+    drop(pair.slave);
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let status = child.wait().expect("wait toly");
+    let text = String::from_utf8_lossy(&raw).replace("\r\n", "\n");
+    let code = i32::try_from(status.exit_code()).unwrap_or(1);
+    Some((code, text))
+}
+
+#[cfg(unix)]
+#[test]
+fn where_and_dry_run_share_human_preview() {
+    let env = env_with_every_skip_reason();
+    for (w, h) in [(80, 24), (120, 40), (200, 55)] {
+        let Some((w_code, where_out)) = run_dry_pty(
+            &env,
+            &["where", "claude", "--policy", "priority"],
+            w,
+            h,
+            None,
+        ) else {
+            return;
+        };
+        let (r_code, run_out) = run_dry_pty(
+            &env,
+            &["run", "claude", "--policy", "priority", "--dry-run"],
+            w,
+            h,
+            None,
+        )
+        .expect("pty dry-run");
+        assert_eq!(w_code, 0);
+        assert_eq!(r_code, 0);
+        assert_eq!(
+            where_out, run_out,
+            "where and run --dry-run must share exact TTY preview at {w}x{h}"
+        );
+        let first_line = where_out.lines().next().unwrap_or("");
+        assert!(
+            first_line.contains("claude on chosen"),
+            "first line must put agent and account first at {w}x{h}:\n{where_out}"
+        );
+        for section in ["Why:", "Quota:", "Skipped:", "Launch:"] {
+            assert!(
+                where_out.contains(section),
+                "missing `{section}` at {w}x{h}:\n{where_out}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_preview_has_no_fictitious_account() {
+    let env = TestEnv::new();
+    env.write_mock_script("opencode", "#!/bin/sh\nexit 0\n");
+    let path = format!("{}:/usr/bin:/bin", env.dir.path().display());
+
+    let redirected = env
+        .command()
+        .env("PATH", &path)
+        .args(["where", "opencode"])
+        .output()
+        .expect("redirected where");
+    assert!(redirected.status.success());
+    let piped = String::from_utf8(redirected.stdout).expect("utf8");
+    assert!(
+        piped.contains("selection: native OpenCode configuration"),
+        "{piped}"
+    );
+    assert!(!piped.contains("account:"), "{piped}");
+
+    let Some((w_code, where_tty)) = run_dry_pty(&env, &["where", "opencode"], 80, 24, Some(&path))
+    else {
+        return;
+    };
+    let (r_code, dry_tty) =
+        run_dry_pty(&env, &["run", "opencode", "--dry-run"], 80, 24, Some(&path)).expect("pty");
+    assert_eq!(w_code, 0);
+    assert_eq!(r_code, 0);
+    assert_eq!(where_tty, dry_tty);
+    assert!(
+        where_tty.contains("opencode native configuration")
+            && where_tty.contains("no toly account")
+            && where_tty.contains("Why:")
+            && where_tty.contains("Launch:"),
+        "native preview must distinguish native mode cleanly:\n{where_tty}"
+    );
+    assert!(
+        !where_tty.contains("account:") && !where_tty.contains("opencode on "),
+        "native preview must have no fictitious account:\n{where_tty}"
+    );
 }

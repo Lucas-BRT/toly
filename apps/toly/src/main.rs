@@ -14,6 +14,7 @@ mod probing;
 mod release;
 mod render;
 mod run;
+mod task;
 mod tui;
 
 use anyhow::{Context, Result, bail};
@@ -44,6 +45,23 @@ const DUMB_TERMINAL: &str = "dumb";
 const DEFAULT_LOG_FILTER: &str = "off";
 
 fn main() -> Result<()> {
+    match run() {
+        // The reader went away, as `toly skill ls | head` does: nothing left to say.
+        Err(error) if is_broken_pipe(&error) => Ok(()),
+        other => other,
+    }
+}
+
+/// Whether `error` comes from writing to a pipe whose reader has closed it.
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io| io.kind() == io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn run() -> Result<()> {
     init_tracing();
     install_ctrlc_handler();
     CompleteEnv::with_factory(Cli::command)
@@ -54,15 +72,28 @@ fn main() -> Result<()> {
     if let Some(Command::Statusline(statusline)) = &cli.command {
         process::exit(statusline.run(&mut io::stdout())?);
     }
+    // Codex runs it as an MCP server over stdio, so skip app loading and update checks.
+    if let Some(Command::StatuslineCodex(statusline)) = &cli.command {
+        return statusline.run();
+    }
+    // OpenCode's TUI plugin polls this JSON payload, so skip app loading and update checks.
+    if let Some(Command::StatuslineJson(statusline)) = &cli.command {
+        return statusline.run(&mut io::stdout());
+    }
     // Before anything is loaded or written, so that no empty setup is created next to the
     // old one.
     require_migrated_data(cli.command.as_ref())?;
+    // Run `doctor` without failing on corrupted `state.json` or `config.toml` so it can diagnose them.
+    if let Some(Command::Doctor(doctor)) = cli.command {
+        let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
+        return doctor.run_standalone(&paths, &mut io::stdout());
+    }
     let mut app = App::load()?;
     let mut stdout = io::stdout();
 
     let skip_update_check = UpdateNotifier::should_skip(cli.command.as_ref(), &app.config);
     if !skip_update_check {
-        UpdateNotifier::maybe_spawn_background(&app.paths.state_file, Utc::now());
+        UpdateNotifier::maybe_spawn_background(&app.paths.update_check_file, Utc::now());
     }
 
     repair_probe_units(cli.command.as_ref(), &app);
@@ -78,7 +109,12 @@ fn main() -> Result<()> {
     if !skip_update_check && result.is_ok() {
         let mut stderr = io::stderr().lock();
         let is_tty = stderr.is_terminal();
-        UpdateNotifier::maybe_notify(&app.paths.state_file, Utc::now(), is_tty, &mut stderr);
+        UpdateNotifier::maybe_notify(
+            &app.paths.update_check_file,
+            Utc::now(),
+            is_tty,
+            &mut stderr,
+        );
     }
     result
 }

@@ -1,16 +1,20 @@
 //! The profile of one account and how a command is run in it.
 
 use crate::error::ProviderError;
-use crate::isolation::files::{PROFILE_LOCK_FILE, acquire_profile_lock, create_private_dir_all};
+use crate::isolation::files::{acquire_profile_lock, create_private_dir_all};
 use crate::isolation::links::reconcile_symlinks;
 use crate::isolation::seed::{
-    OPENCODE_SERVICE_CONFIG, merge_json_keys, seed_missing_files, write_service_port,
+    OPENCODE_SERVICE_CONFIG, merge_json_keys, merge_toml_keys, seed_missing_files,
+    write_service_port,
 };
-use crate::isolation::strategy::{FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink};
+use crate::isolation::strategy::{
+    FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink, TomlKeyMerge,
+};
 use crate::mirror::{OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
+use crate::profile_files::{LOCK_FILE, toly_file};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use toly_core::RelativeLink;
+use toly_core::{RelativeLink, ShareBetweenAccounts};
 
 /// Environment variable name for the user home directory.
 pub const ENV_HOME: &str = "HOME";
@@ -44,6 +48,10 @@ pub struct ProfileEnvironment {
     pub extra_links: Vec<SharedLink>,
     /// Selective non-auth JSON merges applied during [`Self::prepare`].
     pub json_merges: Vec<JsonKeyMerge>,
+    /// Selective non-auth TOML merges applied during [`Self::prepare`].
+    pub toml_merges: Vec<TomlKeyMerge>,
+    /// Atomic policy controlling which non-auth config categories are merged.
+    pub share_between_accounts: ShareBetweenAccounts,
     /// Non-JSON config files copied once from `$HOME` when absent in [`Self::state_root`].
     pub seed_files: Vec<SharedLink>,
     /// Whether `prepare` mirrors the real home into a `FakeHome` profile.
@@ -97,6 +105,8 @@ impl ProfileEnvironment {
             service_port: None,
             extra_links: Vec::new(),
             json_merges: Vec::new(),
+            toml_merges: Vec::new(),
+            share_between_accounts: ShareBetweenAccounts::all(),
             seed_files: Vec::new(),
             mirror: false,
             seed_toml_keys: None,
@@ -147,6 +157,20 @@ impl ProfileEnvironment {
     #[must_use]
     pub fn with_json_merges(mut self, merges: Vec<JsonKeyMerge>) -> Self {
         self.json_merges = merges;
+        self
+    }
+
+    /// Attaches selective TOML merges (such as `features` and `mcp_servers`) for [`Self::prepare`].
+    #[must_use]
+    pub fn with_toml_merges(mut self, merges: Vec<TomlKeyMerge>) -> Self {
+        self.toml_merges = merges;
+        self
+    }
+
+    /// Sets which non-auth config categories are merged from the real host home.
+    #[must_use]
+    pub fn with_share_between_accounts(mut self, share: ShareBetweenAccounts) -> Self {
+        self.share_between_accounts = share;
         self
     }
 
@@ -240,6 +264,11 @@ impl ProfileEnvironment {
         }
     }
 
+    /// Holds the profile's lock, the one [`Self::prepare`] takes, until the file is dropped.
+    pub(crate) fn lock(&self) -> Result<std::fs::File, ProviderError> {
+        acquire_profile_lock(&toly_file(&self.profile_dir, LOCK_FILE))
+    }
+
     /// Ensures the profile directory exists, reconciles shared symlinks, seeds missing configs,
     /// and merges shared non-auth JSON keys under an exclusive per-profile lock.
     ///
@@ -251,6 +280,9 @@ impl ProfileEnvironment {
     pub fn prepare(&self, real_home: &Path) -> Result<Vec<String>, ProviderError> {
         self.ensure_links_keep_logins_private(real_home)?;
         let mut links = self.all_shared_links();
+        // Declared links are shared on purpose: a profile file in their place is moved aside.
+        let declared: BTreeSet<String> =
+            links.iter().map(|link| link.dest_rel.to_string()).collect();
         let mut mirrored = BTreeSet::new();
         if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
             let mut skip = skip_roots(&self.profile_dir, real_home);
@@ -272,7 +304,7 @@ impl ProfileEnvironment {
             }
         }
         create_private_dir_all(&self.profile_dir)?;
-        let _lock = acquire_profile_lock(&self.profile_dir.join(PROFILE_LOCK_FILE))?;
+        let _lock = acquire_profile_lock(&toly_file(&self.profile_dir, LOCK_FILE))?;
 
         let state_root = self.state_root();
         create_private_dir_all(&state_root)?;
@@ -284,6 +316,7 @@ impl ProfileEnvironment {
             real_home,
             &links,
             &mirrored,
+            &declared,
             &mut notices,
         )?;
         seed_missing_files(
@@ -293,8 +326,13 @@ impl ProfileEnvironment {
             self.seed_toml_keys,
             &mut notices,
         )?;
-        for merge in &self.json_merges {
-            merge_json_keys(&state_root, real_home, merge)?;
+        if self.share_between_accounts.enabled {
+            for merge in &self.json_merges {
+                merge_json_keys(&state_root, real_home, merge, self.share_between_accounts)?;
+            }
+            for merge in &self.toml_merges {
+                merge_toml_keys(&state_root, real_home, merge, self.share_between_accounts)?;
+            }
         }
 
         if let Some(port) = self.service_port {

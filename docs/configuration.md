@@ -49,14 +49,29 @@ sharing = "allowlist"
 | --- | --- | --- |
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
+| `update_channel` | `"stable"` | Release channel tracked by `toly update` and background checks: `stable` (tagged releases from `main`) or `preview` (alias `dev`, rolling builds from `develop`). |
+| `telemetry_share` | `false` | Share anonymized quota and token-usage samples with the telemetry server and fetch community quota weights. |
+| `telemetry_endpoint` | `"https://toly.lucasbrt.dev"` | Base URL for telemetry uploads and weight requests when sharing is enabled. |
 | `animations` | `"auto"` | `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
-| `statusline_bridge` | `false` | [Read quota from the status line](everyday-use.md#quota-from-claude-code-sessions) of the Claude Code and `agy` sessions toly launches. |
+| `statusline_bridge` | `false` | Legacy shorthand for `[statusline] enabled = true` ([status bar](everyday-use.md#quota-from-claude-code-sessions)). |
 | `mascot` | `armadillo` | `text` shows the state of each account in words instead of drawing the armadillo. |
 | `setup` | `pending` | `done` once the first run setup of the dashboard was finished or left. |
 | `mouse` | `false` | Let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
 | `model_equivalents` | none | [Names of one model in each CLI](#model-names-on-other-providers). |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
+
+Shared telemetry samples include provider, model attribution, CLI versions,
+quota and timing, token counts, context bands, compaction counts, and reported
+cost when available. When a provider exposes a stable account ID and window
+reset time, uploads also include an opaque per-window SHA-256 `window_key` that
+hides the provider account ID and reset time while letting the server merge
+multi-machine drops within one reset period without linking separate windows or
+accounts. Uploads exclude account names, session IDs, prompts, and credentials.
+The server can identify intervals attributed to a single model from the upload.
+Uploads are anonymous and need no token. Toly only sends them over HTTPS.
+Local telemetry is always recorded; `telemetry_share` only controls uploads.
+Community weights remain publicly readable.
 
 ### refresh
 
@@ -79,6 +94,65 @@ opencode = 0   # never refresh this provider
 refused when the file is read. An unknown key in this table is an error. Each reading starts the provider CLI, so shorter
 intervals use more CPU, battery and network.
 
+### statusline
+
+Appearance, session telemetry, compaction advice, and per-provider toggles for
+the status bar shown in launched Claude Code, `agy`, Codex, Copilot, and `OpenCode`
+sessions.
+
+```toml
+[statusline]
+enabled = true
+direction = "remaining"
+style = "percent"
+color = "mascot"
+show_reset = true
+show_telemetry = true
+telemetry_detail = "compact"
+show_compact_diagnostics = false
+show_compact_savings = false
+show_compact_break_even = false
+
+[statusline.telemetry_metrics.tokens]
+enabled = true
+style = "compact"
+
+[statusline.providers]
+agy = true
+claude = true
+codex = true
+copilot = true
+opencode = true
+```
+
+| Group / Key | Default | Meaning |
+| --- | --- | --- |
+| **General (`[statusline]`)** | | |
+| `enabled` | `false` | Turn on toly's status bar integration (also enabled by legacy `statusline_bridge = true`). |
+| `direction` | `"remaining"` | `remaining` (`left`) or `used` (`used`). Every quota style labels the direction explicitly. |
+| `style` | `"percent"` | `percent`, `blocks`, or `compact`. Legacy `"ascii"` values load as `"blocks"`. All styles include the `left`/`used` label and, when `show_reset` is on, `(resets in ...)`. |
+| `color` | `"mascot"` | `mascot` (armadillo coat with low/critical overrides), `theme`, `fixed`, or `none`. |
+| `show_reset` | `false` | Append `(resets in <countdown>)` to quota windows with a known future reset time. |
+| `show_telemetry` | `false` | Show live session telemetry (`cache`, `context`, and in `full` detail `turns` and `cost`). |
+| `telemetry_detail` | `"compact"` | `compact` (`cache`, short `context`), `standard` (`cache`, `context` with window size), or `full` (`+ turns` and `cost`). Token breakdown and TTFT stay off until explicitly opted in. |
+| `telemetry_style` | `"inherit"` | Default style for telemetry metrics: `inherit` (follows `style`), `percent`, `blocks`, or `compact`. Legacy `"ascii"` values load as `"blocks"`. |
+| `show_compact_warning` (alias `show_compact_advice`) | `false` | Show plain compaction advice (`consider compacting` / `compact advised`) when conservative evidence supports compacting. Automatically active on all status bar providers when `autocompact` is `observe` or `adaptive` unless overridden via `[statusline.telemetry_metrics.compact_warning]`. Marginal, insufficient-history, and speculative-payback cases are suppressed by default. |
+| `show_compact_diagnostics` | `false` | Advanced opt-in: show cache state (`cache warm`/`cache cold`) on actionable advice and explain why compaction advice was suppressed (`compact skipped: ...`). |
+| `show_compact_savings` | `false` | Advanced opt-in: append qualified estimated savings (`est. ~$...` or `est. ~... eq`) to actionable compaction advice; never promises certain profit. |
+| `show_compact_break_even` | `false` | Advanced opt-in: append estimated break-even horizon (`break-even ~N.N turns`) to compaction advice. |
+| **Per-provider bridges (`[statusline.providers]`)** | | |
+| `agy`, `claude`, `codex`, `copilot`, `opencode` | `true` | Enable or disable toly's status bar bridge for each provider when `enabled = true`. |
+| **Per-metric toggles (`[statusline.telemetry_metrics.<metric>]`)** | | |
+| `hit` (`cache`), `ctx` (`context`), `tokens`, `cost`, `ttft`, `turns`, `compact_warning` (`compact_advice`) — `enabled` | omitted (`inherit`) | `true` forces the metric on, `false` forces it off, omitted inherits `show_telemetry` / `telemetry_detail` (or `show_compact_warning` and `autocompact` for `compact_warning`). `tokens` and `ttft` stay off unless explicitly enabled. |
+| **Per-metric styles (`[statusline.telemetry_metrics.<metric>]`)** | | |
+| `hit.style` (`cache`) | `"inherit"` | `percent`/`compact`: `cache 85%`; `blocks`: `cache ████░ 85%`. |
+| `ctx.style` (`context`) | `"inherit"` | `percent`/`compact`: `context 80k (40%)`; `blocks`: `context ██░░░ 80k (40%)` (bars require a known window size; `standard`/`full` detail includes `/window`). |
+| `tokens.style` | `"inherit"` | `compact`: `tokens r:12k w:3k n:1k o:2k`; `percent`/`blocks`: `tokens read 12k write 3k new 1k out 2k`. |
+| `compact_warning.style` (`compact_advice`) | `"inherit"` | `percent`: `consider compacting` when actionable; `compact`: `compact advised` when actionable; `blocks`: `compact advised` when actionable, and while suppressed (with diagnostics off) shows progress toward the warm compaction trigger (`compact ███░░ 60%`). |
+| `cost.style`, `ttft.style`, `turns.style` | `"inherit"` | Accepted (`inherit`, `percent`, `blocks`, `compact`); currently rendered as plain text (`cost $0.123`, `ttft 420ms`, `5 turns`) in all styles. |
+
+For every per-metric `style`, `inherit` follows `telemetry_style`, which in turn falls back to `style` when set to `inherit`.
+
 ### Account keys
 
 | Key | Default | Meaning |
@@ -93,6 +167,7 @@ intervals use more CPU, battery and network.
 | `mirror_home` | `true` | For `agy`, `opencode` and `custom` accounts without `sharing`: [link your home directory into the profile](safety.md#older-accounts). Ignored with `sharing = "allowlist"`; new accounts store `false`. |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
 | `isolate_tools` | `false` | [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. Ignored without `sharing = "allowlist"`. |
+| `isolate_keyring` | `false` | [Block Secret Service / D-Bus keyring access](safety.md#what-is-not-separated) (`DBUS_SESSION_BUS_ADDRESS=disabled:` and stripped `GNOME_KEYRING_CONTROL`) so logins fall back to files in the profile. Also disables D-Bus notifications and keyring credential helpers. |
 | `login_paths` | `[]` | For `custom`: where the CLI keeps its login, relative to your home. These paths stay private to the account. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | When the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
@@ -139,7 +214,7 @@ there is no command that edits it.
 | `ZDOTDIR` | Where the shell setup and uninstall commands look for `.zshrc`. |
 | `TOLY_NO_UPDATE_CHECK` | `1` or `true` disables the release check and notice. |
 | `TOLY_GITHUB_TOKEN` | Optional token for the GitHub release metadata requests made by toly. |
-| `RUST_LOG` | Turns on the log on standard error, which is off when unset. Try `warn`, `info` or `debug`. `toly dash` never writes it, because it would be drawn over the interface. In tayassu 0.6.1, the default was `warn`. |
+| `RUST_LOG` | Turns on the log on standard error, which is off when unset. Try `warn`, `info` or `debug`. The dashboard never writes it, because it would be drawn over the interface. In tayassu 0.6.1, the default was `warn`. |
 | `TOLY_VERSION`, `TOLY_INSTALL_DIR` | [Install script only](getting-started.md#install). |
 
 When toly starts an agent it also sets internal `TOLY_HOST_*` variables, so
@@ -163,6 +238,8 @@ Paths below use the default XDG locations.
 | `~/.local/state/toly/state.json` | Quota, cooldowns, running sessions, last account per directory. |
 | `~/.local/state/toly/update-check.json` | Cached release check. |
 | `~/.local/share/toly/profiles/<provider>/<id>/` | One profile per account, with its credentials. For `agy`, `opencode` and `custom`, the profile's home is its `home/` subdirectory. |
+| `~/.local/share/toly/mcp/<name>` | Wrapper of an MCP server added with `toly mcp add --secret`; holds the secret files' paths, not their contents. |
+| `~/.local/share/toly/skills/<name>/` | Skills added with `toly skill add`, linked into each CLI's skills folder. |
 | `.toly.toml` | Optional per-project settings. |
 | `~/.config/systemd/user/toly-probe.service` and `.timer` | Probe units, if installed. |
 | `~/.local/bin/toly` | Binary, when installed by the script. |

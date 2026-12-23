@@ -22,6 +22,7 @@ fn passive_cooldown_on_mapped_model_clears_when_scope_has_quota() {
             bucket: scope,
             remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
             resets_at: None,
+            remaining_hundredths: None,
         }],
         Vec::new(),
         now,
@@ -36,6 +37,7 @@ fn weekly(bucket: &str, remaining: u8) -> QuotaWindow {
         bucket: bucket.parse().expect("bucket"),
         remaining: Some(RemainingPercent::try_from(remaining).expect("pct")),
         resets_at: None,
+        remaining_hundredths: None,
     }
 }
 

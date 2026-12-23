@@ -8,8 +8,7 @@ replace `claude` with another provider if you use a different one.
 
 - Linux on x86_64 or ARM64.
 - At least one provider CLI already installed: `agy` (Antigravity), `claude`
-  (Claude Code), `codex`, `copilot` (GitHub Copilot) or `opencode`. Your own CLI
-  can be registered as a [custom provider](advanced.md#custom-providers).
+  (Claude Code), `codex`, `copilot` (GitHub Copilot) or `opencode`.
 - For the install script: `bash`, `curl`, `tar` and `sha256sum`.
 - Optional: a `systemd` user session for background probing, and `notify-send`
   for desktop notifications.
@@ -24,25 +23,34 @@ The script:
 
 - downloads the release archive for your architecture, verifies its SHA-256
   checksum and installs the binary into `~/.local/bin`;
-- if the archive cannot be downloaded, builds that tag from source with `cargo`;
+- if the archive cannot be downloaded, builds that tag from source with `cargo`
+  using the same release channel (`stable` or `preview`);
+- checks whether the install directory is in `PATH` (and whether another `toly`
+  binary shadows it) and prints shell-specific instructions if needed;
 - sets up shell tab completion;
 - does **not** wrap your provider commands. That is
   [opt-in](advanced.md#shell-integration).
 
-Restart your shell to load completion. If `toly` is not found, add
-`~/.local/bin` to your `PATH`.
+Restart your shell to load completion. If you re-run the script when the
+requested stable version is already installed, it skips re-downloading, prints
+`PATH` guidance if needed, and retries `toly setup completion` without enabling
+provider wrappers.
 
-To choose another version or directory, set one of these variables on the `bash`
-side of the pipe:
+To choose another channel, version or directory, set one of these variables on
+the `bash` side of the pipe:
 
 | Variable | Meaning |
 | --- | --- |
-| `TOLY_VERSION` | Release tag to install, for example `vX.Y.Z`. |
+| `TOLY_CHANNEL` | Release channel: `stable` (default) or `preview` (rolling builds from `develop`; `dev` is accepted as an alias). |
+| `TOLY_VERSION` | Release tag to install, for example `vX.Y.Z` or `preview`. Takes precedence over `TOLY_CHANNEL`. |
 | `TOLY_INSTALL_DIR` | Destination directory. Default `$HOME/.local/bin`. |
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh |
   TOLY_VERSION=vX.Y.Z bash
+
+curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh |
+  TOLY_CHANNEL=preview bash
 ```
 
 ### Build from source
@@ -56,11 +64,17 @@ cd toly
 just install
 ```
 
-`just install` builds the branch you have checked out, installs it with Cargo into
-`~/.cargo/bin` (or `CARGO_INSTALL_ROOT`) and sets up shell completion. It needs
-[`just`](https://github.com/casey/just); without it, run
-`cargo install --locked --path apps/toly` and then `toly setup completion`.
-`toly update` will not replace a binary installed by Cargo.
+`just install` builds the branch you have checked out and installs it where the
+install script does, `~/.local/bin/toly` (or `TOLY_INSTALL_DIR`), then sets up
+shell completion. So `toly update` can still replace it later. A build of `main`
+or of a release tag is a stable build; a build of any other branch is a
+preview build, which `toly update` with `update-channel preview` compares with
+the rolling preview release by commit. Set `TOLY_RELEASE_CHANNEL` to choose.
+A copy that an earlier `just install` left in `~/.cargo/bin` is removed. It
+needs [`just`](https://github.com/casey/just); without it, run
+`cargo build --locked --release -p toly`, copy `target/release/toly` to
+`~/.local/bin`, and run `toly setup completion`. `toly update` will not replace
+a binary installed with `cargo install`.
 
 Run `just` alone to list every recipe. The ones for an installation are:
 
@@ -69,7 +83,7 @@ Run `just` alone to list every recipe. The ones for an installation are:
 | `just install` | Build and install, also over an earlier installation. |
 | `just update` | Pull the current branch, fast-forward only, and install it. |
 | `just uninstall-preview` | List what uninstalling would remove. |
-| `just uninstall` | Remove the binary, shell hooks, timer and Cargo's record, after a confirmation. Accounts and logins are kept. |
+| `just uninstall` | Remove the binary, shell hooks and timer (and a copy left in `~/.cargo/bin`), after a confirmation. Accounts and logins are kept. |
 | `just purge` | The same, and delete configuration, state, profiles and their logins, after a confirmation. |
 | `just shell-wrappers` | Turn on the [shell wrappers](advanced.md#shell-integration). |
 | `just probe-timer` | Install the systemd timer that probes in the background. |
@@ -139,6 +153,10 @@ toly login claude-host
 ```
 
 Antigravity accounts always need this step.
+
+At a terminal, `toly` opens the dashboard. First-run discovery offers import
+or manual account setup; use `2` then `l` to log in to an account. On Launch,
+`Enter` starts the recommended agent, `/` opens the menu, and `?` shows keys.
 
 ## Check your accounts
 

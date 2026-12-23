@@ -14,9 +14,7 @@ pub enum CoreError {
     },
 
     /// Provider name is not recognized.
-    #[error(
-        "unknown provider '{value}'; expected one of: agy, claude, codex, copilot, opencode, custom"
-    )]
+    #[error("unknown provider '{value}'; expected one of: agy, claude, codex, copilot, opencode")]
     UnknownProvider {
         /// Raw rejected input.
         value: String,
@@ -55,6 +53,24 @@ pub enum CoreError {
         /// Raw rejected input.
         value: String,
         /// Validation failure reason.
+        reason: String,
+    },
+
+    /// Task identifier failed validation.
+    #[error("invalid task id '{value}': {reason}")]
+    InvalidTaskId {
+        /// Raw rejected input.
+        value: String,
+        /// Validation failure reason.
+        reason: &'static str,
+    },
+
+    /// Session identifier failed validation.
+    #[error("invalid session id '{value}': {reason}")]
+    InvalidSessionId {
+        /// Raw rejected input.
+        value: String,
+        /// Human-readable validation reason.
         reason: String,
     },
 
@@ -98,6 +114,13 @@ pub enum CoreError {
     #[error("account '{id}' not found")]
     AccountNotFound {
         /// Missing account identifier.
+        id: AccountId,
+    },
+
+    /// Account identifier already belongs to a configured account.
+    #[error("account '{id}' already exists")]
+    AccountAlreadyExists {
+        /// Conflicting account identifier.
         id: AccountId,
     },
 

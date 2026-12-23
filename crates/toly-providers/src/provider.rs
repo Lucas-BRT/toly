@@ -4,12 +4,13 @@
 //! A capability is exposed as an `Option`, so a provider never fakes one, and no provider
 //! refers to another. These traits describe behaviour; the application runs the processes.
 
+use crate::ProviderError;
 use crate::isolation::ProfileEnvironment;
 use crate::process::Caller;
 use crate::translation::ArgDialect;
 use chrono::{DateTime, Utc};
-use std::path::Path;
-use toly_core::{ModelBucket, ProviderKind};
+use std::path::{Path, PathBuf};
+use toly_core::{ModelBucket, ProviderKind, SessionId, StageResult};
 
 /// The part of a provider that all of them have.
 pub trait Provider: Send + Sync {
@@ -21,14 +22,180 @@ pub trait Provider: Send + Sync {
     }
 
     /// How the CLI words its arguments, to carry a run over from or to another CLI.
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        None
-    }
+    fn arg_dialect(&self) -> &'static dyn ArgDialect;
 
     /// What a launch needs beyond running the executable in the profile.
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         None
     }
+
+    /// How resumable sessions are listed for this provider.
+    fn session_catalog(&self) -> Option<&dyn SessionCatalog> {
+        None
+    }
+
+    /// Optional external compaction trigger for adaptive session management.
+    fn compaction_control(&self) -> Option<&dyn CompactionControl> {
+        None
+    }
+
+    /// Optional non-interactive stage runner for `toly task`.
+    fn headless_adapter(&self) -> Option<&dyn HeadlessAdapter> {
+        None
+    }
+}
+
+/// Sandbox profile requested for a headless task stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessPermissionProfile {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+/// Inputs required to build a single non-interactive stage invocation.
+#[derive(Debug, Clone)]
+pub struct HeadlessStageSpec {
+    pub prompt: String,
+    pub worktree: PathBuf,
+    pub schema_json: String,
+    pub schema_path: PathBuf,
+    pub permission_profile: HeadlessPermissionProfile,
+    pub network: bool,
+    pub max_cost_usd: Option<f64>,
+}
+
+/// CLI arguments produced by a [`HeadlessAdapter`] for one stage attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessCommand {
+    pub args: Vec<String>,
+}
+
+/// Optional capability for providers that support structured non-interactive `toly task` stages.
+pub trait HeadlessAdapter: Send + Sync {
+    /// Builds CLI arguments enforcing `stage` permissions and structured JSON output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::UnsupportedTaskOption`] when a requested constraint cannot be enforced.
+    fn headless_command(&self, stage: &HeadlessStageSpec)
+    -> Result<HeadlessCommand, ProviderError>;
+
+    /// Extracts and validates [`StageResult`] from captured `stdout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidStageReply`] if output is not valid or fails schema bounds.
+    fn parse_stage_reply(&self, stdout: &str) -> Result<StageResult, ProviderError>;
+}
+
+/// Parameters for triggering compaction on an existing provider session.
+pub struct CompactionRequest<'a> {
+    pub executable: &'a Path,
+    pub profile: &'a ProfileEnvironment,
+    pub session_id: &'a SessionId,
+    pub caller: &'a dyn Caller,
+}
+
+/// Outcome of requesting external compaction on a provider session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    /// Compaction was accepted/triggered by the provider interface.
+    Triggered,
+    /// Provider or current session state does not support external compaction.
+    NotSupported { reason: &'static str },
+}
+
+/// Optional capability for triggering context compaction at a safe boundary.
+pub trait CompactionControl: Send + Sync {
+    /// Whether this provider exposes a non-interactive compaction interface.
+    fn supports_external_compaction(&self) -> bool;
+
+    /// Whether this provider supports compaction over a live control socket during a session.
+    fn supports_live_socket_compaction(&self) -> bool {
+        false
+    }
+
+    /// Requests compaction for `request.session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] if invoking the provider's compaction interface fails.
+    fn trigger_compaction(
+        &self,
+        request: &CompactionRequest<'_>,
+    ) -> Result<CompactionOutcome, ProviderError>;
+
+    /// Requests compaction only over an active control socket (never spawns a new CLI).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] if communicating with the live control socket fails.
+    fn trigger_live_compaction(
+        &self,
+        _request: &CompactionRequest<'_>,
+    ) -> Result<CompactionOutcome, ProviderError> {
+        Ok(CompactionOutcome::NotSupported {
+            reason: "provider has no live control socket compaction",
+        })
+    }
+}
+
+/// Parameters for listing resumable sessions of one account profile.
+pub struct SessionQuery<'a> {
+    pub executable: &'a Path,
+    pub profile: &'a ProfileEnvironment,
+    pub directory: Option<&'a Path>,
+    pub limit: usize,
+    pub caller: &'a dyn Caller,
+}
+
+/// Live activity state of a discovered provider session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionState {
+    /// Confirmed open or locked by a live process or lock file.
+    Active,
+    /// Heuristic match: a live interactive process exists in this profile and
+    /// this session was recently active without a recorded end event.
+    LikelyActive,
+    /// Saved on disk with no active process detected.
+    #[default]
+    Saved,
+}
+
+impl SessionState {
+    /// Canonical lowercase label (`active`, `recent`, `open`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::LikelyActive => "recent",
+            Self::Saved => "open",
+        }
+    }
+}
+
+/// One resumable session discovered in an account profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderSession {
+    pub id: SessionId,
+    pub title: Option<String>,
+    pub directory: Option<PathBuf>,
+    pub updated_at: DateTime<Utc>,
+    /// Whether this session is confirmed active, heuristically recent, or saved.
+    pub state: SessionState,
+}
+
+/// Optional capability for listing a provider's saved/open sessions.
+pub trait SessionCatalog: Send + Sync {
+    /// Lists up to `query.limit` sessions, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] on I/O, command, or parse failure.
+    fn list_sessions(
+        &self,
+        query: &SessionQuery<'_>,
+    ) -> Result<Vec<ProviderSession>, ProviderError>;
 }
 
 /// A token a tool of the real host can hand to the provider's CLI.
@@ -107,6 +274,30 @@ pub trait LaunchRules {
 
     /// Puts the profile in order right before the CLI starts with `args`.
     fn before_launch(&self, _profile: &ProfileEnvironment, _args: &[String]) {}
+
+    /// Whether a native threshold can be passed without overriding user configuration.
+    fn allows_autocompact_override(&self, _profile: &ProfileEnvironment, _cwd: &Path) -> bool {
+        false
+    }
+
+    /// Returns an explicit model from native profile configuration when the CLI names none.
+    fn autocompact_profile_model(&self, _profile: &ProfileEnvironment) -> Option<String> {
+        None
+    }
+
+    /// Whether a resumed launch can apply new native settings without replacing a live session.
+    fn allows_autocompact_resume(&self, _profile: &ProfileEnvironment, _args: &[String]) -> bool {
+        true
+    }
+
+    /// Optional CLI flags setting a native auto-compaction context window when adaptive BRT is active.
+    fn autocompact_window_args(
+        &self,
+        _existing_args: &[String],
+        _target_tokens: u64,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -121,7 +312,7 @@ mod tests {
             assert_eq!(adapter.kind(), kind);
             let auth = matches!(kind, ProviderKind::Agy | ProviderKind::Opencode);
             assert_eq!(adapter.auth_flow().is_some(), auth, "{kind}");
-            let launch = !matches!(kind, ProviderKind::Copilot | ProviderKind::Custom);
+            let launch = kind != ProviderKind::Copilot;
             assert_eq!(adapter.launch_rules().is_some(), launch, "{kind}");
         }
     }

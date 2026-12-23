@@ -1,13 +1,17 @@
 //! Claude Code.
 
 mod dialect;
+mod session;
 
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::isolation::JsonKeyMerge;
-use crate::provider::{LaunchRules, Provider};
+use crate::provider::{
+    HeadlessAdapter, HeadlessCommand, HeadlessPermissionProfile, HeadlessStageSpec, LaunchRules,
+    Provider,
+};
 use crate::translation::ArgDialect;
-use toly_core::{ModelBucket, ProviderKind};
+use toly_core::{ModelBucket, ProviderKind, StageResult};
 
 /// Native config directory env var supported by Claude Code CLI.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -68,17 +72,40 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
         JsonKeyMerge {
             source_rel: ".claude.json",
             dest_rel: ".claude.json",
-            keys: &["mcpServers"],
+            keys: &[
+                "mcpServers",
+                "projects",
+                "hasCompletedOnboarding",
+                "shiftEnterKeyBindingInstalled",
+                "claudeAiMcpEverConnected",
+            ],
+            containers: &[],
+            seed_only: &[
+                "projects",
+                "hasCompletedOnboarding",
+                "shiftEnterKeyBindingInstalled",
+                "claudeAiMcpEverConnected",
+            ],
             create_if_missing: true,
         },
         JsonKeyMerge {
             source_rel: ".claude/settings.json",
             dest_rel: "settings.json",
-            keys: &["mcpServers", "hooks", "permissions", "enabledPlugins"],
+            keys: &[
+                "mcpServers",
+                "hooks",
+                "permissions",
+                "autoMode",
+                "enabledPlugins",
+                "extraKnownMarketplaces",
+            ],
+            containers: &[],
+            seed_only: &[],
             create_if_missing: true,
         },
     ],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: CLAUDE_STRIPPED_ENV_VARS,
     auth_paths: CLAUDE_AUTH_PATHS,
     login_args: &["auth", "login"],
@@ -115,8 +142,8 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
 pub struct ClaudeAdapter;
 
 impl Provider for ClaudeAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {
@@ -126,7 +153,29 @@ impl Provider for ClaudeAdapter {
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
     }
+
+    fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
+        Some(self)
+    }
+
+    fn headless_adapter(&self) -> Option<&dyn HeadlessAdapter> {
+        Some(self)
+    }
 }
+
+impl crate::provider::SessionCatalog for ClaudeAdapter {
+    fn list_sessions(
+        &self,
+        query: &crate::provider::SessionQuery<'_>,
+    ) -> Result<Vec<crate::provider::ProviderSession>, crate::ProviderError> {
+        Ok(session::list_sessions(query))
+    }
+}
+
+/// Minimum auto-compact token window accepted by `claude --autocompact`.
+const CLAUDE_MIN_AUTOCOMPACT_TOKENS: u64 = 100_000;
+/// CLI option configuring Claude Code's auto-compact token window.
+const CLAUDE_AUTOCOMPACT_OPTION: &str = "--autocompact";
 
 impl LaunchRules for ClaudeAdapter {
     fn model_for_bucket(&self, bucket: &ModelBucket) -> Option<String> {
@@ -134,10 +183,221 @@ impl LaunchRules for ClaudeAdapter {
             .contains(&bucket.as_str())
             .then(|| bucket.as_str().to_owned())
     }
+
+    fn allows_autocompact_override(
+        &self,
+        profile: &crate::ProfileEnvironment,
+        cwd: &std::path::Path,
+    ) -> bool {
+        const ENV_OVERRIDES: &[&str] = &[
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+            "DISABLE_AUTO_COMPACT",
+        ];
+        if ENV_OVERRIDES
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+        {
+            return false;
+        }
+        let profile_settings = profile.state_root().join(".claude/settings.json");
+        std::iter::once(profile_settings)
+            .chain(cwd.ancestors().flat_map(|dir| {
+                [
+                    dir.join(".claude/settings.json"),
+                    dir.join(".claude/settings.local.json"),
+                ]
+            }))
+            .all(|path| match std::fs::read_to_string(path) {
+                Ok(settings) => {
+                    !settings.contains("autoCompactWindow")
+                        && !ENV_OVERRIDES.iter().any(|key| settings.contains(key))
+                }
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+    }
+
+    fn autocompact_window_args(&self, existing_args: &[String], target_tokens: u64) -> Vec<String> {
+        let has_explicit = existing_args.iter().any(|arg| {
+            arg.strip_prefix(CLAUDE_AUTOCOMPACT_OPTION)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        });
+        if has_explicit {
+            return Vec::new();
+        }
+        let tokens = target_tokens.max(CLAUDE_MIN_AUTOCOMPACT_TOKENS);
+        vec![CLAUDE_AUTOCOMPACT_OPTION.to_owned(), tokens.to_string()]
+    }
 }
+
+/// Profile-relative JSON file holding Claude Code's OAuth account metadata.
+const CLAUDE_STATE_JSON: &str = ".claude.json";
 
 impl ProviderAdapter for ClaudeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CLAUDE_SPEC
+    }
+
+    fn stable_account_id(&self, profile: &crate::isolation::ProfileEnvironment) -> Option<String> {
+        let raw = std::fs::read_to_string(profile.state_root().join(CLAUDE_STATE_JSON)).ok()?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        parsed
+            .get("oauthAccount")?
+            .get("accountUuid")?
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+/// Tools disallowed in headless `toly task` stages so subagents and web tools stay disabled.
+const CLAUDE_DISALLOWED_NO_NET: &str = "Agent,WebFetch,WebSearch";
+const CLAUDE_DISALLOWED_NET: &str = "Agent";
+const CLAUDE_READONLY_TOOLS: &str = "Read,Grep,Glob";
+
+impl HeadlessAdapter for ClaudeAdapter {
+    fn headless_command(
+        &self,
+        stage: &HeadlessStageSpec,
+    ) -> Result<HeadlessCommand, crate::ProviderError> {
+        let mut args = vec![
+            "-p".to_owned(),
+            stage.prompt.clone(),
+            "--output-format".to_owned(),
+            "json".to_owned(),
+            "--json-schema".to_owned(),
+            stage.schema_json.clone(),
+        ];
+        match stage.permission_profile {
+            HeadlessPermissionProfile::ReadOnly => {
+                args.extend([
+                    "--permission-mode".to_owned(),
+                    "plan".to_owned(),
+                    "--tools".to_owned(),
+                    CLAUDE_READONLY_TOOLS.to_owned(),
+                ]);
+            }
+            HeadlessPermissionProfile::WorkspaceWrite => {
+                args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]);
+            }
+        }
+        let disallowed = if stage.network {
+            CLAUDE_DISALLOWED_NET
+        } else {
+            CLAUDE_DISALLOWED_NO_NET
+        };
+        args.extend(["--disallowedTools".to_owned(), disallowed.to_owned()]);
+        if let Some(budget) = stage.max_cost_usd {
+            args.extend(["--max-budget-usd".to_owned(), format!("{budget:.2}")]);
+        }
+        Ok(HeadlessCommand { args })
+    }
+
+    fn parse_stage_reply(&self, stdout: &str) -> Result<StageResult, crate::ProviderError> {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return Err(crate::ProviderError::InvalidStageReply(
+                "empty stdout".to_owned(),
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|err| {
+            crate::ProviderError::InvalidStageReply(format!("invalid JSON output: {err}"))
+        })?;
+        let candidate = if let Some(structured) = value.get("structured_output")
+            && !structured.is_null()
+        {
+            structured.clone()
+        } else if let Some(result_str) = value.get("result").and_then(|v| v.as_str()) {
+            serde_json::from_str(result_str).map_err(|err| {
+                crate::ProviderError::InvalidStageReply(format!(
+                    "invalid JSON inside `result`: {err}"
+                ))
+            })?
+        } else {
+            value
+        };
+        let parsed: StageResult = serde_json::from_value(candidate).map_err(|err| {
+            crate::ProviderError::InvalidStageReply(format!("schema mismatch: {err}"))
+        })?;
+        parsed
+            .validate()
+            .map_err(|err| crate::ProviderError::InvalidStageReply(err.to_string()))?;
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autocompact_window_args_clamps_minimum_and_respects_user_flag() {
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&[], 59_000),
+            vec!["--autocompact".to_owned(), "100000".to_owned()]
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&[], 220_000),
+            vec!["--autocompact".to_owned(), "220000".to_owned()]
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(
+                &["--autocompact".to_owned(), "150000".to_owned()],
+                220_000
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&["--autocompact=auto".to_owned()], 220_000),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn headless_command_never_skips_permissions_or_persistence() {
+        let cmd = ClaudeAdapter
+            .headless_command(&HeadlessStageSpec {
+                prompt: "do work".to_owned(),
+                worktree: std::path::PathBuf::from("."),
+                schema_json: "{}".to_owned(),
+                schema_path: std::path::PathBuf::from("schema.json"),
+                permission_profile: HeadlessPermissionProfile::ReadOnly,
+                network: false,
+                max_cost_usd: Some(2.5),
+            })
+            .expect("command");
+        assert!(
+            !cmd.args
+                .contains(&"--dangerously-skip-permissions".to_owned())
+        );
+        assert!(!cmd.args.contains(&"--no-session-persistence".to_owned()));
+        assert!(!cmd.args.contains(&"--ephemeral".to_owned()));
+        assert!(cmd.args.contains(&"--permission-mode".to_owned()));
+        assert!(cmd.args.contains(&"plan".to_owned()));
+        assert!(cmd.args.contains(&"--max-budget-usd".to_owned()));
+        assert!(cmd.args.contains(&"2.50".to_owned()));
+    }
+
+    #[test]
+    fn parse_stage_reply_handles_wrapper_direct_and_invalid_json() {
+        let wrapped = r#"{
+            "type": "result",
+            "structured_output": {
+                "schema_version": 1,
+                "status": "done",
+                "summary": "Finished",
+                "next_action": "verify",
+                "approval_request": null,
+                "handoff": {}
+            }
+        }"#;
+        let parsed = ClaudeAdapter
+            .parse_stage_reply(wrapped)
+            .expect("wrapped reply");
+        assert_eq!(parsed.status, toly_core::StageStatus::Done);
+
+        assert!(ClaudeAdapter.parse_stage_reply("").is_err());
+        assert!(ClaudeAdapter.parse_stage_reply("not json").is_err());
     }
 }

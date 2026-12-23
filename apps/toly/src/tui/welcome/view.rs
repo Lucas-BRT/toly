@@ -1,25 +1,21 @@
-//! Drawing the first run inside the 80x24 minimum.
-
-use super::{Step, WelcomeState};
-use crate::ops::import::Imported;
-use crate::tui::accounts::import::render_list;
-use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer};
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+//! Responsive first-run checklist.
+use super::WelcomeState;
+use crate::ops::import::ImportSource;
+use crate::tui::accounts::import::FormRow;
+use crate::tui::theme::{Theme, ThemeRole};
+use crate::tui::view::{
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, ShellStatus, SpanningBands,
+    TrackOrder, render_responsive_shell,
+};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::Line,
+    widgets::{Paragraph, Wrap},
+};
 use std::time::Duration;
-use toly_mascot::{Armadillo, Coat, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize};
+use toly_mascot::Mascot;
 
-/// Rows of the answer to a choice.
-const NOTICE_ROWS: u16 = 2;
-/// Rows of the rule above the footer and the footer.
-const BOTTOM_ROWS: u16 = 2;
-/// How many steps there are.
-const STEPS: u8 = 3;
-
-/// Everything one frame of the setup is drawn from.
 pub(in crate::tui) struct WelcomeFrame<'a> {
     pub(in crate::tui) state: &'a WelcomeState,
     pub(in crate::tui) theme: &'a Theme,
@@ -29,122 +25,148 @@ pub(in crate::tui) struct WelcomeFrame<'a> {
 
 impl WelcomeFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let number = match self.state.step {
-            Step::Armadillo { .. } => 1,
-            Step::Import(_) => 2,
-            Step::Summary(_) | Step::Done => STEPS,
+        let _ = (self.mascot, self.elapsed);
+        let status = self.state.notice.as_deref().map(|text| ShellStatus {
+            text,
+            role: ThemeRole::Attention,
+        });
+        let spec = ResponsiveShellSpec {
+            title: "Toly / Welcome",
+            title_right: None,
+            context: "First-run setup",
+            selected_action: Some(if self.state.scan_failed {
+                if self.state.failure_add {
+                    "Add"
+                } else {
+                    "Retry"
+                }
+            } else {
+                match self.state.list.selected_form_row() {
+                    FormRow::Submit => "Import",
+                    FormRow::Candidate(_) => "Mark",
+                    FormRow::AddAccount => "Add",
+                    FormRow::Cancel => "Skip",
+                }
+            }),
+            hints: ShellHints {
+                esc_label: Some("Skip"),
+                menu: false,
+                help: false,
+                secondary: &[("Ctrl-G", "Import"), ("Space", "Mark")],
+                override_mode: None,
+            },
+            status,
+            tracks: BodyTracks::TwoTracks(TrackOrder::NarrowerFirst),
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 16 },
         };
-        let title = format!(" Welcome to toly, step {number} of {STEPS} ");
-        let block = panel(title, true, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let [_, body, notice, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(NOTICE_ROWS),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let (left, right) = self.lines(regions.tracks.is_none());
+        let left_area = regions.tracks.map_or(regions.primary, |t| t.left);
+        frame.render_widget(Paragraph::new(left).wrap(Wrap { trim: false }), left_area);
+        if let Some(tracks) = regions.tracks {
+            frame.render_widget(
+                Paragraph::new(right).wrap(Wrap { trim: false }),
+                tracks.right,
+            );
+        }
+    }
+    fn lines(&self, single_column: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let selected = self.state.list.selected_form_row();
+        let row = |selected: bool, text: String| {
+            Line::styled(
+                format!("{} {text}", if selected { "▸" } else { " " }),
+                if selected {
+                    self.theme.selected()
+                } else {
+                    self.theme.ink()
+                },
             )
         };
-        let keys: &[(&str, &str)] = match &self.state.step {
-            Step::Armadillo { text_only } => {
-                self.render_armadillo(frame, padded(body), *text_only);
-                &[
-                    ("j/k", "choose"),
-                    ("enter", "next"),
-                    ("s", "skip step"),
-                    ("esc", "skip setup"),
-                ]
+        left.push(Line::raw("Copies credentials into isolated toly profiles."));
+        left.push(Line::raw("Original CLI logins stay untouched."));
+        left.push(Line::raw(""));
+        if self.state.scan_failed {
+            left.push(row(!self.state.failure_add, "Retry discovery".into()));
+            left.push(row(self.state.failure_add, "Add account manually".into()));
+        } else if let Some(items) = &self.state.list.items {
+            if items
+                .iter()
+                .any(|item| item.candidate.source.can_be_imported())
+            {
+                left.push(row(
+                    selected == FormRow::Submit,
+                    format!("Import selected ({})", self.state.list.marked_count()),
+                ));
+                left.push(Line::raw(""));
             }
-            Step::Import(list) => {
-                render_list(
-                    self.theme,
-                    list,
-                    frame,
-                    padded(body),
-                    "Press enter to go on.",
-                );
-                &[
-                    ("space", "mark"),
-                    ("enter", "import"),
-                    ("s", "skip step"),
-                    ("esc", "skip setup"),
-                ]
+            if items.is_empty() {
+                left.push(Line::raw("No supported agent CLI found."));
             }
-            Step::Summary(imported) => {
-                let lines = self.summary_lines(imported);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }),
-                    padded(body),
-                );
-                &[("enter", "finish")]
-            }
-            Step::Done => &[],
-        };
-        if let Some(text) = &self.state.notice {
-            let paragraph = Paragraph::new(Line::styled(text.clone(), self.theme.ink()))
-                .wrap(Wrap { trim: true });
-            frame.render_widget(paragraph, padded(notice));
-        }
-        render_footer(frame, bottom, keys, self.theme);
-    }
-
-    /// The armadillo as it is drawn everywhere, with the question about it.
-    fn render_armadillo(&self, frame: &mut Frame<'_>, area: Rect, text_only: bool) {
-        let [sprite, _, question] = Layout::vertical([
-            Constraint::Length(SPRITE_ROWS),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        let column = sprite.x + sprite.width.saturating_sub(MAIN_COLUMNS) / 2;
-        let place = Rect::new(column, sprite.y, MAIN_COLUMNS, SPRITE_ROWS).intersection(sprite);
-        let coat = Coat::for_connected(&[toly_core::ProviderKind::Claude])[0];
-        let armadillo = Armadillo::new(SpriteSize::Main, Posture::Open);
-        frame.render_widget(self.mascot.widget(&armadillo, coat, self.elapsed), place);
-        let lines = vec![
-            Line::styled("Does the armadillo look right?", self.theme.heading()),
-            Line::styled(
-                "It should be a clear shape, with no gaps or stray characters.",
-                self.theme.muted(),
-            ),
-            Line::raw(""),
-            choice_line(self.theme, !text_only, "yes, keep it"),
-            choice_line(self.theme, text_only, "no, use text only"),
-            Line::raw(""),
-            Line::styled("/settings changes it later.", self.theme.muted()),
-        ];
-        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Left), question);
-    }
-
-    fn summary_lines(&self, imported: &[Imported]) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::styled("Ready", self.theme.heading()), Line::raw("")];
-        if imported.is_empty() {
-            lines.push(Line::raw("Nothing was imported."));
-        } else {
-            lines.extend(imported.iter().map(|account| {
-                let state = if account.needs_login {
-                    "still has to be signed in"
+            for (index, item) in items.iter().enumerate() {
+                let candidate = &item.candidate;
+                let mark = if !candidate.source.can_be_imported() {
+                    " "
+                } else if item.marked {
+                    "●"
                 } else {
-                    "imported"
+                    "○"
                 };
-                Line::raw(format!("  {}: {state}", account.id))
-            }));
+                let effect = if candidate.replaces_login {
+                    "replaces saved login".to_owned()
+                } else {
+                    match candidate.source {
+                        ImportSource::Files(_) | ImportSource::Export => "copies login".into(),
+                        ImportSource::Nothing => "registers; log in later".into(),
+                        ImportSource::Registered => "already imported".into(),
+                        ImportSource::NameTaken(_) => "name already in use".into(),
+                    }
+                };
+                left.push(row(
+                    selected == FormRow::Candidate(index),
+                    format!("{mark} {}  {}", candidate.provider, candidate.id),
+                ));
+                right.push(Line::raw(format!(
+                    "{}  {}  {effect}",
+                    candidate.provider, candidate.id
+                )));
+                if single_column {
+                    left.push(Line::raw(format!("    {effect}")));
+                }
+            }
+            left.push(Line::raw(""));
+            left.push(row(
+                selected == FormRow::AddAccount,
+                "Add account manually".into(),
+            ));
+            left.push(row(selected == FormRow::Cancel, "Skip setup".into()));
+        } else {
+            left.push(Line::raw("Looking for installed CLIs..."));
+            left.push(row(
+                selected == FormRow::AddAccount,
+                "Add account manually".into(),
+            ));
+            left.push(row(selected == FormRow::Cancel, "Skip setup".into()));
         }
-        lines.extend([
-            Line::raw(""),
-            Line::raw("On the home:"),
-            Line::raw("  /add       add an account"),
-            Line::raw("  /import    import logins"),
-            Line::raw("  /accounts  sign in and see quotas"),
-        ]);
-        lines
+        if !self.state.imported.is_empty() {
+            let names = self
+                .state
+                .imported
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            left.push(Line::raw(format!("Imported: {names}")));
+            left.push(Line::raw(format!("Log in: {names} (Accounts).")));
+        }
+        right.insert(
+            0,
+            Line::raw("Saved logins are replaced only if explicitly marked."),
+        );
+        (left, right)
     }
 }

@@ -1,5 +1,7 @@
 //! How the quota of a Copilot account is read.
 
+pub(crate) mod statusline;
+
 use crate::{ProbeOutput, QuotaServer, QuotaSource, StructuredReading, UsageError};
 use chrono::{DateTime, Utc};
 use toly_core::{AccountConfig, ProviderKind};

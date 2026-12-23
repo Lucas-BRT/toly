@@ -1,92 +1,61 @@
-//! The run options and the dry run, inside the 80x24 minimum.
+//! Drawing the two-column run options screen (fields left, live preview right) inside 80x24.
 
 use super::{Field, OptionsData, OptionsState, Target, shell_command};
 use crate::run::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
-use crate::tui::view::{FRAMED_ROWS, framed, put_line, stage};
+use crate::tui::view::{
+    BodyTracks, FooterBehavior, ResponsiveShellSpec, ShellHints, SpanningBands, TrackOrder,
+    locked_options_line, locked_selector_text, plain_account_error, policy_description,
+    render_keys, render_responsive_shell,
+};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
-use ratatui::style::Style;
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use toly_core::StatusLookup;
+use ratatui::widgets::{Paragraph, Wrap};
+use toly_core::{ProviderKind, StatusLookup};
 
-/// Columns before the names of the lines.
-const MARGIN: usize = 3;
-/// Width of the names of the lines.
-const LABEL_WIDTH: usize = 13;
-/// Columns a value may take.
-const VALUE_WIDTH: usize = 60;
-/// Rows the account that would run may take.
-const ACCOUNT_ROWS: usize = 2;
-/// Rows the equivalent command may take.
-const COMMAND_ROWS: usize = 3;
-/// Rows of the dry run above its buttons.
-pub(in crate::tui) const DRY_RUN_ROWS: usize = 17;
+/// Width of field labels in the left column.
+const LABEL_WIDTH: usize = 31;
+/// Minimum width to split fields and explanation into two borderless columns.
+const TWO_COL_MIN_WIDTH: u16 = 72;
+/// Width of the left fields column when compact `80x24` splits side-by-side.
+const COMPACT_LEFT_WIDTH: u16 = 41;
+/// Maximum skipped accounts shown in the live preview.
+const MAX_PREVIEW_SKIPPED: usize = 5;
 
-/// `text` cut into at most `rows` pieces of [`VALUE_WIDTH`] columns, marking a cut.
-fn wrapped(text: &str, rows: usize) -> Vec<String> {
-    let mut pieces = pieces(text);
-    if pieces.len() > rows {
-        pieces.truncate(rows);
-        if let Some(last) = pieces.last_mut() {
-            let kept = last.chars().count().saturating_sub(3);
-            *last = format!("{}...", last.chars().take(kept).collect::<String>());
-        }
+const fn agent_name(agent: ProviderKind) -> &'static str {
+    match agent {
+        ProviderKind::Agy => "Antigravity",
+        ProviderKind::Claude => "Claude Code",
+        ProviderKind::Codex => "Codex",
+        ProviderKind::Copilot => "GitHub Copilot",
+        ProviderKind::Opencode => "OpenCode",
     }
-    pieces
 }
 
-/// `text` in pieces of [`VALUE_WIDTH`] columns, broken between words where possible.
-fn pieces(text: &str) -> Vec<String> {
-    let mut pieces = Vec::new();
-    let mut rest: Vec<char> = text.chars().collect();
-    while rest.len() > VALUE_WIDTH {
-        // A word longer than the column is cut where the column ends.
-        let end = rest[..=VALUE_WIDTH]
-            .iter()
-            .rposition(|&c| c == ' ')
-            .filter(|&space| space > 0)
-            .unwrap_or(VALUE_WIDTH);
-        let tail = rest.split_off(end);
-        pieces.push(rest.iter().collect());
-        rest = tail.into_iter().skip_while(|&c| c == ' ').collect();
-    }
-    pieces.push(rest.into_iter().collect());
-    pieces
-}
+/// Help entries for the run options screen.
+const OPTIONS_KEYS: &[(&str, &str)] = &[
+    ("1-6", "jump to a top tab"),
+    ("↑↓ / tab", "move between fields"),
+    ("space / enter", "toggle probe or lock selector"),
+    ("←→ (locked)", "cycle options; enter saves, esc restores"),
+    ("w", "show why and command"),
+    ("L", "log in to target account when not ready"),
+    ("ctrl+u / ctrl+w", "clear arguments / delete word"),
+    ("Home / End", "jump cursor in arguments"),
+    ("? / esc", "close help / back to Home"),
+    ("ctrl+c", "quit"),
+];
 
-/// A name and its value, as spans of one line.
-fn named<'a>(name: &str, value: String, style: Style, theme: &Theme) -> Line<'a> {
-    Line::from(vec![
-        Span::styled(format!("{:MARGIN$}{name:<LABEL_WIDTH$}", ""), theme.muted()),
-        Span::styled(value, style),
-    ])
-}
-
-/// The buttons in one line, the `selected` one marked.
-fn buttons<'a>(names: &[&str], selected: Option<usize>, theme: &Theme) -> Line<'a> {
-    let mut spans = vec![Span::raw(" ".repeat(MARGIN - 2))];
-    for (index, name) in names.iter().enumerate() {
-        let chosen = selected == Some(index);
-        let marker = if chosen { "> " } else { "  " };
-        let style = if chosen {
-            theme.selected()
-        } else {
-            theme.ink()
-        };
-        spans.push(Span::styled(format!("{marker}{name} "), style));
-        spans.push(Span::raw("   "));
-    }
-    Line::from(spans)
-}
-
-/// Everything one frame of the options is drawn from.
+/// Everything one frame of the run options is drawn from.
 pub(in crate::tui) struct OptionsFrame<'a> {
     pub(in crate::tui) state: &'a OptionsState,
     pub(in crate::tui) data: OptionsData<'a>,
     pub(in crate::tui) theme: &'a Theme,
-    /// What the choices would launch now, or why they would launch nothing.
+    /// Live plan computed for the current options, or why nothing would launch.
     pub(in crate::tui) plan: &'a Result<RunPlan, String>,
     /// The policy used when the run names none, and where it comes from.
     pub(in crate::tui) default_policy: &'a str,
@@ -94,259 +63,304 @@ pub(in crate::tui) struct OptionsFrame<'a> {
 }
 
 impl OptionsFrame<'_> {
-    fn value(&self, field: Field) -> String {
+    fn field_value(&self, field: Field, arg_room: usize) -> String {
         let state = self.state;
         if let Some(reason) = state.not_applicable(field) {
-            return format!("n/a, {reason}");
+            return format!("n/a ({reason})");
         }
-        let check = |on: bool| if on { "[x]" } else { "[ ]" };
+        let chip = |text: &str| {
+            if state.is_locked(field) {
+                locked_selector_text(text)
+            } else {
+                format!("‹ {text} ›")
+            }
+        };
         match field {
-            Field::Agent => self
-                .data
-                .agents()
-                .into_iter()
-                .map(|agent| {
-                    if agent == state.agent {
-                        format!("< {agent} >")
-                    } else {
-                        agent.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("  "),
+            Field::Agent => chip(&state.agent.to_string()),
             Field::Target => match &state.target {
-                Target::Automatic => "< automatic >".to_owned(),
-                Target::Account(id) => format!("< account {id} >"),
-                Target::Chain(name) => format!("< chain {name} >"),
+                Target::Automatic => chip("automatic"),
+                Target::Account(id) => chip(id.as_str()),
+                Target::Chain(name) => chip(&format!("chain {name}")),
             },
             Field::Model => state
                 .model
                 .as_ref()
-                .map_or_else(|| "< default >".to_owned(), |model| format!("< {model} >")),
-            Field::Policy => state.policy.map_or_else(
-                || format!("< default >   {}", self.default_policy),
-                |policy| format!("< {} >", policy.as_str()),
-            ),
+                .map_or_else(|| chip("default"), |model| chip(model.as_ref())),
+            Field::Policy => state
+                .policy
+                .map_or_else(|| chip(self.default_policy), |policy| chip(policy.as_str())),
             Field::Arguments => {
-                let caret = if state.focus == Field::Arguments {
-                    "_"
-                } else {
-                    ""
-                };
-                // The end of a long line is where the typing happens.
-                let text = format!("{}{caret}", state.arguments);
-                let room = VALUE_WIDTH - 2;
-                let skip = text.chars().count().saturating_sub(room);
-                let shown: String = text.chars().skip(skip).collect();
+                let room = arg_room.max(8);
+                let shown = state
+                    .arguments
+                    .visible_window(room, state.focus == Field::Arguments);
                 format!("[{shown:<room$}]")
             }
-            Field::Failover => format!(
-                "{} try the next account on a rate limit",
-                check(state.failover)
-            ),
-            Field::RequireQuota => format!(
-                "{} require measured quota, probing first",
-                check(state.require_quota)
-            ),
-            Field::Launch | Field::DryRun | Field::Cancel => String::new(),
+            Field::RequireQuota => {
+                let mark = if state.require_quota { "●" } else { "○" };
+                mark.to_owned()
+            }
+            Field::Launch => String::new(),
         }
     }
 
-    fn will_run(&self) -> (String, Style) {
+    fn left_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let theme = self.theme;
+        let label_w = width.saturating_sub(18).clamp(23, LABEL_WIDTH);
+        let arg_room = width.saturating_sub(label_w + 6);
+        let fields = [
+            (Field::Agent, "Agent"),
+            (Field::Target, "Target"),
+            (Field::Model, "Model"),
+            (Field::Policy, "Policy"),
+            (Field::Arguments, "Arguments"),
+            (Field::RequireQuota, "Require measured quota"),
+        ];
+        let account = self
+            .plan
+            .as_ref()
+            .ok()
+            .map(|plan| plan.decision.selection.account.id.to_string())
+            .or_else(|| match &self.state.target {
+                Target::Account(id) => Some(id.to_string()),
+                _ => self
+                    .data
+                    .accounts
+                    .iter()
+                    .find(|account| account.provider == self.state.agent && account.enabled)
+                    .map(|account| account.id.to_string()),
+            })
+            .unwrap_or_else(|| "automatic".to_owned());
+        let mut lines = vec![Line::styled(
+            format!("{} on {account}", agent_name(self.state.agent)),
+            theme.heading(),
+        )];
+        for (field, label) in fields {
+            let focused = self.state.focus == field;
+            let na = self.state.not_applicable(field).is_some();
+            let marker = if focused { "▸ " } else { "  " };
+            let val = self.field_value(field, arg_room);
+            let value_style = if na { theme.muted() } else { theme.ink() };
+            let mut line = Line::from(vec![
+                Span::styled(format!("{marker}{label:<label_w$}"), theme.muted()),
+                Span::styled(val, value_style),
+            ]);
+            if focused {
+                line = line.style(theme.selected());
+            }
+            lines.push(line);
+            if self.state.is_locked(field)
+                && let Some((labels, cursor)) = self.state.locked_options(self.data)
+            {
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                lines.push(locked_options_line(&refs, cursor, 3, width, theme));
+            }
+        }
+        lines.push(Line::raw(""));
+        let mut btn_spans = vec![Span::raw("  ")];
+        btn_spans.push(Span::styled(
+            format!("  Run {}", agent_name(self.state.agent)),
+            theme.accent().add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::from(btn_spans));
+        if let Some(notice) = &self.state.notice {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(format!("! {notice}"), theme.warn()));
+        }
+        lines
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn preview_lines(&self) -> Vec<Line<'static>> {
+        if !self.state.show_why {
+            return Vec::new();
+        }
+        let theme = self.theme;
+        let mut lines = Vec::new();
         match self.plan {
             Ok(plan) => {
-                let selection = &plan.decision.selection;
+                let decision = &plan.decision;
+                let selection = &decision.selection;
                 let id = &selection.account.id;
                 let quota = self
                     .data
                     .statuses
                     .status_for(id)
                     .and_then(|status| windows_left(status, &selection.bucket, self.now))
-                    .unwrap_or_else(|| "quota unmeasured".to_owned());
-                (format!("{id}, {quota}"), self.theme.ink())
-            }
-            Err(reason) => (reason.clone(), self.theme.warn()),
-        }
-    }
-
-    pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let mut keys = vec![("tab", "next"), ("left/right", "change")];
-        keys.extend([("space", "toggle"), ("enter", "confirm"), ("esc", "back")]);
-        let body = stage(framed(frame, "toly > Run", &keys, self.theme), FRAMED_ROWS);
-        let theme = self.theme;
-        let lines = [
-            (Field::Agent, "Agent"),
-            (Field::Target, "Target"),
-            (Field::Model, "Model"),
-            (Field::Policy, "Policy"),
-            (Field::Arguments, "Arguments"),
-            (Field::Failover, "Failover"),
-            (Field::RequireQuota, "Quota"),
-        ];
-        let mut row = 1;
-        for (field, name) in lines {
-            let style = if self.state.not_applicable(field).is_some() {
-                theme.muted()
-            } else {
-                theme.ink()
-            };
-            let mut line = named(name, self.value(field), style, theme);
-            if self.state.focus == field {
-                if let Some(label) = line.spans.first_mut() {
-                    label.content = format!(" > {name:<LABEL_WIDTH$}").into();
+                    .unwrap_or_else(|| "quota not measured".to_owned());
+                lines.push(Line::styled("WILL RUN", theme.heading()));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("  {id}"),
+                        theme.accent().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(
+                            " ({}, group {})",
+                            selection.account.provider, selection.bucket
+                        ),
+                        theme.muted(),
+                    ),
+                ]));
+                let probe_note = if self.state.require_quota {
+                    " (probes live on launch)"
+                } else {
+                    ""
+                };
+                lines.push(Line::styled(format!("  {quota}{probe_note}"), theme.ink()));
+                lines.push(Line::raw(""));
+                lines.push(Line::styled("WHY", theme.heading()));
+                lines.push(Line::raw(format!("  {}", selection.reason)));
+                lines.push(Line::styled(
+                    format!(
+                        "  policy {} — {}",
+                        decision.policy,
+                        policy_description(decision.policy)
+                    ),
+                    theme.muted(),
+                ));
+                if let Some(chain) = &decision.chain {
+                    lines.push(Line::styled(format!("  chain: {chain}"), theme.muted()));
                 }
-                line = line.style(theme.selected());
+                if let Some(pref) = &decision.project_preference {
+                    lines.push(Line::styled(
+                        format!("  project prefers: {pref}"),
+                        theme.muted(),
+                    ));
+                }
+                if !decision.skipped.is_empty() {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled("SKIPPED", theme.heading()));
+                    for skipped in decision.skipped.iter().take(MAX_PREVIEW_SKIPPED) {
+                        lines.push(Line::styled(format!("   {skipped}"), theme.muted()));
+                    }
+                    if decision.skipped.len() > MAX_PREVIEW_SKIPPED {
+                        lines.push(Line::styled(
+                            format!("   +{} more", decision.skipped.len() - MAX_PREVIEW_SKIPPED),
+                            theme.muted(),
+                        ));
+                    }
+                }
             }
-            put_line(frame, body, row, line);
-            row += 1;
-        }
-        row += 1;
-        let (account, style) = self.will_run();
-        for (offset, piece) in wrapped(&account, ACCOUNT_ROWS).into_iter().enumerate() {
-            let name = if offset == 0 { "WILL RUN" } else { "" };
-            put_line(frame, body, row, named(name, piece, style, theme));
-            row += 1;
-        }
-        row += 1;
-        let command = self
-            .state
-            .request()
-            .map_or_else(|error| error, |request| shell_command(&request));
-        for (offset, piece) in wrapped(&command, COMMAND_ROWS).into_iter().enumerate() {
-            let name = if offset == 0 { "SHELL" } else { "" };
-            put_line(frame, body, row, named(name, piece, theme.leaf(), theme));
-            row += 1;
-        }
-        let selected = [Field::Launch, Field::DryRun, Field::Cancel]
-            .iter()
-            .position(|&button| button == self.state.focus);
-        put_line(
-            frame,
-            body,
-            15,
-            buttons(&["Launch", "Dry run", "Cancel"], selected, theme),
-        );
-        if let Some(notice) = &self.state.notice {
-            for (row, piece) in (17..).zip(wrapped(notice, 2)) {
-                put_line(frame, body, row, named("", piece, theme.warn(), theme));
+            Err(reason) => {
+                lines.push(Line::styled("WILL RUN", theme.heading()));
+                let login_id = self.state.login_fix_account(self.data);
+                let (summary, fix) = plain_account_error(
+                    reason,
+                    login_id.as_ref().map(toly_core::AccountId::as_str),
+                    login_id.is_some(),
+                );
+                if self.state.require_quota {
+                    lines.push(Line::styled(
+                        format!("  Will probe live quota first ({summary})"),
+                        theme.muted(),
+                    ));
+                } else {
+                    lines.push(Line::styled(format!("  ! {summary}"), theme.warn()));
+                    if let Some(hint) = fix {
+                        lines.push(Line::styled(format!("  Fix: {hint}"), theme.accent()));
+                    }
+                }
             }
         }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("COMMAND", theme.heading()));
+        match self.state.request() {
+            Ok(request) => lines.push(Line::styled(
+                format!("  {}", shell_command(&request)),
+                theme.leaf(),
+            )),
+            Err(error) => lines.push(Line::styled(format!("  {error}"), theme.danger())),
+        }
+        lines
     }
-}
 
-/// Everything the dry run says about `plan`, one screen row each.
-pub(in crate::tui) fn dry_run_rows(plan: &RunPlan, measures_again: bool) -> Vec<(String, String)> {
-    let decision = &plan.decision;
-    let selection = &decision.selection;
-    let mut facts: Vec<(&str, String)> = vec![
-        (
-            "ACCOUNT",
-            format!(
-                "{} ({}:{})",
-                selection.account.id, selection.account.provider, selection.bucket
-            ),
-        ),
-        ("WHY", selection.reason.to_string()),
-        ("POLICY", decision.policy.to_string()),
-    ];
-    if measures_again {
-        facts.push((
-            "QUOTA",
-            "last recorded measurement; launching measures again".to_owned(),
-        ));
-    }
-    if let Some(chain) = &decision.chain {
-        facts.push(("CHAIN", chain.to_string()));
-    }
-    if let Some(preferred) = &decision.project_preference {
-        facts.push(("PROJECT", format!("prefers {preferred}")));
-    }
-    if decision.skipped.is_empty() {
-        facts.push(("SKIPPED", "none".to_owned()));
-    }
-    for (index, skipped) in decision.skipped.iter().enumerate() {
-        let name = if index == 0 { "SKIPPED" } else { "" };
-        facts.push((name, skipped.to_string()));
-    }
-    facts.push(("EXECUTABLE", plan.executable.display().to_string()));
-    if plan.environment.is_empty() {
-        facts.push(("ENVIRONMENT", "unchanged".to_owned()));
-    }
-    for (index, (key, value)) in plan.environment.iter().enumerate() {
-        let name = if index == 0 { "ENVIRONMENT" } else { "" };
-        facts.push((name, format!("{key}={value}")));
-    }
-    let arguments = if plan.arguments.is_empty() {
-        "none".to_owned()
-    } else {
-        format!("{:?}", plan.arguments)
-    };
-    facts.push(("ARGUMENTS", arguments));
-    facts
-        .into_iter()
-        .flat_map(|(name, value)| {
-            pieces(&value)
-                .into_iter()
-                .enumerate()
-                .map(move |(index, piece)| {
-                    let name = if index == 0 { name } else { "" };
-                    (name.to_owned(), piece)
-                })
-        })
-        .collect()
-}
-
-/// The dry run of the chosen options.
-pub(in crate::tui) struct DryRunFrame<'a> {
-    pub(in crate::tui) theme: &'a Theme,
-    pub(in crate::tui) rows: &'a [(String, String)],
-    /// Rows scrolled past.
-    pub(in crate::tui) scroll: usize,
-    /// "Back" is selected instead of "Launch".
-    pub(in crate::tui) back: bool,
-}
-
-impl DryRunFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let scrolls = self.rows.len() > DRY_RUN_ROWS;
-        let mut keys = vec![("left/right", "choose"), ("enter", "confirm")];
-        if scrolls {
-            keys.push(("up/down", "scroll"));
-        }
-        keys.push(("esc", "back"));
-        let body = stage(
-            framed(frame, "toly > Run > Dry run", &keys, self.theme),
-            FRAMED_ROWS,
-        );
-        for (row, (name, value)) in (0..).zip(self.rows.iter().skip(self.scroll).take(DRY_RUN_ROWS))
-        {
-            let line = named(name, value.clone(), self.theme.ink(), self.theme);
-            put_line(frame, body, row + 1, line);
-        }
-        let last = self.scroll + DRY_RUN_ROWS;
-        if scrolls {
-            let position = format!(
-                "{}-{} of {}",
-                self.scroll + 1,
-                last.min(self.rows.len()),
-                self.rows.len()
+        let area = frame.area();
+        let selected_action = if self.state.is_locked(self.state.focus) {
+            Some("Save")
+        } else if self.state.not_applicable(self.state.focus).is_some() {
+            None
+        } else {
+            match self.state.focus {
+                Field::Launch => Some("Launch"),
+                Field::RequireQuota => Some("Toggle"),
+                Field::Arguments => Some("Next"),
+                _ => Some("Edit"),
+            }
+        };
+        let tracks = if self.state.show_why {
+            BodyTracks::TwoTracks(TrackOrder::WiderFirst)
+        } else {
+            BodyTracks::SingleColumn
+        };
+        let spec = ResponsiveShellSpec {
+            title: "Run options",
+            title_right: None,
+            context: agent_name(self.state.agent),
+            selected_action,
+            hints: ShellHints {
+                esc_label: Some("Back"),
+                menu: false,
+                help: true,
+                secondary: &[("Ctrl+G", "Launch")],
+                override_mode: None,
+            },
+            status: None,
+            tracks,
+            bands: SpanningBands::default(),
+            footer: FooterBehavior::Responsive { content_rows: 10 },
+        };
+        let Some(regions) = render_responsive_shell(frame, area, &spec, self.theme) else {
+            return;
+        };
+        let primary = regions.primary;
+        if !self.state.show_why {
+            let left_lines = self.left_lines(usize::from(primary.width));
+            frame.render_widget(
+                Paragraph::new(left_lines).wrap(Wrap { trim: false }),
+                primary,
             );
-            put_line(
-                frame,
-                body,
-                0,
-                named("", position, self.theme.muted(), self.theme),
+        } else if let Some(preview) = regions.preview {
+            let left_lines = self.left_lines(usize::from(primary.width));
+            frame.render_widget(
+                Paragraph::new(left_lines).wrap(Wrap { trim: false }),
+                primary,
+            );
+            frame.render_widget(
+                Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
+                preview,
+            );
+        } else if primary.width >= TWO_COL_MIN_WIDTH {
+            let [left, _gap, right] = Layout::horizontal([
+                Constraint::Length(COMPACT_LEFT_WIDTH),
+                Constraint::Length(2),
+                Constraint::Min(30),
+            ])
+            .areas(primary);
+            let left_lines = self.left_lines(usize::from(left.width));
+            frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), left);
+            frame.render_widget(
+                Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
+                right,
+            );
+        } else {
+            let left_lines = self.left_lines(usize::from(primary.width));
+            let top_h = u16::try_from(left_lines.len()).unwrap_or(11);
+            let [top, _gap, bot] = Layout::vertical([
+                Constraint::Length(top_h),
+                Constraint::Length(1),
+                Constraint::Min(4),
+            ])
+            .areas(primary);
+            frame.render_widget(Paragraph::new(left_lines).wrap(Wrap { trim: false }), top);
+            frame.render_widget(
+                Paragraph::new(self.preview_lines()).wrap(Wrap { trim: false }),
+                bot,
             );
         }
-        put_line(
-            frame,
-            body,
-            19,
-            buttons(
-                &["Launch", "Back"],
-                Some(usize::from(self.back)),
-                self.theme,
-            ),
-        );
+        if self.state.help {
+            render_keys(frame, area, OPTIONS_KEYS, self.theme);
+        }
     }
 }

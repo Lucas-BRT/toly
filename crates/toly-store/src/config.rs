@@ -4,11 +4,15 @@ use crate::refresh_interval::RefreshInterval;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
-    Shade,
+    AccountConfig, AccountId, AutocompactMode, AutocompactPreset, BrtConfig, ChainName, CoreError,
+    DEFAULT_BRT_PAYBACK_TURNS, FallbackTarget, ModelName, ModelProfileOverride,
+    ModelTelemetryProfile, ProviderKind, SelectionPolicy, Shade, default_model_profile,
+    model_profile_key,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -37,8 +41,9 @@ pub enum AnimationSetting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeSetting {
-    /// Light when the terminal reports a light background, dark otherwise.
+    /// Uses the terminal's native background and foreground, adapting accents to `COLORFGBG`.
     #[default]
+    #[serde(alias = "native")]
     Auto,
     Dark,
     Light,
@@ -62,6 +67,549 @@ pub enum SetupProgress {
     Pending,
     /// It was finished or skipped.
     Done,
+}
+
+/// Whether the status line shows quota remaining or quota used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineDirection {
+    #[default]
+    Remaining,
+    Used,
+}
+
+impl StatuslineDirection {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Remaining => "remaining",
+            Self::Used => "used",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineDirection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineDirection {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "remaining" => Ok(Self::Remaining),
+            "used" => Ok(Self::Used),
+            _ => Err(format!(
+                "invalid statusline direction '{raw}'; expected remaining or used"
+            )),
+        }
+    }
+}
+
+/// How each quota window is rendered in the status line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineStyle {
+    #[default]
+    Percent,
+    #[serde(alias = "ascii")]
+    Blocks,
+    Compact,
+}
+
+impl StatuslineStyle {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Percent => "percent",
+            Self::Blocks => "blocks",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineStyle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineStyle {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "percent" => Ok(Self::Percent),
+            "blocks" => Ok(Self::Blocks),
+            "compact" => Ok(Self::Compact),
+            _ => Err(format!(
+                "invalid statusline style '{raw}'; expected percent, blocks or compact"
+            )),
+        }
+    }
+}
+
+/// How colors are chosen for the status line indicator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineColor {
+    #[default]
+    Mascot,
+    Theme,
+    Fixed,
+    None,
+}
+
+impl StatuslineColor {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mascot => "mascot",
+            Self::Theme => "theme",
+            Self::Fixed => "fixed",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineColor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineColor {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mascot" => Ok(Self::Mascot),
+            "theme" => Ok(Self::Theme),
+            "fixed" => Ok(Self::Fixed),
+            "none" => Ok(Self::None),
+            _ => Err(format!(
+                "invalid statusline color '{raw}'; expected mascot, theme, fixed or none"
+            )),
+        }
+    }
+}
+
+/// Which providers receive `toly`'s status line integration when enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct StatuslineProviders {
+    pub agy: bool,
+    pub claude: bool,
+    pub codex: bool,
+    pub copilot: bool,
+    pub opencode: bool,
+}
+
+impl Default for StatuslineProviders {
+    fn default() -> Self {
+        Self {
+            agy: true,
+            claude: true,
+            codex: true,
+            copilot: true,
+            opencode: true,
+        }
+    }
+}
+
+impl StatuslineProviders {
+    /// Whether `provider` is enabled in the status line configuration.
+    #[must_use]
+    pub const fn enabled_for(self, provider: ProviderKind) -> bool {
+        match provider {
+            ProviderKind::Agy => self.agy,
+            ProviderKind::Claude => self.claude,
+            ProviderKind::Codex => self.codex,
+            ProviderKind::Copilot => self.copilot,
+            ProviderKind::Opencode => self.opencode,
+        }
+    }
+
+    /// Enables or disables `provider` in the status line configuration.
+    pub const fn set(&mut self, provider: ProviderKind, enabled: bool) {
+        match provider {
+            ProviderKind::Agy => self.agy = enabled,
+            ProviderKind::Claude => self.claude = enabled,
+            ProviderKind::Codex => self.codex = enabled,
+            ProviderKind::Copilot => self.copilot = enabled,
+            ProviderKind::Opencode => self.opencode = enabled,
+        }
+    }
+}
+
+/// How much session telemetry appears when `show_telemetry` is enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineTelemetryDetail {
+    #[default]
+    Compact,
+    Standard,
+    Full,
+}
+
+impl StatuslineTelemetryDetail {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Full => "full",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineTelemetryDetail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineTelemetryDetail {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Ok(Self::Compact),
+            "standard" => Ok(Self::Standard),
+            "full" => Ok(Self::Full),
+            _ => Err(format!(
+                "invalid statusline telemetry detail '{raw}'; expected compact, standard or full"
+            )),
+        }
+    }
+}
+
+/// Visual style used for the status line telemetry chip (`inherit` follows `style`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineTelemetryStyle {
+    #[default]
+    Inherit,
+    Percent,
+    #[serde(alias = "ascii")]
+    Blocks,
+    Compact,
+}
+
+impl StatuslineTelemetryStyle {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Percent => "percent",
+            Self::Blocks => "blocks",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Resolves `Inherit` against the primary status line `base` style.
+    #[must_use]
+    pub const fn resolve(self, base: StatuslineStyle) -> StatuslineStyle {
+        match self {
+            Self::Inherit => base,
+            Self::Percent => StatuslineStyle::Percent,
+            Self::Blocks => StatuslineStyle::Blocks,
+            Self::Compact => StatuslineStyle::Compact,
+        }
+    }
+}
+
+impl fmt::Display for StatuslineTelemetryStyle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineTelemetryStyle {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inherit" => Ok(Self::Inherit),
+            "percent" => Ok(Self::Percent),
+            "blocks" => Ok(Self::Blocks),
+            "compact" => Ok(Self::Compact),
+            _ => Err(format!(
+                "invalid statusline telemetry style '{raw}'; expected inherit, percent, blocks or compact"
+            )),
+        }
+    }
+}
+
+/// Identifier of a single telemetry metric rendered in the status line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryMetric {
+    Hit,
+    Ctx,
+    Tokens,
+    Cost,
+    Ttft,
+    Turns,
+    CompactWarning,
+}
+
+impl TelemetryMetric {
+    pub const ALL: [Self; 7] = [
+        Self::Hit,
+        Self::Ctx,
+        Self::Tokens,
+        Self::Cost,
+        Self::Ttft,
+        Self::Turns,
+        Self::CompactWarning,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Ctx => "ctx",
+            Self::Tokens => "tokens",
+            Self::Cost => "cost",
+            Self::Ttft => "ttft",
+            Self::Turns => "turns",
+            Self::CompactWarning => "compact-warning",
+        }
+    }
+
+    /// Plain-language display label used in settings screens and documentation.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hit => "cache",
+            Self::Ctx => "context",
+            Self::Tokens => "token breakdown",
+            Self::Cost => "cost",
+            Self::Ttft => "ttft latency",
+            Self::Turns => "turns",
+            Self::CompactWarning => "compaction advice",
+        }
+    }
+}
+
+impl fmt::Display for TelemetryMetric {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Visibility and style override for a single status line telemetry metric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricAppearance {
+    /// `None` inherits from `show_telemetry` / `telemetry_detail` / `show_compact_warning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    pub style: StatuslineTelemetryStyle,
+}
+
+/// Resolved per-metric visibility and style used when rendering the status line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResolvedMetric {
+    pub enabled: bool,
+    pub style: StatuslineTelemetryStyle,
+}
+
+/// Resolved visibility and style for every status line telemetry metric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResolvedTelemetryMetrics {
+    pub hit: ResolvedMetric,
+    pub ctx: ResolvedMetric,
+    pub tokens: ResolvedMetric,
+    pub cost: ResolvedMetric,
+    pub ttft: ResolvedMetric,
+    pub turns: ResolvedMetric,
+    pub compact_warning: ResolvedMetric,
+}
+
+impl ResolvedTelemetryMetrics {
+    /// True if any metric (including `compact_warning`) is enabled.
+    #[must_use]
+    pub const fn any_enabled(self) -> bool {
+        self.any_session_metric_enabled() || self.compact_warning.enabled
+    }
+
+    /// True if any session telemetry metric (`hit`, `ctx`, `tokens`, `cost`, `ttft`, `turns`) is enabled.
+    #[must_use]
+    pub const fn any_session_metric_enabled(self) -> bool {
+        self.hit.enabled
+            || self.ctx.enabled
+            || self.tokens.enabled
+            || self.cost.enabled
+            || self.ttft.enabled
+            || self.turns.enabled
+    }
+}
+
+/// Per-metric visibility and styling overrides for status line telemetry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatuslineTelemetryMetrics {
+    #[serde(alias = "cache")]
+    pub hit: MetricAppearance,
+    #[serde(alias = "context")]
+    pub ctx: MetricAppearance,
+    pub tokens: MetricAppearance,
+    pub cost: MetricAppearance,
+    pub ttft: MetricAppearance,
+    pub turns: MetricAppearance,
+    #[serde(alias = "compact_advice")]
+    pub compact_warning: MetricAppearance,
+}
+
+impl StatuslineTelemetryMetrics {
+    /// Returns the configuration entry for `metric`.
+    #[must_use]
+    pub const fn get(self, metric: TelemetryMetric) -> MetricAppearance {
+        match metric {
+            TelemetryMetric::Hit => self.hit,
+            TelemetryMetric::Ctx => self.ctx,
+            TelemetryMetric::Tokens => self.tokens,
+            TelemetryMetric::Cost => self.cost,
+            TelemetryMetric::Ttft => self.ttft,
+            TelemetryMetric::Turns => self.turns,
+            TelemetryMetric::CompactWarning => self.compact_warning,
+        }
+    }
+
+    /// Mutable access to `metric`.
+    pub const fn get_mut(&mut self, metric: TelemetryMetric) -> &mut MetricAppearance {
+        match metric {
+            TelemetryMetric::Hit => &mut self.hit,
+            TelemetryMetric::Ctx => &mut self.ctx,
+            TelemetryMetric::Tokens => &mut self.tokens,
+            TelemetryMetric::Cost => &mut self.cost,
+            TelemetryMetric::Ttft => &mut self.ttft,
+            TelemetryMetric::Turns => &mut self.turns,
+            TelemetryMetric::CompactWarning => &mut self.compact_warning,
+        }
+    }
+
+    /// True if any metric is explicitly enabled.
+    #[must_use]
+    pub const fn any_enabled(self) -> bool {
+        matches!(self.hit.enabled, Some(true))
+            || matches!(self.ctx.enabled, Some(true))
+            || matches!(self.tokens.enabled, Some(true))
+            || matches!(self.cost.enabled, Some(true))
+            || matches!(self.ttft.enabled, Some(true))
+            || matches!(self.turns.enabled, Some(true))
+            || matches!(self.compact_warning.enabled, Some(true))
+    }
+}
+
+/// Appearance and per-provider toggles of `toly`'s status line bridge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct StatuslineSettings {
+    pub enabled: bool,
+    pub direction: StatuslineDirection,
+    pub style: StatuslineStyle,
+    pub color: StatuslineColor,
+    pub show_reset: bool,
+    pub show_telemetry: bool,
+    #[serde(alias = "show_compact_advice")]
+    pub show_compact_warning: bool,
+    /// Advanced opt-in: show cache state and why compaction advice was suppressed.
+    pub show_compact_diagnostics: bool,
+    /// Advanced opt-in: append qualified estimated savings to compaction advice.
+    pub show_compact_savings: bool,
+    /// Advanced opt-in: append estimated break-even turns to compaction advice.
+    pub show_compact_break_even: bool,
+    pub telemetry_detail: StatuslineTelemetryDetail,
+    pub telemetry_style: StatuslineTelemetryStyle,
+    pub telemetry_metrics: StatuslineTelemetryMetrics,
+    pub providers: StatuslineProviders,
+}
+
+impl StatuslineSettings {
+    /// Whether the status line bridge is active for `provider`.
+    #[must_use]
+    pub const fn enabled_for(self, provider: ProviderKind) -> bool {
+        self.enabled && self.providers.enabled_for(provider)
+    }
+
+    /// Default visibility of `metric` from `show_telemetry`, `telemetry_detail`, and `show_compact_warning`.
+    ///
+    /// Diagnostic and breakdown metrics (`tokens`, `ttft`) require explicit per-metric opt-in
+    /// (`enabled = Some(true)`), so they inherit `false`.
+    #[must_use]
+    pub const fn inherited_metric_enabled(self, metric: TelemetryMetric) -> bool {
+        match metric {
+            TelemetryMetric::Hit | TelemetryMetric::Ctx => self.show_telemetry,
+            TelemetryMetric::Cost | TelemetryMetric::Turns => {
+                self.show_telemetry
+                    && matches!(self.telemetry_detail, StatuslineTelemetryDetail::Full)
+            }
+            TelemetryMetric::Tokens | TelemetryMetric::Ttft => false,
+            TelemetryMetric::CompactWarning => self.show_compact_warning,
+        }
+    }
+
+    /// Resolves effective per-metric visibility and style, letting explicit per-metric
+    /// `enabled: Some(bool)` overrides win over `show_telemetry` and `telemetry_detail`.
+    #[must_use]
+    pub const fn effective_telemetry_metrics(self) -> ResolvedTelemetryMetrics {
+        const fn resolve(appearance: MetricAppearance, fallback: bool) -> ResolvedMetric {
+            ResolvedMetric {
+                enabled: match appearance.enabled {
+                    Some(v) => v,
+                    None => fallback,
+                },
+                style: appearance.style,
+            }
+        }
+        ResolvedTelemetryMetrics {
+            hit: resolve(
+                self.telemetry_metrics.hit,
+                self.inherited_metric_enabled(TelemetryMetric::Hit),
+            ),
+            ctx: resolve(
+                self.telemetry_metrics.ctx,
+                self.inherited_metric_enabled(TelemetryMetric::Ctx),
+            ),
+            tokens: resolve(
+                self.telemetry_metrics.tokens,
+                self.inherited_metric_enabled(TelemetryMetric::Tokens),
+            ),
+            cost: resolve(
+                self.telemetry_metrics.cost,
+                self.inherited_metric_enabled(TelemetryMetric::Cost),
+            ),
+            ttft: resolve(
+                self.telemetry_metrics.ttft,
+                self.inherited_metric_enabled(TelemetryMetric::Ttft),
+            ),
+            turns: resolve(
+                self.telemetry_metrics.turns,
+                self.inherited_metric_enabled(TelemetryMetric::Turns),
+            ),
+            compact_warning: resolve(
+                self.telemetry_metrics.compact_warning,
+                self.inherited_metric_enabled(TelemetryMetric::CompactWarning),
+            ),
+        }
+    }
+
+    /// Whether session telemetry needs to be collected for this status line.
+    #[must_use]
+    pub const fn collects_session_telemetry(self) -> bool {
+        self.effective_telemetry_metrics().any_enabled()
+    }
 }
 
 /// Whether `value` needs no line in the file.
@@ -88,8 +636,7 @@ impl RefreshSettings {
     /// The Claude usage endpoint is reported to reject frequent requests.
     const CLAUDE: RefreshInterval = RefreshInterval::from_mins(10);
 
-    /// The interval chosen for `provider`, whether or not refreshing is on. A custom CLI
-    /// has no quota to read.
+    /// The interval chosen for `provider`, whether or not refreshing is on.
     #[must_use]
     pub const fn chosen(&self, provider: ProviderKind) -> RefreshInterval {
         match provider {
@@ -98,11 +645,10 @@ impl RefreshSettings {
             ProviderKind::Codex => self.codex,
             ProviderKind::Copilot => self.copilot,
             ProviderKind::Opencode => self.opencode,
-            ProviderKind::Custom => RefreshInterval::OFF,
         }
     }
 
-    /// Chooses the interval of `provider`; a custom CLI keeps none.
+    /// Chooses the interval of `provider`.
     pub const fn choose(&mut self, provider: ProviderKind, interval: RefreshInterval) {
         match provider {
             ProviderKind::Agy => self.agy = interval,
@@ -110,7 +656,6 @@ impl RefreshSettings {
             ProviderKind::Codex => self.codex = interval,
             ProviderKind::Copilot => self.copilot = interval,
             ProviderKind::Opencode => self.opencode = interval,
-            ProviderKind::Custom => {}
         }
     }
 
@@ -140,8 +685,499 @@ impl Default for RefreshSettings {
     }
 }
 
+const fn default_ttl_secs() -> u64 {
+    300
+}
+
+const fn default_warm_min_savings() -> u64 {
+    10_000
+}
+
+const fn default_cold_min_savings() -> u64 {
+    2_000
+}
+
+const fn default_payback_turns() -> u64 {
+    DEFAULT_BRT_PAYBACK_TURNS
+}
+
+/// Seconds in one hour.
+const SECS_PER_HOUR: u64 = 3_600;
+/// Seconds in one day.
+const SECS_PER_DAY: u64 = 86_400;
+/// Shortest allowed periodic calibration interval (1 hour) to avoid redundant startup scans.
+pub const MIN_CALIBRATION_INTERVAL_SECS: u64 = SECS_PER_HOUR;
+
+/// How autocompact calibration is triggered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalibrationType {
+    /// Only calibrate when the user explicitly runs `[auto-calibrate]` or `toly telemetry calibrate --apply`.
+    #[default]
+    Manual,
+    /// Automatically calibrate when `last_calibrated_at` is older than `calibration_interval`.
+    Periodic,
+    /// Automatically calibrate on `dash` and `run` startup.
+    Auto,
+}
+
+impl CalibrationType {
+    /// All supported calibration schedules in display order.
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Manual, Self::Periodic, Self::Auto]
+    }
+
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Periodic => "periodic",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl fmt::Display for CalibrationType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalibrationType {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "periodic" => Ok(Self::Periodic),
+            "auto" => Ok(Self::Auto),
+            _ => Err(format!(
+                "invalid calibration type '{raw}'; expected manual, periodic or auto"
+            )),
+        }
+    }
+}
+
+/// Minimum elapsed time between periodic autocompact calibrations, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct CalibrationInterval(u64);
+
+/// Error returned when a calibration interval is shorter than [`MIN_CALIBRATION_INTERVAL_SECS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "invalid calibration interval {seconds}: must be at least {MIN_CALIBRATION_INTERVAL_SECS} seconds"
+)]
+pub struct InvalidCalibrationInterval {
+    seconds: u64,
+}
+
+impl CalibrationInterval {
+    /// 24 hours.
+    pub const ONE_DAY: Self = Self(SECS_PER_DAY);
+    /// 3 days.
+    pub const THREE_DAYS: Self = Self(3 * SECS_PER_DAY);
+    /// 7 days (default).
+    pub const SEVEN_DAYS: Self = Self(7 * SECS_PER_DAY);
+    /// 30 days.
+    pub const THIRTY_DAYS: Self = Self(30 * SECS_PER_DAY);
+    /// Standard presets offered in the Settings UI.
+    pub const PRESETS: [Self; 4] = [
+        Self::ONE_DAY,
+        Self::THREE_DAYS,
+        Self::SEVEN_DAYS,
+        Self::THIRTY_DAYS,
+    ];
+
+    /// Constructs a [`CalibrationInterval`] from whole seconds if it meets the minimum.
+    #[must_use]
+    pub const fn from_secs(seconds: u64) -> Option<Self> {
+        if seconds >= MIN_CALIBRATION_INTERVAL_SECS {
+            Some(Self(seconds))
+        } else {
+            None
+        }
+    }
+
+    /// Interval length in seconds.
+    #[must_use]
+    pub const fn as_secs(self) -> u64 {
+        self.0
+    }
+
+    /// Interval as a [`chrono::TimeDelta`].
+    #[must_use]
+    pub fn time_delta(self) -> chrono::TimeDelta {
+        chrono::TimeDelta::seconds(self.0.cast_signed())
+    }
+
+    /// Human-readable compact duration label (e.g. `24h`, `7d`).
+    #[must_use]
+    pub fn label(self) -> String {
+        if self.0 > SECS_PER_DAY && self.0.is_multiple_of(SECS_PER_DAY) {
+            format!("{}d", self.0 / SECS_PER_DAY)
+        } else if self.0.is_multiple_of(SECS_PER_HOUR) {
+            format!("{}h", self.0 / SECS_PER_HOUR)
+        } else {
+            format!("{}s", self.0)
+        }
+    }
+}
+
+impl Default for CalibrationInterval {
+    fn default() -> Self {
+        Self::SEVEN_DAYS
+    }
+}
+
+impl TryFrom<u64> for CalibrationInterval {
+    type Error = InvalidCalibrationInterval;
+
+    fn try_from(seconds: u64) -> Result<Self, Self::Error> {
+        Self::from_secs(seconds).ok_or(InvalidCalibrationInterval { seconds })
+    }
+}
+
+impl From<CalibrationInterval> for u64 {
+    fn from(interval: CalibrationInterval) -> Self {
+        interval.0
+    }
+}
+
+/// Automatic compaction and passive telemetry observation policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutocompactSettings {
+    /// Default mode when no provider or account override matches.
+    pub mode: AutocompactMode,
+    /// User-facing compaction aggressiveness preset (`economic`, `balanced`, `focus`).
+    #[serde(default)]
+    pub preset: AutocompactPreset,
+    /// How autocompact calibration is triggered (`manual`, `periodic`, or `auto`).
+    #[serde(default)]
+    pub calibration_type: CalibrationType,
+    /// Minimum interval between automatic calibrations when `calibration_type = "periodic"`.
+    #[serde(default)]
+    pub calibration_interval: CalibrationInterval,
+    /// Hide `Defer` diagnostics in `toly telemetry` and show only `Compact` advice.
+    #[serde(default = "default_true")]
+    pub hide_defer_advice: bool,
+    /// Provider prompt-cache TTL in seconds (used by BRT cold/warm detection).
+    #[serde(default = "default_ttl_secs")]
+    pub provider_ttl_secs: u64,
+    /// Required net saving (in equivalent input tokens) when cache is warm.
+    #[serde(default = "default_warm_min_savings")]
+    pub warm_min_savings_eq: u64,
+    /// Required net saving (in equivalent input tokens) when cache TTL has expired.
+    #[serde(default = "default_cold_min_savings")]
+    pub cold_min_savings_eq: u64,
+    /// Post-compaction payback horizon (in turns) used for BRT evaluation.
+    #[serde(default = "default_payback_turns")]
+    pub payback_turns: u64,
+    /// Per-provider overrides keyed by canonical provider id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<ProviderKind, AutocompactMode>,
+    /// Per-account overrides keyed by account id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<AccountId, AutocompactMode>,
+    /// Per-model overrides keyed by `<provider>/<model>` (or `<provider>/*`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, ModelProfileOverride>,
+}
+
+impl Default for AutocompactSettings {
+    fn default() -> Self {
+        Self {
+            mode: AutocompactMode::default(),
+            preset: AutocompactPreset::default(),
+            calibration_type: CalibrationType::default(),
+            calibration_interval: CalibrationInterval::default(),
+            hide_defer_advice: true,
+            provider_ttl_secs: default_ttl_secs(),
+            warm_min_savings_eq: default_warm_min_savings(),
+            cold_min_savings_eq: default_cold_min_savings(),
+            payback_turns: default_payback_turns(),
+            providers: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+            models: BTreeMap::new(),
+        }
+    }
+}
+
+impl AutocompactSettings {
+    /// Resolves the optional per-model [`AutocompactMode`] override for `(provider, model)`,
+    /// checking `<provider>/<model>` first and falling back to `<provider>/*`.
+    #[must_use]
+    pub fn model_mode(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+    ) -> Option<AutocompactMode> {
+        model
+            .and_then(|name| self.models.get(&model_profile_key(provider, name)))
+            .and_then(|ovr| ovr.mode)
+            .or_else(|| {
+                self.models
+                    .get(&format!("{provider}/*"))
+                    .and_then(|ovr| ovr.mode)
+            })
+    }
+
+    /// Resolves the mode requested for `(provider, account)` inside this config layer.
+    #[must_use]
+    pub fn mode_for(&self, provider: ProviderKind, account: &AccountId) -> AutocompactMode {
+        self.mode_for_model(provider, account, None)
+    }
+
+    /// Resolves the mode requested for `(provider, account, model)` inside this config layer.
+    #[must_use]
+    pub fn mode_for_model(
+        &self,
+        provider: ProviderKind,
+        account: &AccountId,
+        model: Option<&str>,
+    ) -> AutocompactMode {
+        self.accounts
+            .get(account)
+            .copied()
+            .or_else(|| self.model_mode(provider, model))
+            .or_else(|| self.providers.get(&provider).copied())
+            .unwrap_or(self.mode)
+    }
+
+    /// Returns `true` when scheduled calibration should run given `last_calibrated_at` and `now`.
+    #[must_use]
+    pub fn is_calibration_due(
+        &self,
+        last_calibrated_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        match self.calibration_type {
+            CalibrationType::Manual => false,
+            CalibrationType::Auto => true,
+            CalibrationType::Periodic => match last_calibrated_at {
+                None => true,
+                Some(last) => {
+                    now.signed_duration_since(last) >= self.calibration_interval.time_delta()
+                }
+            },
+        }
+    }
+
+    /// Builds a [`BrtConfig`] from these persisted thresholds.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn brt_config(&self) -> BrtConfig {
+        BrtConfig {
+            provider_ttl_secs: self.provider_ttl_secs,
+            warm_min_savings_eq: self.warm_min_savings_eq as f64,
+            cold_min_savings_eq: self.cold_min_savings_eq as f64,
+            ..BrtConfig::default()
+        }
+    }
+
+    /// Resolves the effective [`ModelTelemetryProfile`] for `(provider, model)` by
+    /// merging researched defaults with global thresholds and any per-model override.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn resolve_model_profile(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+    ) -> ModelTelemetryProfile {
+        let mut profile = default_model_profile(provider, model);
+        let defaults = Self::default();
+        if self.provider_ttl_secs != defaults.provider_ttl_secs {
+            profile.cache_ttl_secs = self.provider_ttl_secs;
+        }
+        if self.warm_min_savings_eq != defaults.warm_min_savings_eq {
+            profile.warm_min_savings_eq = self.warm_min_savings_eq as f64;
+        }
+        if self.cold_min_savings_eq != defaults.cold_min_savings_eq {
+            profile.cold_min_savings_eq = self.cold_min_savings_eq as f64;
+        }
+        if self.payback_turns != defaults.payback_turns {
+            profile.payback_turns = self.payback_turns;
+        }
+        if let Some(provider_ovr) = self.models.get(&format!("{provider}/*")) {
+            profile = provider_ovr.apply_to(&profile);
+        }
+        if let Some(model_name) = model
+            && let Some(model_ovr) = self.models.get(&model_profile_key(provider, model_name))
+        {
+            profile = model_ovr.apply_to(&profile);
+        }
+        profile
+    }
+
+    /// Resolves `(provider, model)` incorporating real `observed` window telemetry whenever
+    /// the user has not explicitly overridden `context_window` in `config.toml`.
+    /// Returns `(profile, used_observed_window)`.
+    #[must_use]
+    pub fn resolve_model_profile_with_observed(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+        observed: Option<&crate::telemetry::ObservedModelStats>,
+    ) -> (ModelTelemetryProfile, bool) {
+        let mut profile = self.resolve_model_profile(provider, model);
+        let has_manual_window = self
+            .models
+            .get(&format!("{provider}/*"))
+            .and_then(|o| o.context_window)
+            .is_some()
+            || model
+                .and_then(|name| self.models.get(&model_profile_key(provider, name)))
+                .and_then(|o| o.context_window)
+                .is_some();
+        if !has_manual_window
+            && let Some(obs_win) = observed.and_then(|s| s.observed_context_window)
+            && obs_win > 0
+        {
+            profile.context_window = obs_win;
+            return (profile, true);
+        }
+        (profile, false)
+    }
+}
+
+/// Effective autocompact resolution with winning source diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedAutocompact {
+    pub requested: AutocompactMode,
+    pub effective: AutocompactMode,
+    pub source: &'static str,
+}
+
+/// Resolves autocompact mode across global, project, and CLI layers while preventing
+/// a project `.toly.toml` from escalating above the user's permitted mode.
+#[must_use]
+pub fn resolve_autocompact_mode(
+    global: &AutocompactSettings,
+    project: Option<&AutocompactSettings>,
+    cli_override: Option<AutocompactMode>,
+    provider: ProviderKind,
+    account: &AccountId,
+) -> ResolvedAutocompact {
+    resolve_autocompact_mode_for_model(global, project, cli_override, provider, account, None)
+}
+
+/// Resolves autocompact mode across global, project, and CLI layers for an optional `model`
+/// while preventing a project `.toly.toml` from escalating above the user's permitted mode.
+#[must_use]
+pub fn resolve_autocompact_mode_for_model(
+    global: &AutocompactSettings,
+    project: Option<&AutocompactSettings>,
+    cli_override: Option<AutocompactMode>,
+    provider: ProviderKind,
+    account: &AccountId,
+    model: Option<&str>,
+) -> ResolvedAutocompact {
+    let (user_mode, user_source) = if let Some(mode) = global.accounts.get(account).copied() {
+        (mode, "global.account")
+    } else if let Some(mode) = global.model_mode(provider, model) {
+        (mode, "global.model")
+    } else if let Some(mode) = global.providers.get(&provider).copied() {
+        (mode, "global.provider")
+    } else if global.mode != AutocompactMode::default() {
+        (global.mode, "global.default")
+    } else {
+        (AutocompactMode::default(), "built-in default")
+    };
+
+    if let Some(cli) = cli_override {
+        return ResolvedAutocompact {
+            requested: cli,
+            effective: cli,
+            source: "cli",
+        };
+    }
+
+    if let Some(proj) = project {
+        let (proj_mode, proj_source) = if let Some(mode) = proj.accounts.get(account).copied() {
+            (mode, "project.account")
+        } else if let Some(mode) = proj.model_mode(provider, model) {
+            (mode, "project.model")
+        } else if let Some(mode) = proj.providers.get(&provider).copied() {
+            (mode, "project.provider")
+        } else if proj.mode != AutocompactMode::default() {
+            (proj.mode, "project.default")
+        } else {
+            return ResolvedAutocompact {
+                requested: user_mode,
+                effective: user_mode,
+                source: user_source,
+            };
+        };
+        let effective = proj_mode.capped_by(user_mode);
+        return ResolvedAutocompact {
+            requested: proj_mode,
+            effective,
+            source: if effective == proj_mode {
+                proj_source
+            } else {
+                user_source
+            },
+        };
+    }
+
+    ResolvedAutocompact {
+        requested: user_mode,
+        effective: user_mode,
+        source: user_source,
+    }
+}
+
+/// Default public telemetry server endpoint for opt-in anonymized quota telemetry sharing.
+pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://toly.lucasbrt.dev";
+
+/// Release channel checked and installed by `toly update`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateChannel {
+    /// Tagged stable releases published from `main`.
+    #[default]
+    Stable,
+    /// Rolling preview builds published automatically from `develop`.
+    Preview,
+}
+
+impl UpdateChannel {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+impl fmt::Display for UpdateChannel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for UpdateChannel {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stable" => Ok(Self::Stable),
+            "preview" | "dev" => Ok(Self::Preview),
+            _ => Err(format!(
+                "invalid update channel '{raw}'; expected stable or preview"
+            )),
+        }
+    }
+}
+
 /// Top-level user configuration persisted in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppConfig {
     /// Default routing policy when `--policy` is not passed on the CLI.
     #[serde(default)]
@@ -149,6 +1185,14 @@ pub struct AppConfig {
     /// Whether background update checks and terminal notices are enabled.
     #[serde(default = "default_true")]
     pub update_check: bool,
+    /// Whether `toly run` brings a profile's settings in line with the real home before
+    /// launching, as `toly config sync --apply` does. What the profile changed itself is
+    /// kept. Read from `mcp_sync` too, its name when it covered MCP servers only.
+    #[serde(default = "default_true", alias = "mcp_sync")]
+    pub config_sync: bool,
+    /// Release channel tracked by `toly update` (`stable` or `preview`).
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub update_channel: UpdateChannel,
     /// Animation level of the terminal interface.
     #[serde(default)]
     pub animations: AnimationSetting,
@@ -172,6 +1216,21 @@ pub struct AppConfig {
     /// by default, since it replaces the status line command for those sessions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub statusline_bridge: bool,
+    /// Visual style, colors and per-provider toggles for the status line indicator.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub statusline: StatuslineSettings,
+    /// Automatic compaction and passive telemetry observation policy.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub autocompact: AutocompactSettings,
+    /// Optional side-by-side telemetry panel next to quota in Account Details.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telemetry_panel: bool,
+    /// Opt-in sharing of anonymized numeric quota-drop samples to the public telemetry server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telemetry_share: bool,
+    /// Optional custom endpoint for opt-in telemetry sharing (defaults to `DEFAULT_TELEMETRY_ENDPOINT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_endpoint: Option<String>,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
@@ -189,12 +1248,19 @@ impl Default for AppConfig {
         Self {
             default_policy: SelectionPolicy::default(),
             update_check: true,
+            config_sync: true,
+            update_channel: UpdateChannel::default(),
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
             mascot: MascotSetting::default(),
             setup: SetupProgress::default(),
             mouse: false,
             statusline_bridge: false,
+            statusline: StatuslineSettings::default(),
+            autocompact: AutocompactSettings::default(),
+            telemetry_panel: false,
+            telemetry_share: false,
+            telemetry_endpoint: None,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             model_equivalents: Vec::new(),
@@ -209,6 +1275,31 @@ impl Persistable for AppConfig {
 }
 
 impl AppConfig {
+    /// Effective status line settings, honouring legacy `statusline_bridge = true`.
+    #[must_use]
+    pub fn effective_telemetry_endpoint(&self) -> &str {
+        self.telemetry_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_TELEMETRY_ENDPOINT)
+    }
+
+    #[must_use]
+    pub const fn effective_statusline(&self) -> StatuslineSettings {
+        StatuslineSettings {
+            enabled: self.statusline.enabled || self.statusline_bridge,
+            ..self.statusline
+        }
+    }
+
+    /// Enables or disables the status line bridge across both `statusline` and legacy
+    /// `statusline_bridge`.
+    pub const fn set_statusline_enabled(&mut self, enabled: bool) {
+        self.statusline.enabled = enabled;
+        self.statusline_bridge = enabled;
+    }
+
     /// The name on `to` of the model `from` calls `model`, from the first entry that
     /// names it on both.
     #[must_use]
@@ -401,6 +1492,46 @@ impl AppConfig {
         let before = self.accounts.len();
         self.accounts.retain(|existing| &existing.id != id);
         self.accounts.len() < before
+    }
+
+    /// Renames a configured account from `old_id` to `new_id`, preserving its order,
+    /// connection time, and shade while updating in-config references
+    /// (`opencode_copilot_account` links and per-account `autocompact` overrides).
+    ///
+    /// Returns `Ok(true)` when renamed, or `Ok(false)` when `old_id == new_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::AccountNotFound`] when `old_id` is not registered, or
+    /// [`CoreError::AccountAlreadyExists`] when `new_id` already belongs to another account.
+    pub fn rename_account(
+        &mut self,
+        old_id: &AccountId,
+        new_id: &AccountId,
+    ) -> Result<bool, CoreError> {
+        let Some(index) = self
+            .accounts
+            .iter()
+            .position(|account| &account.id == old_id)
+        else {
+            return Err(CoreError::AccountNotFound { id: old_id.clone() });
+        };
+        if old_id == new_id {
+            return Ok(false);
+        }
+        if self.find_account(new_id).is_some() {
+            return Err(CoreError::AccountAlreadyExists { id: new_id.clone() });
+        }
+        self.accounts[index].id = new_id.clone();
+        for account in &mut self.accounts {
+            if account.opencode_copilot_account.as_ref() == Some(old_id) {
+                account.opencode_copilot_account = Some(new_id.clone());
+            }
+        }
+        if let Some(mode) = self.autocompact.accounts.remove(old_id) {
+            self.autocompact.accounts.insert(new_id.clone(), mode);
+        }
+        Ok(true)
     }
 }
 

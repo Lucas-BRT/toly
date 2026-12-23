@@ -4,7 +4,6 @@ mod agy;
 mod claude;
 mod codex;
 mod copilot;
-mod custom;
 mod opencode;
 mod rate_limit;
 mod spec;
@@ -13,7 +12,6 @@ pub use agy::AgyAdapter;
 pub use claude::{CLAUDE_CONFIG_DIR_ENV, ClaudeAdapter};
 pub use codex::{CODEX_HOME_ENV, CodexAdapter};
 pub use copilot::{COPILOT_HOME_ENV, CopilotAdapter};
-pub use custom::CustomAdapter;
 pub use opencode::OpencodeAdapter;
 pub use spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 
@@ -23,19 +21,28 @@ use crate::adapter::rate_limit::{
 };
 use crate::error::ProviderError;
 use crate::isolation::{DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, ProfileEnvironment};
-use crate::provider::Provider;
+use crate::process::run_bounded_output;
+use crate::provider::{CompactionOutcome, CompactionRequest, Provider};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 use toly_core::{
     AccountConfig, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS, ModelBucket, ProviderKind,
     RelativeLink, Sharing,
 };
 
 /// Env var pointing to the desktop GNOME keyring control socket.
-const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+pub(super) const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+
+/// Env var pointing to the desktop D-Bus session bus used by Secret Service keyrings.
+pub(super) const ENV_DBUS_SESSION_BUS_ADDRESS: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// Invalid D-Bus address used when `isolate_keyring` cuts Secret Service access.
+pub(super) const ISOLATED_DBUS_ADDRESS: &str = "disabled:";
 
 /// Contract implemented by each AI CLI provider adapter.
 pub trait ProviderAdapter: Provider {
@@ -162,6 +169,12 @@ pub trait ProviderAdapter: Provider {
         )
     }
 
+    /// Returns the provider's own stable account identifier from `profile`, when the provider
+    /// stores one locally (e.g. an OAuth account UUID). Never returns toly's local account name.
+    fn stable_account_id(&self, _profile: &ProfileEnvironment) -> Option<String> {
+        None
+    }
+
     /// Passively inspects CLI output for rate-limit signals and builds a cooldown entry.
     fn detect_rate_limit(
         &self,
@@ -215,7 +228,6 @@ impl AdapterRegistry {
             ProviderKind::Codex => Box::new(CodexAdapter),
             ProviderKind::Copilot => Box::new(CopilotAdapter),
             ProviderKind::Opencode => Box::new(OpencodeAdapter),
-            ProviderKind::Custom => Box::new(CustomAdapter),
         }
     }
 }
@@ -244,6 +256,36 @@ fn resolved_shared_links(
         }
     }
     out
+}
+
+/// Wall-clock timeout for CLI-invoked external compaction (`agy`, `opencode`).
+const CLI_COMPACTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum stdout/stderr bytes captured from a CLI compaction command.
+const CLI_COMPACTION_MAX_BYTES: u64 = 64 * 1024;
+
+/// Runs a bounded CLI compaction command inside `request.profile`.
+pub(super) fn run_cli_compaction(
+    request: &CompactionRequest<'_>,
+    args: &[&str],
+    label: &str,
+    failure_reason: &'static str,
+) -> CompactionOutcome {
+    let mut cmd = Command::new(request.executable);
+    cmd.args(args);
+    request.profile.apply_to_command(&mut cmd);
+    match run_bounded_output(
+        &mut cmd,
+        CLI_COMPACTION_TIMEOUT,
+        CLI_COMPACTION_MAX_BYTES,
+        label,
+        request.caller,
+    ) {
+        Ok(output) if output.status.success() => CompactionOutcome::Triggered,
+        Ok(_) | Err(_) => CompactionOutcome::NotSupported {
+            reason: failure_reason,
+        },
+    }
 }
 
 #[cfg(test)]

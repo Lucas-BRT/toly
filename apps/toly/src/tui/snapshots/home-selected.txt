@@ -1,24 +1,24 @@
-╭ toly ────────────────────────────────────────────────────────────── 12 ready ╮
-│                                                                              │
-│                                                                              │
-│     ▄▄▀▜▛▀▜█▄                                                                │
-│   █▄█▐█▌▐█▌███▄    ▄ ▄▀▜▜▄                                                   │
-│ ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀▀█▟▟██▄                                                 │
-│▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██                                                  │
-│    claude-0       claude-11                                                  │
-│                                                                              │
-│                  ▀▀▀▀▀▀▀▀▀▀▀                                                 │
-│          < claude-11 | claude | ready | 5h 72% left, week 72% left           │
-│        ╭────────────────────────────────────────────────────────────╮        │
-│        │> type to search, / for commands                            │        │
-│        ╰────────────────────────────────────────────────────────────╯        │
-│        > Run claude on claude-11       this account only, no failover        │
-│          Account details                                                     │
-│          Run options                                                         │
-│          Probe quotas                  checked 12m ago                       │
-│          Accounts                                                            │
-│                                                                              │
-│ ~/Projects/demo, main, policy most-quota (project)                           │
-│──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  left/right account  enter run  o options  ? help             │
-╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Find  claude-11_
+
+    ACCOUNTS
+  ▸ claude-11                     Claude Code, Ready
+
+    ACTIONS
+    Log in to claude-11           re-authenticate (leaves toly)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Type Find  Up/Down Choose  Enter Open  Esc Back       ~/Projects/toly (main)
