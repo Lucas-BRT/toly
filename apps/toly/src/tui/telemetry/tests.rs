@@ -1965,7 +1965,12 @@ proptest::proptest! {
 
 #[test]
 fn usage_hides_empty_delta_dashes_and_shows_multi_group_agy_quota_used() {
-    let now = Utc::now();
+    // Midday, so that activity ten minutes earlier still falls in "Today".
+    let now = Utc::now()
+        .date_naive()
+        .and_hms_opt(12, 0, 0)
+        .expect("midday")
+        .and_utc();
     let id: AccountId = "agy-host".parse().expect("id");
     let mut summaries = sample_summaries(now);
     summaries[0].account_id = id.clone();
